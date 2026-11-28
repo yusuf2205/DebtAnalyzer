@@ -124,8 +124,8 @@ export class GoogleSyncService {
         return { status: 'UNCHANGED', batchId: null, changes: summary };
       }
 
-      // Живая синхронизация: изменения применяются сами (после первого подтверждённого импорта — он остаётся за человеком)
-      const liveBase = src.liveSync ? await this.prisma.importBatch.findFirst({ where: { status: 'COMMITTED', sourceId: src.id, sheetName: src.sheetName, id: { not: batch.id } }, select: { id: true } }) : null;
+      // Живая синхронизация: изменения применяются сами, если есть база — подтверждённый импорт этого источника или загруженный файл того же листа (первый импорт остаётся за человеком)
+      const liveBase = src.liveSync ? await this.live.findBase(src, batch.id) : null;
       if (src.liveSync && liveBase) {
         const rep = await this.live.apply(src, batch.id, who, ip);
         await pushNow(new Set(rep.skipPush));

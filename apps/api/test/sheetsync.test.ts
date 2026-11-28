@@ -5,6 +5,7 @@ import request from 'supertest';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { GoogleSyncService } from '../src/google/google-sync.service';
+import { LiveSyncService } from '../src/sheetsync/live-sync.service';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 // Лимит входа читается при загрузке модулей: задаём ДО динамического импорта приложения (security.test оставляет в окружении свои значения).
@@ -211,6 +212,26 @@ describe('живая синхронизация: таблица → прилож
     await patch(admin, `/api/contracts/${(await contractBy('Л-1 от 01.03.2026')).id}`).send({ executor: 'Мария' });
     const v2 = (await get(viewer, '/api/sheet-sync/version')).body.v;
     expect(BigInt(v2)).toBeGreaterThan(BigInt(v1));
+  });
+
+  it('данные загружены файлом, таблица подключена позже: файл той же таблицы становится базой, изменения применяются сами; чужой файл с тем же листом — нет', async () => {
+    const live = app.get(LiveSyncService);
+    const src = await prisma.googleSource.findUniqueOrThrow({ where: { id: sourceId } });
+    const batches = await prisma.importBatch.findMany({ where: { sourceId, status: 'COMMITTED' }, orderBy: { committedAt: 'desc' } });
+    expect(batches.length).toBeGreaterThan(1);
+    const [cur, ...older] = batches;
+    // как будто прежние версии были загружены файлом, а не через этот источник
+    await prisma.importBatch.updateMany({ where: { id: { in: older.map((b) => b.id) } }, data: { sourceId: null } });
+    try {
+      expect((await live.findBase(src, cur!.id))?.id).toBe(older[0]!.id);
+      // тот же лист, но другая таблица (строки не совпадают) — базой не становится, первый импорт остаётся за человеком
+      const other = await prisma.importBatch.create({ data: { status: 'COMMITTED', committedAt: new Date(), sheetName: src.sheetName, filename: 'чужой.xlsx', fileSha256: uniq(), filePath: '', createdById: older[0]!.createdById } });
+      await prisma.importRow.createMany({ data: ['A', 'B', 'C', 'D'].map((k, i) => ({ batchId: other.id, rowNumber: i + 2, status: 'OK', data: { identityKey: `чужой-${k}`, status: 'OK', rowNumber: i + 2 } } as any)) });
+      expect(await live.findBase(src, cur!.id)).toBeNull();
+      await prisma.importBatch.delete({ where: { id: other.id } });
+    } finally {
+      await prisma.importBatch.updateMany({ where: { id: { in: older.map((b) => b.id) } }, data: { sourceId } });
+    }
   });
 });
 

@@ -32,12 +32,33 @@ export class LiveSyncService {
   private log = new Logger('LiveSync');
   constructor(private prisma: PrismaService, private audit: AuditService, private imports: ImportsService) {}
 
+  /**
+   * База для трёхстороннего слияния: последняя сохранённая версия ЭТОГО источника. Если источник ещё ни разу не сохранялся,
+   * а данные в приложение попали загрузкой файла того же листа (ручной импорт, без источника), — база этот файл:
+   * без неё живая синхронизация навсегда останавливалась бы на «Есть изменения».
+   */
+  async findBase(src: Pick<GoogleSource, 'id' | 'sheetName'>, excludeId: string) {
+    const own = await this.prisma.importBatch.findFirst({ where: { status: 'COMMITTED', sourceId: src.id, sheetName: src.sheetName, id: { not: excludeId } }, orderBy: { committedAt: 'desc' } });
+    if (own) return own;
+    const file = await this.prisma.importBatch.findFirst({ where: { status: 'COMMITTED', sourceId: null, sheetName: src.sheetName, id: { not: excludeId } }, orderBy: { committedAt: 'desc' } });
+    if (!file) return null;
+    // Совпадение названия листа ещё ничего не значит: файл годится в базу, только если это та же таблица —
+    // почти все строки (по ключу договора) есть и там, и там. Иначе первый импорт остаётся за человеком.
+    const keys = async (id: string) => new Set((await this.prisma.importRow.findMany({ where: { batchId: id } })).map((r) => r.data as unknown as ParsedRow).filter((r) => importable(r.status)).map((r) => r.identityKey));
+    const [cur, prev] = await Promise.all([keys(excludeId), keys(file.id)]);
+    if (!cur.size || !prev.size) return null;
+    let common = 0; for (const k of cur) if (prev.has(k)) common++;
+    // допускается разница до 20% строк (но не меньше 2 строк — для маленьких таблиц), и совпадать должна хотя бы половина
+    const close = (n: number) => n - common <= Math.max(2, 0.2 * n) && common >= 0.5 * n;
+    return close(cur.size) && close(prev.size) ? file : null;
+  }
+
   async apply(src: GoogleSource, batchId: string, who: { id: string; email: string }, ip: string | null = null): Promise<LiveReport> {
     const batch = await this.prisma.importBatch.findUniqueOrThrow({ where: { id: batchId } });
     const year = batch.planYear ?? src.planYear;
     const rows = (await this.prisma.importRow.findMany({ where: { batchId } })).map((r) => r.data as unknown as ParsedRow);
     const good = rows.filter((r) => importable(r.status));
-    const base = await this.prisma.importBatch.findFirst({ where: { status: 'COMMITTED', sourceId: src.id, sheetName: src.sheetName, id: { not: batchId } }, orderBy: { committedAt: 'desc' } }); // база — предыдущая сохранённая версия ЭТОГО источника
+    const base = await this.findBase(src, batchId);
     const prevAll = base ? (await this.prisma.importRow.findMany({ where: { batchId: base.id } })).map((r) => r.data as unknown as ParsedRow).filter((r) => importable(r.status)) : [];
     const prevByKey = new Map(prevAll.map((r) => [r.identityKey, r]));
     const rep: LiveReport = { fieldChanges: 0, planChanges: 0, paidChanges: 0, rowsAdded: 0, rowsRemoved: 0, conflicts: 0, events: 0, skipPush: [] };

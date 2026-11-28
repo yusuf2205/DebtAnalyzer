@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Param, ParseUUIDPipe, Patch, Post, Query, UploadedFile, UseInterceptors } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, ParseUUIDPipe, Patch, Post, Query, UploadedFile, UseInterceptors } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { z } from 'zod';
 import { ClientIp, CurrentUser, RequirePermission } from '../auth/decorators';
@@ -56,6 +56,9 @@ export class ImportsController {
 
   @Get(':id/issues') @RequirePermission('import.view')
   issues(@Param('id', ParseUUIDPipe) id: string, @Query('severity') severity?: string) { return this.svc.issues(id, severity); }
+
+  @Delete(':id') @RequirePermission('import.run')
+  remove(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() u: AuthUser, @ClientIp() ip: string | null) { return this.svc.remove(id, u, ip); }
 
   @Post(':id/commit') @RequirePermission('import.commit')
   commit(@Param('id', ParseUUIDPipe) id: string, @Body() body: unknown, @CurrentUser() u: AuthUser, @ClientIp() ip: string | null) {

@@ -20,6 +20,12 @@ export default function ImportsPage() {
   const load = () => api<any[]>('GET', '/imports').then(setItems).catch((e) => setError(e.message));
   useEffect(() => { load(); }, []);
 
+  async function remove(b: any) {
+    if (!window.confirm(`Удалить черновик «${b.filename}» от ${new Date(b.createdAt).toLocaleString('ru-RU')}? Он не сохранён и на данные не влиял.`)) return;
+    setError('');
+    try { await api('DELETE', `/imports/${b.id}`); await load(); } catch (e) { setError((e as Error).message); }
+  }
+
   async function upload(file: File) {
     setBusy(true); setError('');
     try {
@@ -41,7 +47,7 @@ export default function ImportsPage() {
       {error && <p role="alert" className="b-err">{error}</p>}
       <div className="panel overflow-x-auto">
         <table className="tbl">
-          <thead><tr><th>Файл</th><th>Лист</th><th>Статус</th><th className="num">Строк данных</th><th className="num">К импорту</th><th className="num">Заблокировано</th><th>Загружен</th></tr></thead>
+          <thead><tr><th>Файл</th><th>Лист</th><th>Статус</th><th className="num">Строк данных</th><th className="num">К импорту</th><th className="num">Заблокировано</th><th>Загружен</th><th aria-label="Действия" /></tr></thead>
           <tbody>
             {items?.map((b) => { const s = STATUS[b.status] ?? [b.status, 'b-mute']; return (
               <tr key={b.id}>
@@ -51,8 +57,11 @@ export default function ImportsPage() {
                 <td className="num">{b.summary?.dataRows ?? '—'}</td><td className="num">{b.summary?.importable ?? '—'}</td>
                 <td className="num">{b.summary?.blocked ? <span className="b-err">{b.summary.blocked}</span> : (b.summary ? 0 : '—')}</td>
                 <td>{new Date(b.createdAt).toLocaleString('ru-RU')}</td>
+                <td className="text-right whitespace-nowrap">{can('import.run') && (b.status === 'UPLOADED' || b.status === 'ANALYZED')
+                  ? <button className="btn" style={{ padding: '4px 10px' }} onClick={() => remove(b)} aria-label={`Удалить черновик ${b.filename}`}>Удалить</button>
+                  : b.status === 'COMMITTED' ? <span className="muted text-xs" title="Из сохранённого импорта созданы договоры — он остаётся как история происхождения данных">—</span> : null}</td>
               </tr>); })}
-            {items?.length === 0 && <tr><td colSpan={7} className="muted">Импортов пока нет</td></tr>}
+            {items?.length === 0 && <tr><td colSpan={8} className="muted">Импортов пока нет</td></tr>}
           </tbody>
         </table>
       </div>

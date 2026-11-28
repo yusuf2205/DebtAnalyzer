@@ -1,7 +1,7 @@
 import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { createHash } from 'node:crypto';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { cleanDisplayName, extractTaxId, type CurrencyCode } from '@pf/shared';
 import {
@@ -64,6 +64,25 @@ export class ImportsService {
     await this.audit.log({ userId: user.id, userEmail: user.email, action: 'import.upload', entity: 'ImportBatch', entityId: batch.id, meta: { filename, sha256: sha, size: file.buffer.length }, ip });
     const suggested = info.find((s) => !s.empty && !s.hidden && s.layoutDetected)?.name ?? null;
     return { id: batch.id, filename, sheets: info, suggestedSheet: suggested, sameFileImportedBefore: (await this.prisma.importBatch.count({ where: { fileSha256: sha, status: 'COMMITTED' } })) > 0 };
+  }
+
+  /**
+   * Удаление черновика импорта (загружен или проверен, но не сохранён): на данные он не влиял, строки удаляются вместе с ним.
+   * Сохранённый импорт удалить нельзя — из него созданы договоры, и он остаётся доказательством, откуда взялись данные.
+   */
+  async remove(id: string, user: AuthUser, ip: string | null) {
+    const b = await this.load(id);
+    if (b.status !== 'UPLOADED' && b.status !== 'ANALYZED') {
+      throw new ConflictException('Сохранённый импорт удалить нельзя: из него созданы договоры, и он нужен как история происхождения данных. Ненужный договор можно отправить в архив в его карточке.');
+    }
+    await this.prisma.$transaction([
+      this.prisma.importBatch.delete({ where: { id } }),
+      // если это последний черновик Google-источника — источник проверит таблицу заново при следующей синхронизации
+      this.prisma.googleSource.updateMany({ where: { lastBatchId: id }, data: { lastBatchId: null, lastSha: null } }),
+    ]);
+    if (b.filePath && !(await this.prisma.importBatch.count({ where: { filePath: b.filePath } }))) await unlink(b.filePath).catch(() => {});
+    await this.audit.log({ userId: user.id, userEmail: user.email, action: 'import.delete', entity: 'ImportBatch', entityId: id, meta: { filename: b.filename, status: b.status, sheetName: b.sheetName }, ip });
+    return { ok: true };
   }
 
   private async load(id: string) {

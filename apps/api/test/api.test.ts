@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { PrismaClient } from '@prisma/client';
 import ExcelJS from 'exceljs';
@@ -253,5 +254,21 @@ describe('M2: импорт Excel (end-to-end)', () => {
     const c = await prisma.contract.findFirstOrThrow({ where: { number: { contains: 'Д-77' } }, include: { plans: true } });
     expect(c.openingPaid.toFixed(2)).toBe('0.00');
     expect(c.plans.map((p) => [p.year, p.month, p.week, p.amount.toFixed(2), p.source]).sort()).toEqual([[2027, 6, 1, '300.00', 'IMPORT'], [2027, 6, 2, '200.00', 'IMPORT']]);
+  });
+
+  it('черновик импорта можно удалить; сохранённый — нельзя; общий файл сохранённого импорта не удаляется', async () => {
+    const del = (s: Session, url: string) => s.agent.delete(url).set('x-csrf-token', s.csrf);
+    const up = await post(manager, '/api/imports').attach('file', await workbook(DATA()), 'registry.xlsx');   // тот же файл, что и сохранённый
+    await post(manager, `/api/imports/${up.body.id}/analyze`).send({ sheetName: 'Реестр договоров' });
+    expect((await del(viewer, `/api/imports/${up.body.id}`)).status).toBe(403);
+    expect((await del(manager, `/api/imports/${up.body.id}`)).status).toBe(200);
+    expect((await manager.agent.get(`/api/imports/${up.body.id}`)).status).toBe(404);
+    const saved = await prisma.importBatch.findFirstOrThrow({ where: { id: batchId } });
+    expect(saved.status).toBe('COMMITTED');
+    expect(existsSync(saved.filePath)).toBe(true);
+    const r = await del(manager, `/api/imports/${batchId}`);
+    expect(r.status).toBe(409);
+    expect(r.body.message).toMatch(/Сохранённый импорт удалить нельзя/);
+    expect(await prisma.auditLog.count({ where: { action: 'import.delete', entityId: up.body.id } })).toBe(1);
   });
 });
