@@ -4,7 +4,7 @@ import {
 import { FileInterceptor } from '@nestjs/platform-express';
 import type { Response } from 'express';
 import { Prisma } from '@prisma/client';
-import { effectiveOrigin } from '@pf/shared';
+import { effectiveOrigin, uniqueExecutors } from '@pf/shared';
 import { createHash, randomUUID } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
@@ -120,8 +120,8 @@ export class ContractsController {
   @Get('facets')
   @RequirePermission('contracts.view')
   async facets() {
-    const ex = await this.prisma.contract.findMany({ where: { executor: { not: null } }, select: { executor: true }, distinct: ['executor'] });
-    return { executors: ex.map((e) => e.executor!.trim()).filter(Boolean).sort((a, b) => a.localeCompare(b, 'ru')) };
+    const ex = await this.prisma.contract.findMany({ where: { executor: { not: null } }, select: { executor: true } });
+    return { executors: uniqueExecutors(ex.map((e) => e.executor)) }; // «Миракмал» и «Миракмал.» — один человек
   }
 
   @Post()

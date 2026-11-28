@@ -5,6 +5,9 @@ import type { SheetData } from '@pf/shared/import';
 import { loadConfig } from '../config';
 
 export const SCOPES = 'openid email https://www.googleapis.com/auth/spreadsheets.readonly';
+/** Для записи данных приложения в таблицу нужно полное разрешение на таблицы (чтение и запись); просим его отдельно и только по желанию администратора. */
+export const SCOPES_WRITE = 'openid email https://www.googleapis.com/auth/spreadsheets';
+export const scopeCanWrite = (scope: string) => scope.split(/\s+/).includes('https://www.googleapis.com/auth/spreadsheets');
 const MAX_BYTES = 25 * 1024 * 1024;
 
 export class GoogleAccessError extends UnprocessableEntityException {
@@ -78,10 +81,10 @@ export class GoogleClient {
   }
 
   // ---- OAuth ----
-  authUrl(state: string): string {
+  authUrl(state: string, write = false): string {
     const c = this.cfg(), g = c.google;
     if (!g.oauthConfigured) throw new UnprocessableEntityException('Вход через Google не настроен на сервере (GOOGLE_CLIENT_ID/SECRET/REDIRECT_URI, TOKEN_ENCRYPTION_KEY)');
-    const p = new URLSearchParams({ client_id: c.GOOGLE_CLIENT_ID!, redirect_uri: c.GOOGLE_REDIRECT_URI!, response_type: 'code', scope: SCOPES, access_type: 'offline', prompt: 'consent', state });
+    const p = new URLSearchParams({ client_id: c.GOOGLE_CLIENT_ID!, redirect_uri: c.GOOGLE_REDIRECT_URI!, response_type: 'code', scope: write ? SCOPES_WRITE : SCOPES, access_type: 'offline', prompt: 'consent', state });
     return `${g.authUrl}?${p}`;
   }
 
@@ -101,8 +104,9 @@ export class GoogleClient {
     if (!t.refresh_token) throw new UnprocessableEntityException('Google не выдал долгосрочный доступ. Отзовите доступ приложения в аккаунте Google и подключитесь снова.');
     let email: string | null = null;
     try { email = JSON.parse(Buffer.from((t.id_token ?? '').split('.')[1] ?? '', 'base64url').toString('utf8')).email ?? null; } catch { /* email необязателен */ }
-    if (!(t.scope ?? SCOPES).includes('spreadsheets.readonly')) throw new UnprocessableEntityException('Не выдано разрешение на чтение таблиц');
-    return { refreshToken: t.refresh_token, email, scope: t.scope ?? SCOPES };
+    const granted = t.scope ?? SCOPES;
+    if (!granted.includes('spreadsheets')) throw new UnprocessableEntityException('Не выдано разрешение на чтение таблиц');
+    return { refreshToken: t.refresh_token, email, scope: granted, canWrite: scopeCanWrite(granted) };
   }
 
   accessToken(refreshTokenEnc: string) {
@@ -119,5 +123,17 @@ export class GoogleClient {
     if (res.status === 404) throw new UnprocessableEntityException('Таблица не найдена — проверьте ссылку');
     if (!res.ok) throw new UnprocessableEntityException(`Google Sheets API вернул ошибку ${res.status}`);
     return sheetsApiToSheetData(await res.json());
+  }
+
+  /** Запись значений в ячейки (values:batchUpdate). Числа остаются числами (USER_ENTERED), формулы не затираются: пишем только значения, которые заданы. */
+  async writeValues(id: string, accessToken: string, data: { range: string; values: (string | number | null)[][] }[]): Promise<void> {
+    if (!data.length) return;
+    const url = `${this.cfg().google.apiBase}/v4/spreadsheets/${id}/values:batchUpdate`;
+    let res: Response;
+    try {
+      res = await fetch(url, { method: 'POST', headers: { authorization: `Bearer ${accessToken}`, 'content-type': 'application/json' }, signal: AbortSignal.timeout(60_000), body: JSON.stringify({ valueInputOption: 'USER_ENTERED', data }) });
+    } catch { throw new UnprocessableEntityException('Не удалось связаться с Google Sheets API'); }
+    if (res.status === 401 || res.status === 403) throw new GoogleAccessError('Нет права записи в таблицу: подключите Google-аккаунт с разрешением на запись.');
+    if (!res.ok) throw new UnprocessableEntityException(`Google Sheets API не принял запись (ошибка ${res.status})`);
   }
 }

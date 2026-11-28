@@ -35,7 +35,7 @@ test.describe('Вход и сессии', () => {
     const created = await a.post('/users', { email: 'e2e-temp@example.test', name: 'Временный', role: 'VIEWER', password: 'TempPassw0rd!12' });
     expect(created.status()).toBe(201);
 
-    const ctx = await browser.newContext({ baseURL: 'http://localhost:3100' });
+    const ctx = await browser.newContext({ baseURL: 'http://localhost:3100', reducedMotion: 'reduce' });
     const page = await ctx.newPage();
     await page.goto('/login');
     await page.getByLabel('Email').fill('e2e-temp@example.test');

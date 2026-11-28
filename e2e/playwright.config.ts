@@ -17,6 +17,7 @@ export default defineConfig({
     trace: 'retain-on-failure',
     screenshot: 'only-on-failure',
     acceptDownloads: true,
+    reducedMotion: 'reduce', // заставка входа в обычных тестах отключена (её проверяет 15-splash.spec.ts)
   },
   webServer: { command: 'node stack.mjs', cwd: __dirname, url: 'http://localhost:3100/login', timeout: 240_000, reuseExistingServer: false, stdout: 'ignore', stderr: 'pipe' },
 });

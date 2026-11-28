@@ -155,6 +155,49 @@ summary.chip:hover, .chip:hover { background: var(--panel-2); }
 @keyframes logo-off { to { opacity: 0; } }
 @keyframes logo-on { to { opacity: 1; } }
 @media (prefers-reduced-motion: reduce) { .pf-logo-half { display: none; } .pf-logo-whole { opacity: 1; } }
+.pf-logo-land { animation: logo-land .55s cubic-bezier(.34, 1.56, .64, 1); }
+/* «Живой» знак в меню: раз в 20 с плавный поворот на 180° (фигура симметрична — начало и конец неотличимы) */
+.pf-logo-idle { display: inline-grid; animation: logo-idle 20s cubic-bezier(.65, 0, .35, 1) 8s infinite; transform-origin: center; }
+@keyframes logo-idle { 0%, 90% { transform: rotate(0); } 100% { transform: rotate(180deg); } }
+html[data-splash='on'] .pf-logo-idle { animation: none; }
+@keyframes logo-land { from { transform: scale(.86); } to { transform: none; } }
+
+/* Заставка при входе: знак на весь экран, затем «перелетает» на своё место (слот [data-logo-slot]) */
+.pf-splash { display: none; position: fixed; inset: 0; z-index: 9999; place-items: center; cursor: pointer; }
+html[data-splash='on'] .pf-splash { display: grid; }
+html[data-splash='on'] [data-logo-slot], html[data-splash='on'] .pf-loading { visibility: hidden; }
+.pf-splash-bg { position: absolute; inset: 0; background: radial-gradient(900px 520px at 50% 42%, var(--accent-soft), transparent 70%), var(--bg); }
+.pf-splash-mark { position: relative; --splash-size: clamp(88px, 26vmin, 260px); will-change: transform; }
+.pf-splash .pf-logo { color: var(--text); }
+
+/* ───────── Поведение «как приложение» ───────── */
+html { -webkit-tap-highlight-color: transparent; }
+.safe-top { padding-top: max(8px, env(safe-area-inset-top)); }
+.tabbar {
+  /* плавающая панель-«таблетка», как в мобильных приложениях */
+  position: fixed; left: 12px; right: 12px; bottom: calc(10px + env(safe-area-inset-bottom)); z-index: 30;
+  display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; align-items: center;
+  background: color-mix(in srgb, var(--panel) 92%, transparent); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
+  border: 1px solid var(--border); border-radius: 26px; padding: 6px; box-shadow: 0 10px 30px rgba(40, 40, 30, .16);
+}
+.tabbar .tab { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; min-height: 50px; padding: 4px 2px; border: 0; background: none; color: var(--muted); font: inherit; font-size: 11px; font-weight: 600; text-decoration: none; border-radius: 18px; cursor: pointer; }
+.tabbar .tab[aria-current='page'] { color: var(--accent); }
+.tabbar .tab[aria-current='page'] svg { transform: translateY(-1px); }
+.tabbar .tab:active { transform: scale(.94); }
+.tabbar .tab-create { overflow: visible; }
+.tab-create-dot { display: grid; place-items: center; width: 52px; height: 52px; border-radius: 50%; background: var(--accent); color: var(--on-accent); box-shadow: 0 8px 18px color-mix(in srgb, var(--accent) 45%, transparent); transform: translateY(-12px); transition: transform .15s; }
+.tab-create[aria-expanded='true'] .tab-create-dot { transform: translateY(-12px) rotate(45deg); }
+.sheet { background: var(--panel); border: 1px solid var(--border); border-radius: 22px; box-shadow: var(--shadow-md); animation: sheet-up .2s ease-out both; }
+@keyframes sheet-up { from { transform: translateY(16px); opacity: 0; } to { transform: none; opacity: 1; } }
+.sheet-item { display: flex; align-items: center; gap: 12px; padding: 10px; border-radius: 14px; color: var(--text); text-decoration: none; }
+.sheet-item:hover, .sheet-item:active { background: var(--panel-2); }
+@media (min-width: 768px) { .tabbar { display: none; } }
+/* Установленное приложение (PWA, без адресной строки): без «резинового» скролла страницы и случайного выделения интерфейса; текст данных по-прежнему выделяется */
+@media (display-mode: standalone), (display-mode: window-controls-overlay) {
+  html, body { overscroll-behavior-y: none; }
+  body { -webkit-user-select: none; user-select: none; }
+  td, th, p, h1, h2, h3, li, dd, dt, code, pre, input, textarea, select, .tabular-nums { -webkit-user-select: text; user-select: text; }
+}
 
 /* ───────── Выдвижное меню (телефон) ───────── */
 @keyframes drawer-in { from { transform: translateX(-100%); } to { transform: none; } }
@@ -169,6 +212,8 @@ summary.chip:hover, .chip:hover { background: var(--panel-2); }
 @media (max-width: 767px) { .peek { width: 100%; border-left: 0; } }
 @media (min-width: 1280px) { body.peek-open main { padding-right: 468px; } }
 tr[aria-selected='true'] td { background: var(--accent-soft); }
+.row-sheet td { background: color-mix(in srgb, var(--pending) 9%, transparent); }
+.row-sheet td:first-child { box-shadow: inset 3px 0 0 var(--pending); }
 
 /* ───────── Календарь ───────── */
 @keyframes plant-grow { from { transform: scale(.82); opacity: .4; } to { transform: scale(1); opacity: 1; } }

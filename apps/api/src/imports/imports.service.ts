@@ -175,6 +175,11 @@ export class ImportsService {
     }
   }
 
+  /** Создаёт договоры только из переданных строк (поставщики, план): живая синхронизация добавляет новые строки таблицы этим же кодом, что и обычный импорт. */
+  async commitRows(batchId: string, rows: ParsedRow[], extras: unknown, year: number, user: AuthUser): Promise<CommitReport> {
+    return this.prisma.$transaction((tx) => this.doCommit(tx, batchId, rows, extras as any, year, user), { timeout: 180_000, maxWait: 10_000 });
+  }
+
   private async doCommit(tx: Prisma.TransactionClient, batchId: string, rows: ParsedRow[], extras: any, year: number, user: AuthUser): Promise<CommitReport> {
     const rep: CommitReport = {
       suppliersCreated: 0, suppliersExisting: 0, contractsCreated: 0, contractsUnchanged: 0, contractsChangedInSource: 0,

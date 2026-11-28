@@ -8,7 +8,7 @@ test.describe('Смена пароля из интерфейса', () => {
     const email = `e2e-pw-${Date.now()}@example.test`;
     expect((await a.post('/users', { email, name: 'Pw User', role: 'VIEWER', password: 'x' + 'y'.repeat(3) })).status()).toBe(201); // временный пароль из 4 символов тоже допустим
 
-    const ctx = await browser.newContext({ baseURL: 'http://localhost:3100', locale: 'ru-RU' });
+    const ctx = await browser.newContext({ baseURL: 'http://localhost:3100', locale: 'ru-RU', reducedMotion: 'reduce' });
     const page = await ctx.newPage();
     await page.goto('/login');
     await page.getByLabel('Email').fill(email);

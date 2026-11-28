@@ -3,6 +3,8 @@ import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import { Suspense, useCallback, useEffect, useState } from 'react';
 import { ContractPeek } from '@/lib/contract-peek';
+import { useLiveRefresh } from '@/lib/live';
+import { useSheetSummary } from '@/lib/sheet-changes';
 import { ColumnChooser, SavedViews, useColumns, type Col } from '@/lib/list-tools';
 import { api, money } from '@/lib/api';
 import { useSession } from '@/lib/session';
@@ -26,6 +28,8 @@ function Contracts() {
   const [sel, setSel] = useState<Set<string>>(new Set());   // выбранные договоры текущей страницы
   const [tick, setTick] = useState(0);                         // принудительная перезагрузка списка
   const [notice, setNotice] = useState('');
+  useLiveRefresh(() => setTick((t) => t + 1));   // правки других пользователей и из Google Sheets видны сразу
+  const sheet = useSheetSummary();
   const [bulkExecutor, setBulkExecutor] = useState('');
   const [busy, setBusy] = useState(false);
   const p = (k: string, d = '') => sp.get(k) ?? d; // фильтры можно задавать ссылкой, например /contracts?state=OPEN&currency=USD
@@ -113,12 +117,12 @@ function Contracts() {
           <Th label="Договор" field="number" sort={f.sort} dir={f.dir} onSort={onSort} />{cols.show('supplier') && <Th label="Контрагент" field="supplier" sort={f.sort} dir={f.dir} onSort={onSort} />}{cols.show('project') && <Th label="Проект" field="project" sort={f.sort} dir={f.dir} onSort={onSort} />}
           {cols.show('currency') && <th>Вал.</th>}{cols.show('origin') && <th>Тип</th>}{cols.show('amount') && <Th label="Сумма" field="amount" sort={f.sort} dir={f.dir} onSort={onSort} className="num" />}{cols.show('paid') && <th className="num">Оплачено</th>}{cols.show('debt') && <Th label="Долг" field="debt" sort={f.sort} dir={f.dir} onSort={onSort} className="num" />}{cols.show('state') && <th>Состояние</th>}{cols.show('executor') && <th>Исполнитель</th>}</tr></thead>
           <tbody>{data?.items.map((c: any) => (
-            <tr key={c.id} className="row-link" aria-selected={peek === c.id} style={c.status === 'ARCHIVED' ? { opacity: .55 } : undefined}
+            <tr key={c.id} className={`row-link ${sheet.byContract[c.id] ? 'row-sheet' : ''}`} aria-selected={peek === c.id} style={c.status === 'ARCHIVED' ? { opacity: .55 } : undefined}
               onClick={(e) => { if (!(e.target as HTMLElement).closest('a,button,input,select')) setPeek(c.id); }}>
               <td className="max-w-72"><div className="flex items-start gap-2.5">
                 {bulkAllowed && <input type="checkbox" className="mt-1 shrink-0" style={{ accentColor: 'var(--accent)', width: 16, height: 16 }} aria-label={`Выбрать договор ${c.number ?? ''}`} checked={sel.has(c.id)}
                   onChange={(e) => setSel((p) => { const n = new Set(p); if (e.target.checked) n.add(c.id); else n.delete(c.id); return n; })} />}
-                <div className="min-w-0"><Link className="underline" href={`/contracts/${c.id}`} onClick={(e) => { if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return; e.preventDefault(); setPeek(c.id); }}>{c.number ?? '—'}</Link>{c.status === 'ARCHIVED' && <span className="badge b-mute ml-2">архив</span>}</div></div></td>
+                <div className="min-w-0"><Link className="underline" href={`/contracts/${c.id}`} onClick={(e) => { if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return; e.preventDefault(); setPeek(c.id); }}>{c.number ?? '—'}</Link>{c.status === 'ARCHIVED' && <span className="badge b-mute ml-2">архив</span>}{sheet.byContract[c.id] && <span className="badge b-warn ml-2" title={`Изменено в таблице: ${sheet.byContract[c.id]!.fields.join(', ')}`}>из таблицы</span>}</div></div></td>
               {cols.show('supplier') && <td className="max-w-56"><Link href={`/suppliers/${c.supplier.id}`}>{c.supplier.name}</Link></td>}{cols.show('project') && <td className="max-w-40 truncate" title={c.project ?? ''}>{c.project}</td>}
               {cols.show('currency') && <td>{c.currency}</td>}{cols.show('origin') && <td><OriginBadge c={c} /></td>}{cols.show('amount') && <td className="num">{money(c.amount)}</td>}{cols.show('paid') && <td className="num b-ok">{money(c.openingPaid)}</td>}{cols.show('debt') && <td className="num b-err">{Number(c.debt) ? money(c.debt) : '—'}</td>}
               {cols.show('state') && <td><StateBadge state={c.state} /></td>}{cols.show('executor') && <td>{c.executor}</td>}</tr>))}

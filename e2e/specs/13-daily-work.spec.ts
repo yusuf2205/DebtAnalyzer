@@ -129,4 +129,18 @@ test.describe('Ежедневная работа: панели, массовые
     expect((await nav.boundingBox())!.width).toBeGreaterThan(200);
     await u.ctx.close();
   });
+
+  test('быстрый поиск открывается и на русской раскладке (Ctrl+«л» — та же физическая клавиша K); браузер его не перехватывает', async ({ browser }) => {
+    const u = await loginAs(browser, 'manager');
+    const page = u.page;
+    await page.goto('/dashboard');
+    const prevented = await page.evaluate(() => {
+      const ev = new KeyboardEvent('keydown', { key: 'л', code: 'KeyK', ctrlKey: true, bubbles: true, cancelable: true });
+      document.dispatchEvent(ev);
+      return ev.defaultPrevented; // true — страница забрала сочетание себе, строка поиска браузера не откроется
+    });
+    expect(prevented).toBe(true);
+    await expect(page.getByRole('dialog', { name: 'Быстрый поиск' })).toBeVisible();
+    await u.ctx.close();
+  });
 });

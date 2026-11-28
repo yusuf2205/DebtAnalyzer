@@ -4,6 +4,7 @@ import { useSearchParams } from 'next/navigation';
 import { Suspense, useCallback, useEffect, useState } from 'react';
 import { api, money } from '@/lib/api';
 import { useSession } from '@/lib/session';
+import { useLiveRefresh } from '@/lib/live';
 import { CURRENCIES, Modal, compact, qs } from '@/lib/ui';
 
 const MONTHS = ['Январь', 'Февраль', 'Март', 'Апрель', 'Май', 'Июнь', 'Июль', 'Август', 'Сентябрь', 'Октябрь', 'Ноябрь', 'Декабрь'];
@@ -35,6 +36,7 @@ function Calendar() {
     api('GET', `/calendar/unplanned?${qs(f)}`).then(setUnplanned).catch(() => {});
   }, [view, query, f]);
   useEffect(() => { const t = setTimeout(load, f.q || f.executor ? 250 : 0); return () => clearTimeout(t); }, [load, f.q, f.executor]);
+  useLiveRefresh(() => load());
   useEffect(() => { api('GET', '/calendar/settings').then(setSettings).catch(() => {}); }, []);
 
   const changeView = (v: 'cal' | 'month' | 'year') => { if ((v === 'year') !== (view === 'year')) setData(null); setView(v); };
@@ -124,7 +126,7 @@ function CalendarView({ year, month, data, days, selected, onSelect, manage, onC
             <div key={t.currency} className="panel px-4 py-2 text-sm"><b>{t.currency}</b> · <span className="b-info">план {money(t.total.planned)}</span> · <span className="b-ok">факт {money(t.total.actual)}</span>
               {num(t.total.remaining) > 0 && <> · <span className="b-warn">остаток {money(t.total.remaining)}</span></>}</div>))}
         </div>)}
-      <div className="grid xl:grid-cols-[minmax(0,1fr)_440px] gap-4 items-start">
+      <div className="grid lg:grid-cols-[minmax(0,1fr)_minmax(480px,42%)] gap-4 items-start">
       <div className="space-y-3">
       <div className="panel overflow-hidden">
         <div className="cal-head">{WEEKDAYS.map((w) => <div key={w}>{w}</div>)}</div>
@@ -155,7 +157,7 @@ function CalendarView({ year, month, data, days, selected, onSelect, manage, onC
         <span><i className="inline-block w-2.5 h-2.5 rounded-full align-middle mr-1" style={{ background: 'var(--debt)' }} />просрочено — невыполненный план прошедших недель</span></p>
 
       </div>
-      <section className="panel p-4 space-y-3 xl:sticky xl:top-4" aria-live="polite">
+      <section className="panel p-4 space-y-3 lg:sticky lg:top-4 min-w-0" aria-live="polite">
         {!sel || !selDay ? <p className="muted">Выберите день в календаре, чтобы увидеть платежи и план недели.</p> : (<>
           <div className="flex items-center justify-between gap-2 flex-wrap"><h2 className="font-semibold">{RU_DATE(sel)}{selWeek ? <span className="muted font-normal"> · неделя W{selWeek.week} ({selWeek.from}–{selWeek.to})</span> : null}</h2>
             {manage && selWeek && <button className="btn" onClick={() => onAdd(selWeek.week)}>Добавить план на W{selWeek.week}</button>}</div>

@@ -2,7 +2,9 @@
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import { api, money } from './api';
+import { useLiveRefresh } from './live';
 import { PeekShell, Row, Tile } from './peek-shell';
+import { SheetChangesBlock } from './sheet-changes';
 import { useSession } from './session';
 import { OriginBadge, PAY_KIND, PayBadge, StateBadge } from './ui';
 
@@ -20,12 +22,14 @@ export function ContractPeek({ id, onClose }: { id: string; onClose: () => void 
   const [c, setC] = useState<any>(null);
   const [error, setError] = useState('');
 
+  const [live, setLive] = useState(0);
+  useLiveRefresh(() => setLive((x) => x + 1));
+  useEffect(() => { setC(null); setError(''); }, [id]);
   useEffect(() => {
     let alive = true;
-    setC(null); setError('');
     api('GET', `/contracts/${id}`).then((r) => alive && setC(r)).catch((e) => alive && setError(e.message));
     return () => { alive = false; };
-  }, [id]);
+  }, [id, live]);
 
   const plans: any[] = c ? [...c.plans].sort((a, b) => a.year - b.year || a.month - b.month || a.week - b.week) : [];
   const payments: any[] = c?.payments ?? [];
@@ -37,6 +41,7 @@ export function ContractPeek({ id, onClose }: { id: string; onClose: () => void 
         {error && <p role="alert" className="b-err px-4">{error}</p>}
         {c && (
           <div className="px-4 pb-4 space-y-4 overflow-y-auto">
+            <SheetChangesBlock contractId={id} compact />
             <div className="flex items-center gap-2 flex-wrap"><StateBadge state={c.state} /><span className="muted text-xs">{c.currency}</span><OriginBadge c={c} /></div>
 
             <div className="grid grid-cols-2 gap-2">

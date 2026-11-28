@@ -1,4 +1,4 @@
-import { Body, ConflictException, Controller, Delete, Get, HttpCode, NotFoundException, Param, ParseUUIDPipe, Patch, Post, Query, Req, Res } from '@nestjs/common';
+import { BadRequestException, Body, ConflictException, Controller, Delete, Get, HttpCode, NotFoundException, Param, ParseUUIDPipe, Patch, Post, Query, Req, Res, UnprocessableEntityException } from '@nestjs/common';
 import type { Request, Response } from 'express';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
@@ -13,7 +13,7 @@ import { GoogleSyncService } from './google-sync.service';
 
 const STATE_COOKIE = 'pf_oauth_state';
 const sourceView = (s: any, batchStatus?: string | null) => ({
-  id: s.id, name: s.name, url: s.url, mode: s.mode, sheetName: s.sheetName, planYear: s.planYear, autoSync: s.autoSync, intervalMinutes: s.intervalMinutes,
+  id: s.id, name: s.name, url: s.url, mode: s.mode, sheetName: s.sheetName, planYear: s.planYear, autoSync: s.autoSync, intervalMinutes: s.intervalMinutes, liveSync: s.liveSync, writeBack: s.writeBack, writePaid: s.writePaid, lastPush: s.lastPush,
   lastSyncAt: s.lastSyncAt, nextSyncAt: s.nextSyncAt, lastStatus: s.lastStatus, lastError: s.lastError, lastBatchId: s.lastBatchId, lastBatchStatus: batchStatus ?? null,
   lastChanges: s.lastChanges, syncing: !!s.syncStartedAt && s.syncStartedAt > new Date(Date.now() - 15 * 60_000), createdAt: s.createdAt,
 });
@@ -26,16 +26,16 @@ export class GoogleController {
   @RequirePermission('import.view')
   async status(@CurrentUser() u: AuthUser) {
     const cfg = loadConfig();
-    const c = await this.prisma.googleCredential.findUnique({ where: { userId: u.id }, select: { email: true, createdAt: true } });
+    const c = await this.prisma.googleCredential.findUnique({ where: { userId: u.id }, select: { email: true, createdAt: true, canWrite: true } });
     return { oauthConfigured: cfg.google.oauthConfigured, connection: c, redirectUri: cfg.GOOGLE_REDIRECT_URI ?? null };
   }
 
   // ---- OAuth (закрытые таблицы) ----
   @Get('oauth/start')
   @RequirePermission('integrations.manage')
-  start(@Res({ passthrough: true }) res: Response) {
+  start(@Res({ passthrough: true }) res: Response, @Query('write') write?: string) {
     const state = randomBytes(24).toString('base64url');
-    const url = this.client.authUrl(state);
+    const url = this.client.authUrl(state, write === '1'); // write=1 — просим право записи (для «приложение → таблица»)
     res.cookie(STATE_COOKIE, state, { httpOnly: true, secure: loadConfig().cookieSecure, sameSite: 'lax', path: '/api/google/oauth', maxAge: 10 * 60_000 });
     return { url };
   }
@@ -51,9 +51,9 @@ export class GoogleController {
     if (!saved || !q.state || saved.length !== q.state.length || !timingSafeEqual(Buffer.from(saved), Buffer.from(q.state)) || !q.code) return fail('Недействительный ответ авторизации — повторите подключение');
     try {
       const t = await this.client.exchangeCode(q.code);
-      const data = { email: t.email, refreshTokenEnc: encryptSecret(t.refreshToken), scope: t.scope };
+      const data = { email: t.email, refreshTokenEnc: encryptSecret(t.refreshToken), scope: t.scope, canWrite: t.canWrite };
       await this.prisma.googleCredential.upsert({ where: { userId: u.id }, create: { userId: u.id, ...data }, update: data });
-      await this.audit.log({ userId: u.id, userEmail: u.email, action: 'google.connect', entity: 'GoogleCredential', meta: { googleEmail: t.email, scope: t.scope }, ip });
+      await this.audit.log({ userId: u.id, userEmail: u.email, action: 'google.connect', entity: 'GoogleCredential', meta: { googleEmail: t.email, scope: t.scope, canWrite: t.canWrite }, ip });
       return res.redirect('/google?connected=1');
     } catch (e) { return fail(String((e as any)?.response?.message ?? (e as Error).message)); }
   }
@@ -85,8 +85,9 @@ export class GoogleController {
     const d = parse(z.object({
       url: z.string().trim().min(10).max(500), name: z.string().trim().max(200).optional(), sheetName: z.string().min(1).max(200),
       planYear: z.number().int().min(2000).max(2100), autoSync: z.boolean().default(false), intervalMinutes: z.number().int().default(60), syncNow: z.boolean().default(true),
+      liveSync: z.boolean().default(false),
     }), body);
-    this.sync.assertInterval(d.intervalMinutes);
+    this.sync.assertInterval(d.intervalMinutes, d.liveSync);
     const src = await this.sync.createSource(d, u, ip);
     if (!d.syncNow) return { source: sourceView(src), sync: null };
     // Сначала синхронизация, потом чтение источника — иначе в ответе будет состояние «до».
@@ -107,12 +108,18 @@ export class GoogleController {
   @Patch('sources/:id')
   @RequirePermission('integrations.manage')
   async update(@CurrentUser() u: AuthUser, @Param('id', ParseUUIDPipe) id: string, @Body() body: unknown, @ClientIp() ip: string | null) {
-    const d = parse(z.object({ name: z.string().trim().min(1).max(200).optional(), sheetName: z.string().min(1).max(200).optional(), planYear: z.number().int().min(2000).max(2100).optional(), autoSync: z.boolean().optional(), intervalMinutes: z.number().int().optional() }).strict(), body);
-    if (d.intervalMinutes !== undefined) this.sync.assertInterval(d.intervalMinutes);
-    const before = await this.prisma.googleSource.findUnique({ where: { id } });
+    const d = parse(z.object({ name: z.string().trim().min(1).max(200).optional(), sheetName: z.string().min(1).max(200).optional(), planYear: z.number().int().min(2000).max(2100).optional(), autoSync: z.boolean().optional(), intervalMinutes: z.number().int().optional(), liveSync: z.boolean().optional(), writeBack: z.boolean().optional(), writePaid: z.boolean().optional() }).strict(), body);
+    const before = await this.prisma.googleSource.findUnique({ where: { id }, include: { credential: { select: { canWrite: true } } } });
     if (!before) throw new NotFoundException('Источник не найден');
-    const autoSync = d.autoSync ?? before.autoSync, interval = d.intervalMinutes ?? before.intervalMinutes;
-    const after = await this.prisma.googleSource.update({ where: { id }, data: { ...d, nextSyncAt: autoSync ? new Date(Date.now() + interval * 60_000) : null, ...(d.sheetName && d.sheetName !== before.sheetName ? { lastSha: null } : {}) } });
+    const live = d.liveSync ?? before.liveSync;
+    if (d.liveSync === false) { d.writeBack = false; d.writePaid = false; if ((d.intervalMinutes ?? before.intervalMinutes) < 15) d.intervalMinutes = 15; }   // без живой синхронизации запись в таблицу не работает — выключается вместе с ней
+    if (d.intervalMinutes !== undefined || d.liveSync !== undefined) this.sync.assertInterval(d.intervalMinutes ?? before.intervalMinutes, live);
+    const wb = d.writeBack ?? before.writeBack, wp = d.writePaid ?? before.writePaid;
+    if (wb && !before.credential?.canWrite) throw new UnprocessableEntityException('Запись в таблицу требует подключённого Google-аккаунта с разрешением на запись: нажмите «Разрешить запись в таблицу» и повторите');
+    if (wp && !wb) throw new BadRequestException('Запись оплат возможна только при включённой записи в таблицу');
+    if (wb && !live) throw new BadRequestException('Запись в таблицу работает вместе с живой синхронизацией: сначала включите её (иначе изменения таблицы могут быть затёрты)');
+    const autoSync = (d.autoSync ?? before.autoSync) || live, interval = d.intervalMinutes ?? before.intervalMinutes;
+    const after = await this.prisma.googleSource.update({ where: { id }, data: { ...d, ...(live ? { autoSync: true } : {}), ...(wb && !before.writeBack ? { writeBackAt: new Date() } : {}), nextSyncAt: autoSync ? new Date(Date.now() + interval * 60_000) : null, ...(d.sheetName && d.sheetName !== before.sheetName ? { lastSha: null } : {}) } });
     await this.audit.log({ userId: u.id, userEmail: u.email, action: 'google.source_update', entity: 'GoogleSource', entityId: id, before: sourceView(before), after: sourceView(after), ip });
     return sourceView(after);
   }

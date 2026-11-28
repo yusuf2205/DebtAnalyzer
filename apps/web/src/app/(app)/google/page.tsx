@@ -7,7 +7,7 @@ import { useSession } from '@/lib/session';
 
 export default function Page() { return <Suspense fallback={<p className="muted">Загрузка…</p>}><GooglePage /></Suspense>; }
 
-const STATUS: Record<string, [string, string]> = { CHANGES: ['Есть изменения', 'b-warn'], UNCHANGED: ['Без изменений', 'b-ok'], ERROR: ['Ошибка', 'b-err'] };
+const STATUS: Record<string, [string, string]> = { CHANGES: ['Есть изменения', 'b-warn'], UNCHANGED: ['Без изменений', 'b-ok'], APPLIED: ['Применено автоматически', 'b-ok'], ERROR: ['Ошибка', 'b-err'] };
 const dt = (v?: string | null) => (v ? new Date(v).toLocaleString('ru-RU') : '—');
 
 function GooglePage() {
@@ -27,6 +27,7 @@ function GooglePage() {
   const [year, setYear] = useState(String(new Date().getFullYear()));
   const [auto, setAuto] = useState(true);
   const [interval, setIntervalMin] = useState('60');
+  const [live, setLive] = useState(false);
 
   const load = useCallback(() => {
     api('GET', '/google/status').then(setStatus).catch(() => {});
@@ -46,14 +47,16 @@ function GooglePage() {
   });
 
   const create = () => run('create', async () => {
-    const r = await api('POST', '/google/sources', { url, sheetName: sheet, planYear: Number(year), autoSync: auto, intervalMinutes: Number(interval), syncNow: true });
+    const r = await api('POST', '/google/sources', { url, sheetName: sheet, planYear: Number(year), autoSync: auto || live, intervalMinutes: live ? 1 : Number(interval), liveSync: live, syncNow: true });
     setUrl(''); setInsp(null); load();
     if (r.syncError) setError(`Источник сохранён, но первая загрузка не удалась: ${r.syncError}`);
     else if (r.sync?.batchId) location.href = `/imports/${r.sync.batchId}`;
     else setNotice('Источник подключён');
   });
 
-  const connect = () => run('oauth', async () => { const r = await api('GET', '/google/oauth/start'); location.href = r.url; });
+  const connect = (write = false) => run('oauth', async () => { const r = await api('GET', `/google/oauth/start${write ? '?write=1' : ''}`); location.href = r.url; });
+  const setSource = (id: string, patch: Record<string, unknown>) => run(`set-${id}`, async () => { await api('PATCH', `/google/sources/${id}`, patch); load(); });
+  const runLive = (id: string, force = false) => run(`live-${id}`, async () => { const r = await api<any>('POST', `/sheet-sync/sources/${id}/run`, { force }); load(); setNotice(r.push?.blocked ? 'Запись не выполнена: слишком много ячеек — подтвердите кнопкой «Записать всё»' : r.push?.written ? `Записано в таблицу ячеек: ${r.push.written}` : 'Синхронизировано'); });
   const syncNow = (id: string) => run(`sync-${id}`, async () => {
     const r = await api('POST', `/google/sources/${id}/sync`);
     load();
@@ -63,7 +66,7 @@ function GooglePage() {
   return (
     <div className="space-y-4 max-w-5xl">
       <div><h1 className="text-xl font-semibold">Google Sheets</h1>
-        <p className="muted">Вставьте ссылку на таблицу — система будет читать из неё данные. Таблица никогда не изменяется. Новые данные сначала показываются как предпросмотр изменений и применяются только после вашего подтверждения.</p></div>
+        <p className="muted">Вставьте ссылку на таблицу — система будет читать из неё данные. По умолчанию таблица не изменяется: запись в неё включается отдельно, и только если вы дали на это разрешение. Новые данные сначала показываются как предпросмотр изменений и применяются только после вашего подтверждения.</p></div>
       {error && <p role="alert" className="b-err">{error}</p>}
       {notice && <p className="b-ok">{notice}</p>}
 
@@ -79,7 +82,7 @@ function GooglePage() {
           {needAuth && (
             <div className="panel p-3" style={{ borderColor: 'var(--pending)' }}>
               {status?.oauthConfigured
-                ? <><b className="b-warn">Таблица закрыта</b><p className="text-sm">Подключите Google-аккаунт, у которого есть доступ к этой таблице, и повторите проверку.</p><button className="btn mt-2" onClick={connect}>Подключить Google-аккаунт</button></>
+                ? <><b className="b-warn">Таблица закрыта</b><p className="text-sm">Подключите Google-аккаунт, у которого есть доступ к этой таблице, и повторите проверку.</p><button className="btn mt-2" onClick={() => connect(false)}>Подключить Google-аккаунт</button></>
                 : <><b className="b-warn">Таблица закрыта, а вход через Google на сервере не настроен</b><p className="text-sm">Либо откройте таблицу по ссылке («Все, у кого есть ссылка → Читатель»), либо администратор должен задать GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET / GOOGLE_REDIRECT_URI / TOKEN_ENCRYPTION_KEY (см. docs/RUNBOOK.md).</p></>}
             </div>)}
 
@@ -96,6 +99,7 @@ function GooglePage() {
                 <label className="flex items-center gap-2"><input type="checkbox" checked={auto} onChange={(e) => setAuto(e.target.checked)} /> Обновлять автоматически</label>
                 {auto && <label className="flex items-center gap-2">каждые<select className="input" value={interval} onChange={(e) => setIntervalMin(e.target.value)}>{[['15', '15 минут'], ['60', 'час'], ['180', '3 часа'], ['720', '12 часов'], ['1440', 'сутки']].map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select></label>}
               </div>
+              <label className="flex items-center gap-2 cursor-pointer"><input type="checkbox" style={{ accentColor: 'var(--accent)' }} checked={live} onChange={(e) => setLive(e.target.checked)} />Мгновенная синхронизация (раз в минуту; изменения таблицы применяются сами и подсвечиваются). Первый импорт всё равно подтверждаете вы.</label>
               <button className="btn btn-primary" disabled={busy === 'create' || !sheet || !/^\d{4}$/.test(year)} onClick={create}>{busy === 'create' ? 'Загрузка данных…' : 'Подключить и загрузить данные'}</button>
               <p className="muted text-xs">После загрузки откроется предпросмотр — данные попадут в систему только после вашего подтверждения.</p>
             </div>)}
@@ -122,15 +126,45 @@ function GooglePage() {
         </div>
       </section>
 
+      {manage && sources && sources.length > 0 && (
+        <section className="space-y-3">
+          <h2 className="font-semibold">Синхронизация в обе стороны</h2>
+          {sources.map((s) => {
+            const lp = s.lastPush;
+            return (
+              <div key={s.id} className="panel p-4 space-y-2">
+                <div className="flex justify-between gap-2 flex-wrap items-center"><b>{s.name}</b>
+                  <button className="btn" disabled={!!busy} onClick={() => runLive(s.id)}>{busy === `live-${s.id}` ? '…' : 'Синхронизировать сейчас'}</button></div>
+                <label className="flex items-start gap-2 cursor-pointer"><input type="checkbox" className="mt-1" style={{ accentColor: 'var(--accent)' }} checked={s.liveSync} onChange={(e) => setSource(s.id, { liveSync: e.target.checked })} />
+                  <span><b>Таблица → приложение: мгновенно.</b> Опрос раз в минуту; то, что изменили в таблице, применяется само и подсвечивается тем, у кого есть право «Видеть изменения из Google Sheets». Побеждает таблица только там, где её действительно изменили; несохранённые правки приложения не затираются.</span></label>
+                <label className={`flex items-start gap-2 ${s.liveSync && status?.connection?.canWrite ? 'cursor-pointer' : 'opacity-60'}`}><input type="checkbox" className="mt-1" style={{ accentColor: 'var(--accent)' }} disabled={!s.liveSync || !status?.connection?.canWrite} checked={s.writeBack} onChange={(e) => setSource(s.id, { writeBack: e.target.checked })} />
+                  <span><b>Приложение → таблица.</b> Правки договоров, планы по неделям и новые договоры записываются в нужные колонки и строки. Ячейки с формулами не перезаписываются.{!status?.connection?.canWrite && <span className="b-warn"> Нужно разрешение на запись — кнопка ниже.</span>}</span></label>
+                <label className={`flex items-start gap-2 ml-6 ${s.writeBack ? 'cursor-pointer' : 'opacity-60'}`}><input type="checkbox" className="mt-1" style={{ accentColor: 'var(--accent)' }} disabled={!s.writeBack} checked={s.writePaid} onChange={(e) => setSource(s.id, { writePaid: e.target.checked })} />
+                  <span>Записывать подтверждённые платежи в «Оплачено» (денежное поле: приложение учитывает записанное как уже отражённое в остатке, двойного учёта нет)</span></label>
+                {lp && (
+                  <p className="text-sm">Последняя запись: {dt(lp.at)} — ячеек {lp.written}, новых строк {lp.rowsAppended}{lp.paidSynced ? `, оплат ${lp.paidSynced}` : ''}{lp.skipped?.length ? `, пропущено ${lp.skipped.length}` : ''}
+                    {lp.error && <span className="b-err"> · ошибка: {lp.error}</span>}</p>)}
+                {lp?.blocked && (
+                  <div className="panel p-3 space-y-1" style={{ borderColor: 'var(--pending)' }}>
+                    <b className="b-warn">Запись приостановлена: к записи {lp.blocked.planned} ячеек (предел без подтверждения — {lp.blocked.limit}).</b>
+                    <p className="text-sm muted">Так бывает при первом включении, если данные приложения и таблицы заметно расходятся. Проверьте и подтвердите — тогда всё будет записано в таблицу.</p>
+                    <button className="btn btn-primary" disabled={!!busy} onClick={() => confirm(`Записать в таблицу ${lp.blocked.planned} ячеек?`) && runLive(s.id, true)}>Записать всё ({lp.blocked.planned})</button>
+                  </div>)}
+                {lp?.skipped?.length > 0 && <details><summary className="text-sm cursor-pointer">Что пропущено ({lp.skipped.length})</summary><ul className="text-xs list-disc pl-5">{lp.skipped.slice(0, 20).map((x: any, i: number) => <li key={i}>{x.contract ?? '—'}: {x.field} — {x.reason}</li>)}</ul></details>}
+              </div>);
+          })}
+        </section>)}
+
       {manage && (
         <section className="panel p-4 space-y-2">
-          <h2 className="font-semibold">Google-аккаунт (для закрытых таблиц)</h2>
+          <h2 className="font-semibold">Google-аккаунт (для закрытых таблиц и записи)</h2>
           {!status?.oauthConfigured
             ? <p className="muted text-sm">Не настроено на сервере. Для публичных таблиц это не требуется.</p>
             : status.connection
-              ? <div className="flex gap-3 items-center flex-wrap"><span>Подключён: <b>{status.connection.email ?? 'аккаунт Google'}</b> <span className="muted text-xs">(права: только чтение таблиц)</span></span>
+              ? <div className="flex gap-3 items-center flex-wrap"><span>Подключён: <b>{status.connection.email ?? 'аккаунт Google'}</b> <span className="muted text-xs">(права: {status.connection.canWrite ? 'чтение и запись таблиц' : 'только чтение таблиц'})</span></span>
+                  {!status.connection.canWrite && <button className="btn" onClick={() => connect(true)}>Разрешить запись в таблицы</button>}
                   <button className="btn" onClick={() => run('disc', async () => { await api('POST', '/google/oauth/disconnect'); load(); })}>Отключить</button></div>
-              : <button className="btn" onClick={connect}>Подключить Google-аккаунт</button>}
+              : <div className="flex gap-2 flex-wrap"><button className="btn" onClick={() => connect(false)}>Подключить (только чтение)</button><button className="btn" onClick={() => connect(true)}>Подключить с правом записи</button></div>}
         </section>)}
     </div>
   );

@@ -8,6 +8,7 @@ import { useSession } from '@/lib/session';
 import { labelTables } from '@/lib/table-cards';
 import { GlobalSearch } from '@/lib/global-search';
 import { Logo } from '@/lib/logo';
+import { useSheetSummary } from '@/lib/sheet-changes';
 
 // Только реально работающие разделы.
 const NAV: { href: string; label: string; perm: Permission; icon: IconName }[] = [
@@ -22,17 +23,28 @@ const NAV: { href: string; label: string; perm: Permission; icon: IconName }[] =
   { href: '/google', label: 'Google Sheets', perm: 'import.view', icon: 'sheet' },
   { href: '/fx', label: 'Курсы валют', perm: 'fx.view', icon: 'fx' },
   { href: '/users', label: 'Пользователи', perm: 'users.view', icon: 'users' },
+  { href: '/sheet-changes', label: 'Изменения из Google', perm: 'sheets.changes', icon: 'sheet' },
   { href: '/roles', label: 'Роли и права', perm: 'roles.manage', icon: 'shield' },
   { href: '/notifications', label: 'Уведомления', perm: 'settings.manage', icon: 'bell' },
   { href: '/system', label: 'Система', perm: 'settings.manage', icon: 'system' },
 ];
 
+const TAB_LEFT = ['/dashboard', '/contracts'], TAB_RIGHT = ['/payments'];
+/** Быстрое создание (кнопка «+» на телефоне): только то, на что у пользователя есть право. */
+const CREATE: { href: string; label: string; hint: string; perm: Permission; icon: IconName }[] = [
+  { href: '/payments/new', label: 'Платёж', hint: 'Зарегистрировать оплату поставщику', perm: 'payments.create', icon: 'payments' },
+  { href: '/contracts/new', label: 'Договор', hint: 'Новый договор с поставщиком', perm: 'contracts.manage', icon: 'contracts' },
+  { href: '/calendar', label: 'План платежа', hint: 'Запланировать оплату на неделю', perm: 'plans.manage', icon: 'calendar' },
+  { href: '/fx', label: 'Курс валюты', hint: 'Ввести или подтвердить курс', perm: 'fx.manage', icon: 'fx' },
+];
+const TAB_LABEL: Record<string, string> = { '/calendar': 'Календарь' };
 const initials = (name: string) => name.split(/[\s@._-]+/).filter(Boolean).slice(0, 2).map((s) => s[0]!.toUpperCase()).join('') || '?';
 
 function Brand() {
   return (
     <Link href="/dashboard" className="flex items-center gap-2.5 px-1 py-1 whitespace-nowrap" style={{ color: 'var(--text)', textDecoration: 'none' }}>
-      <Logo size={34} variant="intro" />
+      {/* знак «живёт»: время от времени руки поворачиваются (симметрия — поворот на 180° бесшовный) */}
+      <span className="pf-logo-idle"><Logo slot size="clamp(32px, 2.4vw, 46px)" variant="intro" /></span>
       <span className="leading-tight nl-label"><span className="block font-semibold tracking-tight">Procurement</span><span className="block text-xs muted -mt-0.5">Finance</span></span>
     </Link>
   );
@@ -44,14 +56,19 @@ export default function AppLayout({ children }: { children: ReactNode }) {
   const [dark, setDark] = useState(false);
   const [open, setOpen] = useState(false);
   const [searching, setSearching] = useState(false);
+  const [creating, setCreating] = useState(false);
+  const sheet = useSheetSummary();   // значок «новых изменений из таблицы» (только у тех, у кого есть право)
   const closeRef = useRef<HTMLButtonElement>(null);
   const mainRef = useRef<HTMLElement>(null);
   const openRef = useRef<HTMLButtonElement>(null);
-  useEffect(() => { try { setDark(localStorage.getItem('pf-theme') === 'dark'); } catch {} }, []);
+  const [themeReady, setThemeReady] = useState(false);
+  useEffect(() => { try { setDark(localStorage.getItem('pf-theme') === 'dark'); } catch {} setThemeReady(true); }, []);
   useEffect(() => {
+    if (!themeReady) return; // до чтения сохранённой темы класс не трогаем (его уже поставил скрипт в <head>)
     document.documentElement.classList.toggle('dark', dark);
-    document.documentElement.classList.toggle('light', !dark && localStorage.getItem('pf-theme') === 'light');
-  }, [dark]);
+    let saved: string | null = null; try { saved = localStorage.getItem('pf-theme'); } catch {}
+    document.documentElement.classList.toggle('light', !dark && saved === 'light');
+  }, [dark, themeReady]);
   const toggle = () => { const n = !dark; setDark(n); try { localStorage.setItem('pf-theme', n ? 'dark' : 'light'); } catch {} };
 
   // Быстрый поиск: Ctrl/Cmd+K или «/» вне полей ввода.
@@ -59,14 +76,16 @@ export default function AppLayout({ children }: { children: ReactNode }) {
     const onKey = (e: KeyboardEvent) => {
       const el = e.target as HTMLElement | null;
       const typing = !!el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable);
-      if (((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') || (e.key === '/' && !typing && !e.ctrlKey && !e.metaKey)) { e.preventDefault(); setSearching(true); }
+      // По физической клавише (code), а не по символу: на русской раскладке «K» даёт «л», и браузер перехватил бы Ctrl+K для своего поиска
+      const isK = e.code === 'KeyK', isSlash = e.code === 'Slash' && !e.shiftKey;
+      if (((e.ctrlKey || e.metaKey) && isK) || (isSlash && !typing && !e.ctrlKey && !e.metaKey)) { e.preventDefault(); setSearching(true); }
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
   }, []);
 
   // Выдвижное меню (телефон): закрывается при переходе, по Esc и по тапу на затемнение; фон не прокручивается; фокус возвращается на кнопку.
-  useEffect(() => { setOpen(false); }, [path]);
+  useEffect(() => { setOpen(false); setCreating(false); }, [path]);
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setOpen(false); };
@@ -90,12 +109,13 @@ export default function AppLayout({ children }: { children: ReactNode }) {
     return () => { mo.disconnect(); cancelAnimationFrame(raf); };
   }, [loading, me]);
 
-  if (loading) return <div className="min-h-screen grid place-items-center"><div className="text-center"><Logo size={56} variant="loop" title="Загрузка" /><p className="muted mt-3 text-sm">Загрузка…</p></div></div>;
+  // Пока идёт заставка, «Загрузка» скрыта (знак уже на экране); после заставки — вращающийся знак
+  if (loading) return <div className="min-h-screen grid place-items-center pf-loading"><div className="text-center"><Logo size="clamp(48px, 9vmin, 72px)" variant="loop" title="Загрузка" /><p className="muted mt-3 text-sm">Загрузка…</p></div></div>;
   if (!me) return null;
   const roleName = me.customRole?.name ?? ROLE_LABELS[me.role] ?? me.role;
   const navLinks = NAV.filter((n) => can(n.perm)).map((n) => (
     <Link key={n.href} href={n.href} title={n.label} className="nav-link" aria-current={path.startsWith(n.href) ? 'page' : undefined}>
-      <Icon name={n.icon} /><span className="nl-label">{n.label}</span>
+      <Icon name={n.icon} /><span className="nl-label">{n.label}</span>{n.href === '/sheet-changes' && sheet.unseen > 0 && <span className="badge b-warn ml-auto" style={{ padding: '0 8px' }} aria-label={`новых изменений: ${sheet.unseen}`}>{sheet.unseen}</span>}
     </Link>
   ));
   const account = (
@@ -112,7 +132,7 @@ export default function AppLayout({ children }: { children: ReactNode }) {
   return (
     <div className="min-h-screen md:flex">
       {/* Телефон: верхняя панель с кнопкой меню */}
-      <header className="md:hidden sticky top-0 z-30 flex items-center justify-between gap-2 px-3 py-2 border-b" style={{ borderColor: 'var(--border)', background: 'var(--panel)' }}>
+      <header className="md:hidden sticky top-0 z-30 flex items-center justify-between gap-2 px-3 py-2 border-b safe-top" style={{ borderColor: 'var(--border)', background: 'var(--panel)' }}>
         <Brand />
         <div className="flex gap-1.5">
         <button className="btn" style={{ padding: '7px 10px' }} onClick={() => setSearching(true)} aria-label="Поиск"><Icon name="search" size={20} /></button>
@@ -137,8 +157,32 @@ export default function AppLayout({ children }: { children: ReactNode }) {
         <nav className="flex flex-col gap-1 flex-1" aria-label="Разделы">{navLinks}</nav>
         <div className="mt-3 pt-3 border-t flex flex-col gap-2 items-stretch shrink-0" style={{ borderColor: 'var(--border)' }}>{account}</div>
       </aside>
+      {/* Телефон: нижняя панель вкладок, как в мобильных приложениях (главные разделы + «Ещё» — полное меню) */}
+      <nav className="tabbar md:hidden" aria-label="Главные разделы">
+        {TAB_LEFT.map((h) => NAV.find((n) => n.href === h)!).filter((n) => can(n.perm)).map((n) => (
+          <Link key={n.href} href={n.href} className="tab" aria-current={path.startsWith(n.href) ? 'page' : undefined}><Icon name={n.icon} size={22} /><span>{TAB_LABEL[n.href] ?? n.label}</span></Link>
+        ))}
+        {CREATE.some((c) => can(c.perm)) && (
+          <button type="button" className="tab tab-create" onClick={() => setCreating(true)} aria-label="Создать" aria-expanded={creating}><span className="tab-create-dot"><Icon name="plus" size={24} /></span></button>)}
+        {TAB_RIGHT.map((h) => NAV.find((n) => n.href === h)!).filter((n) => can(n.perm)).map((n) => (
+          <Link key={n.href} href={n.href} className="tab" aria-current={path.startsWith(n.href) ? 'page' : undefined}><Icon name={n.icon} size={22} /><span>{TAB_LABEL[n.href] ?? n.label}</span></Link>
+        ))}
+        <button type="button" className="tab" onClick={() => setOpen(true)} aria-label="Ещё: полное меню" aria-expanded={open}><Icon name="menu" size={22} /><span>Ещё</span></button>
+      </nav>
+      {creating && (
+        <div className="md:hidden fixed inset-0 z-40" role="dialog" aria-modal="true" aria-label="Создать">
+          <div className="absolute inset-0 drawer-backdrop" onClick={() => setCreating(false)} aria-hidden="true" />
+          <div className="sheet absolute left-3 right-3 p-3 space-y-1" style={{ bottom: 'calc(92px + env(safe-area-inset-bottom))' }}>
+            <div className="flex items-center justify-between px-2 pb-1"><b>Создать</b><button className="btn" style={{ padding: '5px 9px' }} onClick={() => setCreating(false)} aria-label="Закрыть"><Icon name="close" size={16} /></button></div>
+            {CREATE.filter((c) => can(c.perm)).map((c) => (
+              <Link key={c.href} href={c.href} className="sheet-item" onClick={() => setCreating(false)}>
+                <span className="stat-icon" style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}><Icon name={c.icon} size={18} /></span>
+                <span className="min-w-0"><span className="block font-semibold">{c.label}</span><span className="block text-xs muted">{c.hint}</span></span>
+              </Link>))}
+          </div>
+        </div>)}
       {searching && <GlobalSearch nav={NAV} onClose={() => setSearching(false)} />}
-      <main ref={mainRef} className="flex-1 p-4 md:p-8 min-w-0 max-w-[1600px]">{children}</main>
+      <main ref={mainRef} className="flex-1 p-4 md:p-8 min-w-0 max-w-[1600px] max-md:pb-28">{children}</main>
     </div>
   );
 }

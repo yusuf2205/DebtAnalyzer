@@ -4,6 +4,7 @@ import { useParams } from 'next/navigation';
 import { useCallback, useEffect, useState } from 'react';
 import { api, money } from '@/lib/api';
 import { HistoryList } from '@/lib/history';
+import { useLiveRefresh } from '@/lib/live';
 import { useSession } from '@/lib/session';
 import { PAY_KIND, PayBadge, StateBadge, TotalsStrip } from '@/lib/ui';
 
@@ -17,6 +18,7 @@ export default function SupplierPage() {
   const [edit, setEdit] = useState<{ name: string; taxId: string } | null>(null);
   const load = useCallback(() => api('GET', `/suppliers/${id}`).then(setS).catch((e) => setError(e.message)), [id]);
   useEffect(() => { load(); api('GET', `/payments?supplierId=${id}&pageSize=100`).then(setPayments).catch(() => {}); }, [load, id]);
+  useLiveRefresh(load);
   const act = async (fn: () => Promise<any>) => { setError(''); try { await fn(); await load(); } catch (e) { setError((e as Error).message); } };
 
   if (!s) return <p className="muted">{error || 'Загрузка…'}</p>;

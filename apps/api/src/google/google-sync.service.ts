@@ -9,10 +9,12 @@ import type { AuthUser } from '../common/types';
 import { loadConfig } from '../config';
 import { ImportsService } from '../imports/imports.service';
 import { PrismaService } from '../prisma/prisma.service';
+import { LiveSyncService } from '../sheetsync/live-sync.service';
+import { SheetPushService } from '../sheetsync/sheet-push.service';
 import { GoogleAccessError, GoogleClient, parseSpreadsheetUrl } from './google-client.service';
 
 interface Acquired { mode: GoogleMode; credentialId: string | null; title: string | null; sheets: SheetData[]; bytes: Buffer; ext: 'xlsx' | 'gsheet.json' }
-export interface SyncResult { status: 'CHANGES' | 'UNCHANGED'; batchId: string | null; changes: SyncSummary | null }
+export interface SyncResult { status: 'CHANGES' | 'UNCHANGED'; batchId: string | null; changes: SyncSummary | null; applied?: boolean }
 export interface SyncSummary {
   baselineBatchId: string | null; added: number; removed: number; changed: number; paidChanged: number; unchanged: number; blocked: number; importable: number;
   samples: { row: number; supplier: string | null; contract: string | null; fields: { field: string; from: string | null; to: string | null }[] }[];
@@ -23,7 +25,7 @@ const LOCK_MINUTES = 15;
 @Injectable()
 export class GoogleSyncService {
   private log = new Logger('GoogleSync');
-  constructor(private prisma: PrismaService, private audit: AuditService, private client: GoogleClient, private imports: ImportsService) {}
+  constructor(private prisma: PrismaService, private audit: AuditService, private client: GoogleClient, private imports: ImportsService, private live: LiveSyncService, private push: SheetPushService) {}
 
   /** Получает таблицу. mode не задан — сначала пробуем публичный доступ, затем подключённый аккаунт пользователя. */
   private async acquire(spreadsheetId: string, o: { mode?: GoogleMode; credentialId?: string | null; userId?: string }): Promise<Acquired> {
@@ -56,7 +58,7 @@ export class GoogleSyncService {
     return { spreadsheetId: id, title: a.title, mode: a.mode, sheets: info, suggestedSheet: info.find((s) => !s.empty && !s.hidden && s.layoutDetected)?.name ?? null };
   }
 
-  async createSource(input: { url: string; name?: string; sheetName: string; planYear: number; autoSync: boolean; intervalMinutes: number }, user: AuthUser, ip: string | null) {
+  async createSource(input: { url: string; name?: string; sheetName: string; planYear: number; autoSync: boolean; intervalMinutes: number; liveSync?: boolean }, user: AuthUser, ip: string | null) {
     const { id } = parseSpreadsheetUrl(input.url);
     const a = await this.acquire(id, { userId: user.id });
     const sheet = a.sheets.find((s) => s.name === input.sheetName);
@@ -64,8 +66,8 @@ export class GoogleSyncService {
     const src = await this.prisma.googleSource.create({
       data: {
         name: (input.name || a.title || 'Google Sheets').slice(0, 200), url: `https://docs.google.com/spreadsheets/d/${id}`, spreadsheetId: id, mode: a.mode, credentialId: a.credentialId,
-        sheetName: input.sheetName, planYear: input.planYear, autoSync: input.autoSync, intervalMinutes: input.intervalMinutes, createdById: user.id,
-        nextSyncAt: input.autoSync ? new Date(Date.now() + input.intervalMinutes * 60_000) : null,
+        sheetName: input.sheetName, planYear: input.planYear, autoSync: input.autoSync || !!input.liveSync, liveSync: !!input.liveSync, intervalMinutes: input.intervalMinutes, createdById: user.id,
+        nextSyncAt: (input.autoSync || input.liveSync) ? new Date(Date.now() + input.intervalMinutes * 60_000) : null,
       },
     });
     await this.audit.log({ userId: user.id, userEmail: user.email, action: 'google.source_create', entity: 'GoogleSource', entityId: src.id, after: { ...src }, ip });
@@ -73,7 +75,7 @@ export class GoogleSyncService {
   }
 
   /** Одна синхронизация: скачать -> проанализировать -> сравнить с последним сохранённым импортом. Данные НЕ записываются в договоры. */
-  async sync(sourceId: string, actor: { id: string; email: string } | null, ip: string | null = null): Promise<SyncResult> {
+  async sync(sourceId: string, actor: { id: string; email: string } | null, ip: string | null = null, opts: { force?: boolean } = {}): Promise<SyncResult> {
     const claimed = await this.prisma.googleSource.updateMany({
       where: { id: sourceId, OR: [{ syncStartedAt: null }, { syncStartedAt: { lt: new Date(Date.now() - LOCK_MINUTES * 60_000) } }] },
       data: { syncStartedAt: new Date() },
@@ -89,9 +91,12 @@ export class GoogleSyncService {
     try {
       const a = await this.acquire(src.spreadsheetId, { mode: src.mode, credentialId: src.credentialId });
       const sha = createHash('sha256').update(a.bytes).digest('hex');
+      // «Приложение → таблица»: после входящей части приводим таблицу в соответствие с правками приложения (только при живой синхронизации)
+      const pushNow = async (skip?: Set<string>) => { if (src.writeBack && src.liveSync) await this.push.push(src, a.sheets, who, ip, { force: opts.force, skip }); };
 
       // Тот же файл, что и в прошлый раз — ничего не анализируем и не трогаем ожидающие изменения.
       if (src.lastSha === sha && src.lastStatus !== 'ERROR') {
+        await pushNow();
         await this.prisma.googleSource.update({ where: { id: src.id }, data: { lastSyncAt: new Date(), nextSyncAt: next(), syncStartedAt: null } });
         return { status: 'UNCHANGED', batchId: null, changes: null };
       }
@@ -114,8 +119,20 @@ export class GoogleSyncService {
         // Файл изменился (метаданные, форматирование), а данные — нет: черновик не нужен.
         await this.prisma.importBatch.delete({ where: { id: batch.id } });
         batchId = null;
+        await pushNow();
         await this.prisma.googleSource.update({ where: { id: src.id }, data: { lastSyncAt: new Date(), nextSyncAt: next(), lastStatus: 'UNCHANGED', lastError: null, lastSha: sha, lastChanges: summary as unknown as Prisma.InputJsonValue, syncStartedAt: null } });
         return { status: 'UNCHANGED', batchId: null, changes: summary };
+      }
+
+      // Живая синхронизация: изменения применяются сами (после первого подтверждённого импорта — он остаётся за человеком)
+      const liveBase = src.liveSync ? await this.prisma.importBatch.findFirst({ where: { status: 'COMMITTED', sourceId: src.id, sheetName: src.sheetName, id: { not: batch.id } }, select: { id: true } }) : null;
+      if (src.liveSync && liveBase) {
+        const rep = await this.live.apply(src, batch.id, who, ip);
+        await pushNow(new Set(rep.skipPush));
+        await this.prisma.importBatch.deleteMany({ where: { sourceId: src.id, status: 'ANALYZED', id: { not: batch.id } } });
+        await this.prisma.googleSource.update({ where: { id: src.id }, data: { lastSyncAt: new Date(), nextSyncAt: next(), lastStatus: 'APPLIED', lastError: null, lastBatchId: batch.id, lastSha: sha, lastChanges: { ...summary, live: rep } as unknown as Prisma.InputJsonValue, syncStartedAt: null } });
+        await this.audit.log({ userId: who.id, userEmail: who.email, action: 'google.sync', entity: 'GoogleSource', entityId: src.id, meta: { batchId: batch.id, live: rep }, ip });
+        return { status: 'CHANGES', batchId: batch.id, changes: summary, applied: true };
       }
 
       // Старые неподтверждённые черновики этого источника заменяются новым — на данные они не влияли.
@@ -158,5 +175,8 @@ export class GoogleSyncService {
     return { ran, failed };
   }
 
-  assertInterval(n: number) { if (n < 15 || n > 1440) throw new BadRequestException('Интервал: от 15 минут до 24 часов'); }
+  assertInterval(n: number, live = false) {
+    const min = live ? 1 : 15; // при живой синхронизации опрос идёт раз в минуту — изменения из таблицы видны почти сразу
+    if (n < min || n > 1440) throw new BadRequestException(live ? 'Интервал при живой синхронизации: от 1 минуты до 24 часов' : 'Интервал: от 15 минут до 24 часов');
+  }
 }

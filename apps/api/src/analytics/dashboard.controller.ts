@@ -1,6 +1,6 @@
 import { Controller, Get, Query } from '@nestjs/common';
 import { z } from 'zod';
-import { CURRENCIES, dec, isWeekPast, money, plantState, type CurrencyCode, type Dec, type Week } from '@pf/shared';
+import { CURRENCIES, dec, executorKey, executorLabel, isWeekPast, money, plantState, type CurrencyCode, type Dec, type Week } from '@pf/shared';
 import { RequirePermission } from '../auth/decorators';
 import { parse } from '../common/zod';
 import { buildCells, overdueByCell, weekEndIso, weekStartIso, type Cell } from '../calendar/plan-fact';
@@ -207,8 +207,8 @@ export class DashboardController {
       const m = new Map<string, { name: string; uzs: Dec; incomplete: boolean; contracts: number; byCurrency: Map<CurrencyCode, Dec> }>();
       for (const f of facts) {
         if (!f.debt.gt(0)) continue;
-        const name = keyOf(f).trim() || '(не указан)';
-        const k = name.toLocaleLowerCase('ru');
+        const name = executorLabel(keyOf(f)) || '(не указан)';
+        const k = executorKey(name) || name;
         const row = m.get(k) ?? { name, uzs: dec(0), incomplete: false, contracts: 0, byCurrency: new Map() };
         const u = uzs(f.debt, f.currency);
         if (u) row.uzs = row.uzs.plus(u); else row.incomplete = true;

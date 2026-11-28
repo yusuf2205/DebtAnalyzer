@@ -281,11 +281,13 @@ describe('M6: отчёты', () => {
     expect(r.rows).toEqual([expect.objectContaining({ currency: 'EUR', amount: '1000.00', paid: '1100.00', overpaid: '100.00', usd: '111.46' })]);
   });
 
-  it('долги по проектам и исполнителям (написания исполнителей не склеиваются молча)', async () => {
+  it('долги по проектам и исполнителям (варианты написания одного исполнителя объединяются)', async () => {
     const p = await report('debt-by-project', `supplierId=${S}`);
     expect(p.rows.map((x: any) => [x.name, x.currency, x.debt])).toEqual([['PRJ-A', 'USD', '8000.00'], ['PRJ-B', 'UZS', '12085000.00']]);
     const e = await report('debt-by-executor', `supplierId=${S}`);
-    expect(e.rows.map((x: any) => x.name)).toEqual(['Иванов', 'Иванов.']);
+    // «Иванов» и «Иванов.» — один человек: одно имя, строки разделены только по валюте
+    expect(new Set(e.rows.map((x: any) => x.name))).toEqual(new Set(['Иванов']));
+    expect(e.rows.length).toBe(new Set(e.rows.map((x: any) => x.currency)).size);
     expect(e.warnings.join(' ')).toMatch(/Миракмал/);
   });
 

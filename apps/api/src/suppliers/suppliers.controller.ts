@@ -1,3 +1,4 @@
+import { uniqueExecutors } from '@pf/shared';
 import { BadRequestException, Body, ConflictException, Controller, Delete, Get, NotFoundException, Param, ParseUUIDPipe, Patch, Post, Query, Res } from '@nestjs/common';
 import type { Response } from 'express';
 import { Prisma } from '@prisma/client';
@@ -53,7 +54,7 @@ export class SuppliersController {
       return {
         id: s.id, name: s.name, taxId: s.taxId, status: s.status, aliasCount: s._count.aliases, contracts: scoped.length,
         byCurrency: summarize(scoped.map((c) => ({ ...c, planned: planBy.get(c.id) ?? null, newPaid: net.get(c.id) ?? null }))),
-        executors: [...new Set(scoped.map((c) => c.executor?.trim()).filter(Boolean) as string[])].sort(),
+        executors: uniqueExecutors(scoped.map((c) => c.executor)),
       };
     });
     if (q.currency || q.executor || q.hasDebt) {

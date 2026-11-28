@@ -1,6 +1,6 @@
 import { BadRequestException, Injectable } from '@nestjs/common';
 import { z } from 'zod';
-import { CURRENCIES, dec, money, type CurrencyCode, type Dec, type RateSet, type RatesBook, type WeekBounds } from '@pf/shared';
+import { CURRENCIES, dec, executorKey, money, uniqueExecutors, type CurrencyCode, type Dec, type RateSet, type RatesBook, type WeekBounds } from '@pf/shared';
 import { AnalyticsService, periodFilters, portfolioFilters, todayIso, type Fact } from '../analytics/analytics.service';
 import { aggregate, buildCells, overdueByCell, type Cell } from '../calendar/plan-fact';
 import { netPaidMap } from '../common/metrics';
@@ -120,13 +120,15 @@ export class ReportsService {
       }
       case 'debt-by-supplier': case 'debt-by-project': case 'debt-by-executor': {
         const facts = await this.analytics.portfolio(q); currencies = new Set(facts.map((f) => f.currency));
-        const keyOf = id === 'debt-by-supplier' ? (f: Fact) => f.supplier.name : id === 'debt-by-project' ? (f: Fact) => f.project?.trim() || NO_PROJECT : (f: Fact) => f.executor?.trim() || NO_EXEC;
+        // одно написание исполнителя на человека: ключ без точек/пробелов/регистра -> самое частое написание
+        const executorDisplay = new Map(uniqueExecutors(facts.map((f) => f.executor)).map((n) => [executorKey(n), n]));
+        const keyOf = id === 'debt-by-supplier' ? (f: Fact) => f.supplier.name : id === 'debt-by-project' ? (f: Fact) => f.project?.trim() || NO_PROJECT : (f: Fact) => executorDisplay.get(executorKey(f.executor)) || NO_EXEC;
         const head = { 'debt-by-supplier': 'Контрагент', 'debt-by-project': 'Проект', 'debt-by-executor': 'Исполнитель' }[id];
         res.columns = [C.text('name', head, 44), C.text('currency', 'Валюта', 8), C.int('contracts', 'Договоров'), C.money('amount', 'Сумма договоров'), C.money('paid', 'Оплачено'), C.money('debt', 'Долг'), C.money('overpaid', 'Переплата'), ...USD_COLS('Долг в USD')];
         res.rows = this.groupFacts(facts, keyOf).map((g) => ({ g, s: this.sums(g.list) })).filter(({ s }) => !onlyDebt(true) || s.debt.gt(0))
           .map(({ g, s }) => ({ name: g.key, currency: g.currency, contracts: s.contracts, amount: f2(s.amount), paid: f2(s.paid), debt: f2(s.debt), overpaid: f2(s.overpaid), ...this.usd(ctx, g.currency, s.debt) }));
         res.totals = this.totals(ctx, res.rows, 'name', ['contracts', 'amount', 'paid', 'debt', 'overpaid'], { usdKey: 'debt' });
-        if (id === 'debt-by-executor') res.warnings.push('Исполнители сгруппированы по написанию как в таблице: варианты вроде «Миракмал» и «Миракмал.» считаются разными.');
+        if (id === 'debt-by-executor') res.warnings.push('Варианты написания одного исполнителя («Миракмал» и «Миракмал.», лишние пробелы, регистр) объединены. Разные имена («Музаффар импорт» и «Музаффар местный») остаются раздельными.');
         if (onlyDebt(true)) res.warnings.push('Показаны только строки с долгом (параметр onlyDebt=false покажет все).');
         break;
       }

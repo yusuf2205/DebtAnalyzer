@@ -5,6 +5,7 @@ import { Bar, BarChart, CartesianGrid, Cell, Legend, Line, LineChart, Pie, PieCh
 import { api, money } from '@/lib/api';
 import { Icon, type IconName } from '@/lib/icons';
 import { MOOD_NAME, PLANT_RULE_TEXT, Plant, STAGE_NAME } from '@/lib/plant';
+import { useLiveRefresh } from '@/lib/live';
 import { useSession } from '@/lib/session';
 import type { PlantMood, PlantStage } from '@pf/shared';
 import { CURRENCIES, SupplierPicker, compact, qs } from '@/lib/ui';
@@ -45,14 +46,16 @@ export default function DashboardPage() {
   const [display, setDisplay] = useState('AUTO'); // AUTO = USD-эквивалент, если курсы есть
   const [d, setD] = useState<any>(null);
   const [error, setError] = useState('');
-  const [tab, setTab] = useState(0); // телефон: какая из четырёх плиток показана
+  const [tab, setTab] = useState(0);
+  const [live, setLive] = useState(0);
+  useLiveRefresh(() => setLive((t) => t + 1)); // телефон: какая из четырёх плиток показана
   const query = qs({ ...f, supplierId: supplier?.id });
   const activeFilters = [f.currency, f.origin, supplier, f.project, f.executor, f.from, f.to].filter(Boolean).length + (f.status !== 'ACTIVE' ? 1 : 0);
 
   useEffect(() => {
     const t = setTimeout(() => api('GET', `/dashboard?${query}`).then((r) => { setD(r); setError(''); }).catch((e) => setError(e.message)), f.project || f.executor ? 300 : 0);
     return () => clearTimeout(t);
-  }, [query, f.project, f.executor]);
+  }, [query, f.project, f.executor, live]);
 
   const present: string[] = useMemo(() => d?.kpi.byCurrency.map((c: any) => c.currency) ?? [], [d]);
   const mode = display === 'AUTO' ? (d?.rates.uzsComplete && present.length ? 'UZS_EQ' : (present.includes('UZS') ? 'UZS' : present[0] ?? 'UZS')) : display;
@@ -105,22 +108,18 @@ export default function DashboardPage() {
           <StatTile active={tab === 3} tone="t-lav" title={`Ближайшие платежи (${d.upcoming.horizonDays} дн.)`} icon="reports"><Big complete={d.rates.uzsComplete} usd={d.upcoming.totalUzs} rows={rows(d.upcoming.byCurrency, 'amount')} /><span className="text-xs muted">{d.upcoming.items.length ? `По плану: ${d.upcoming.items.length}` : 'На этот период плана нет'}</span></StatTile>
         </div>
 
-        <div className="md:hidden"><Lists d={d} /></div>
-
-        <div className="flex items-center gap-2 flex-wrap"><span className="muted text-sm">Графики показаны в:</span>
-          <select className="input" value={display} onChange={(e) => setDisplay(e.target.value)}>
-            <option value="AUTO">Авто</option>{d.rates.uzsComplete && <option value="UZS_EQ">UZS (эквивалент всех валют)</option>}{d.rates.usdComplete && <option value="USD_EQ">USD (эквивалент всех валют)</option>}{present.map((c) => <option key={c} value={c}>{c} (в исходной валюте)</option>)}
-          </select><span className="muted text-xs">сейчас: {unit}</span></div>
-
-        <div className="grid lg:grid-cols-2 gap-4">
-          <DebtBySupplierChart d={d} mode={mode} unit={unit} />
-          <div className="hidden md:block"><Lists d={d} /></div>
+        <div className="grid lg:grid-cols-2 gap-4 items-start">
+          <AttentionPanel d={d} />
+          <UpcomingPanel d={d} />
         </div>
-        <PlanFactChart d={d} mode={mode} unit={unit} />
 
         <details className="panel p-4">
           <summary className="font-semibold">Подробный анализ</summary>
           <div className="space-y-4 mt-4">
+            <div className="flex items-center gap-2 flex-wrap"><span className="muted text-sm">Графики показаны в:</span>
+          <select className="input" value={display} onChange={(e) => setDisplay(e.target.value)}>
+            <option value="AUTO">Авто</option>{d.rates.uzsComplete && <option value="UZS_EQ">UZS (эквивалент всех валют)</option>}{d.rates.usdComplete && <option value="USD_EQ">USD (эквивалент всех валют)</option>}{present.map((c) => <option key={c} value={c}>{c} (в исходной валюте)</option>)}
+          </select><span className="muted text-xs">сейчас: {unit}</span></div>
             <div className="grid lg:grid-cols-2 gap-4">
               <ForecastChart d={d} />
               <MonthCompare d={d} />
@@ -259,32 +258,6 @@ function DebtByCurrencyChart({ d }: any) {
   );
 }
 
-function DebtBySupplierChart({ d, mode, unit }: any) {
-  const data = d.charts.suppliers.map((s: any) => ({ name: s.name.replace(/\s+/g, ' ').slice(0, 26), debt: pick(s, 'debt', mode) })).filter((x: any) => x.debt !== null && x.debt > 0).sort((a: any, b: any) => b.debt - a.debt).slice(0, 7);
-  return (
-    <Panel title="Задолженность по контрагентам" note={`Топ-7, ${unit}.`}>
-      {data.length === 0 ? <p className="muted text-sm">Долгов в выбранной валюте нет.</p> : (
-        <ResponsiveContainer width="100%" height={300}><BarChart data={data} layout="vertical" margin={{ left: 16, right: 16 }}>
-          <CartesianGrid stroke="var(--border)" horizontal={false} /><XAxis type="number" {...axis} tickFormatter={compact} /><YAxis type="category" dataKey="name" {...axis} width={150} />
-          <Tooltip {...tt(unit)} /><Bar isAnimationActive={false} dataKey="debt" name="Долг" fill={C.debt} /></BarChart></ResponsiveContainer>)}
-    </Panel>
-  );
-}
-
-function PlanFactChart({ d, mode, unit }: any) {
-  const data = d.charts.months.map((m: any) => {
-    const v = mode === 'UZS_EQ' ? m.uzs : mode === 'USD_EQ' ? m.usd : m.byCurrency[mode];
-    return { name: `${MONTHS[m.month - 1]} ${String(m.year).slice(2)}`, planned: v ? num(v.planned) : null, actual: v ? num(v.actual) : 0 };
-  });
-  return (
-    <Panel title="План и факт платежей" note={`Период ${d.period.from} — ${d.period.to}, ${unit}. Факт — подтверждённые платежи приложения с датой.`}>
-      <ResponsiveContainer width="100%" height={300}><BarChart data={data} margin={{ left: 8, right: 8 }}>
-        <CartesianGrid stroke="var(--border)" vertical={false} /><XAxis dataKey="name" {...axis} /><YAxis {...axis} tickFormatter={compact} width={52} />
-        <Tooltip {...tt(unit)} /><Legend /><Bar isAnimationActive={false} dataKey="planned" name="План" fill={C.plan} /><Bar isAnimationActive={false} dataKey="actual" name="Факт" fill={C.paid} /></BarChart></ResponsiveContainer>
-    </Panel>
-  );
-}
-
 function DynamicsChart({ d, mode, unit }: any) {
   const data = d.charts.dynamics.map((p: any) => ({ date: p.date.slice(5), value: mode === 'UZS_EQ' ? (p.uzsComplete ? num(p.totalUzs) : null) : mode === 'USD_EQ' ? (p.usdComplete ? num(p.totalUsd) : null) : num(p.byCurrency[mode]) }));
   return (
@@ -297,21 +270,34 @@ function DynamicsChart({ d, mode, unit }: any) {
   );
 }
 
-function Lists({ d }: any) {
-  const item = (x: any, extra?: string) => (
-    <li key={x.contractId + (x.year ?? '') + (x.week ?? '')} className="flex items-baseline justify-between gap-3 py-2 border-b last:border-b-0" style={{ borderColor: 'var(--border)' }}>
-      <div className="min-w-0"><Link className="block truncate underline" href={`/contracts/${x.contractId}`}>{x.number ?? '—'}</Link><div className="text-xs muted truncate">{x.supplier.name}</div></div>
-      <div className="text-right shrink-0"><div className="font-medium whitespace-nowrap tabular-nums">{money(x.amount)} {x.currency}</div>{extra !== undefined && <div className="text-xs muted whitespace-nowrap">{extra}</div>}</div>
-    </li>);
-  const list = (items: any[], empty: string, extra?: (x: any) => string) => items.length
-    ? <ul>{items.slice(0, 5).map((x) => item(x, extra?.(x)))}</ul> : <p className="muted text-sm py-1">{empty}</p>;
+const dashItem = (x: any, extra?: string) => (
+  <li key={x.contractId + (x.year ?? '') + (x.week ?? '')} className="flex items-baseline justify-between gap-3 py-2 border-b last:border-b-0" style={{ borderColor: 'var(--border)' }}>
+    <div className="min-w-0"><Link className="block truncate underline" href={`/contracts/${x.contractId}`}>{x.number ?? '—'}</Link><div className="text-xs muted truncate">{x.supplier.name}</div></div>
+    <div className="text-right shrink-0"><div className="font-medium whitespace-nowrap tabular-nums">{money(x.amount)} {x.currency}</div>{extra !== undefined && <div className="text-xs muted whitespace-nowrap">{extra}</div>}</div>
+  </li>);
+const dashList = (items: any[], empty: string, extra?: (x: any) => string) => items.length
+  ? <ul>{items.slice(0, 5).map((x) => dashItem(x, extra?.(x)))}</ul> : <p className="muted text-sm py-1">{empty}</p>;
+
+/** «Требуют внимания»: то, что уже не в порядке — просроченные обязательства и переплаты. */
+function AttentionPanel({ d }: any) {
   return (
     <Panel title="Требуют внимания">
       <div className="space-y-3">
-        <div><h3 className="text-sm font-semibold b-err">Просрочено</h3>{list(d.overdue.items, 'Просроченных обязательств нет')}</div>
-        <div><h3 className="text-sm font-semibold b-info">Ближайшие платежи</h3>{list(d.upcoming.items, 'На ближайшие недели плана нет', (x) => `${x.from.slice(5)}…${x.to.slice(5)}`)}</div>
-        {d.overpaid.items.length > 0 && <div><h3 className="text-sm font-semibold b-info">Переплаты</h3>{list(d.overpaid.items, '')}</div>}
-        <p className="text-xs"><Link className="underline" href="/calendar">Календарь платежей →</Link> · <Link className="underline" href="/reports">Отчёты →</Link></p>
+        <div><h3 className="text-sm font-semibold b-err">Просрочено{d.overdue.items.length > 5 ? ` (показаны 5 из ${d.overdue.items.length})` : ''}</h3>{dashList(d.overdue.items, 'Просроченных обязательств нет')}</div>
+        {d.overpaid.items.length > 0 && <div><h3 className="text-sm font-semibold b-info">Переплаты</h3>{dashList(d.overpaid.items, '')}</div>}
+        <p className="text-xs"><Link className="underline" href="/reports">Отчёты →</Link></p>
+      </div>
+    </Panel>
+  );
+}
+
+/** «Ближайшие платежи»: что по плану предстоит оплатить в выбранный горизонт. */
+function UpcomingPanel({ d }: any) {
+  return (
+    <Panel title="Ближайшие платежи" note={`На ${d.upcoming.horizonDays} дн. вперёд по плану${d.upcoming.items.length ? `: ${d.upcoming.items.length}` : ''}`}>
+      <div className="space-y-3">
+        {dashList(d.upcoming.items, 'На ближайшие недели плана нет', (x) => `${x.from.slice(5)}…${x.to.slice(5)}`)}
+        <p className="text-xs"><Link className="underline" href="/calendar">Календарь платежей →</Link></p>
       </div>
     </Panel>
   );

@@ -32,7 +32,7 @@ async function main() {
   await boss.work('cleanup-sessions', async () => { console.log(`[worker] cleanup-sessions: удалено ${await auth.purgeExpired()}`); });
 
   await boss.createQueue('google-sync-due');
-  await boss.schedule('google-sync-due', '*/5 * * * *');
+  await boss.schedule('google-sync-due', '* * * * *'); // каждую минуту: источники с живой синхронизацией опрашиваются раз в минуту
   await boss.work('google-sync-due', async () => {
     const r = await google.runDue();
     if (r.ran || r.failed) console.log(`[worker] google-sync-due: выполнено ${r.ran}, с ошибкой ${r.failed}`);

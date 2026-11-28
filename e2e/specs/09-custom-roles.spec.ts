@@ -36,7 +36,7 @@ test.describe('Настраиваемые роли', () => {
     await expect(admin.page.getByRole('row', { name: new RegExp(email) })).toContainText('своя роль');
 
     // 3. Вход под пользователем: в меню только разрешённое, остальное закрыто сервером
-    const ctx = await browser.newContext({ baseURL: 'http://localhost:3100', locale: 'ru-RU' });
+    const ctx = await browser.newContext({ baseURL: 'http://localhost:3100', locale: 'ru-RU', reducedMotion: 'reduce' });
     const page = await ctx.newPage();
     await page.goto('/login');
     await page.getByLabel('Email').fill(email);

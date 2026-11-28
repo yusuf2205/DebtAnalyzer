@@ -31,10 +31,15 @@ test.describe('Dashboard, курсы и отчёты', () => {
     expect(d.kpi.byCurrency.find((c: any) => c.currency === 'UZS').usd.debt).toBe('1000.00');
     expect(d.kpi.totalUzs.debt).toBe('96680000.00'); // 7000 USD × 12 085 + 12 085 000 UZS
     await expect(admin.page.getByText(/96\s680\s000/).first()).toBeVisible(); // главная плитка — в UZS
-    await expect(admin.page.locator('svg.recharts-surface').first()).toBeVisible(); // главные графики отрисованы
+    // на главной странице графиков нет (убраны), «Требуют внимания» и «Ближайшие платежи» — отдельные блоки
+    await expect(admin.page.getByRole('heading', { name: 'Требуют внимания' })).toBeVisible();
+    await expect(admin.page.getByRole('heading', { name: 'Ближайшие платежи', exact: true })).toBeVisible();
+    await expect(admin.page.getByRole('heading', { name: 'Задолженность по контрагентам' })).toHaveCount(0);
+    await expect(admin.page.getByRole('heading', { name: 'План и факт платежей' })).toHaveCount(0);
     await expect(admin.page.getByRole('heading', { name: 'Динамика задолженности' })).toBeHidden(); // второстепенное свёрнуто
     await admin.page.getByText('Подробный анализ').click();
     await expect(admin.page.getByRole('heading', { name: 'Динамика задолженности' })).toBeVisible();
+    await expect(admin.page.locator('svg.recharts-surface').first()).toBeVisible(); // графики — в «Подробном анализе»
     await admin.ctx.close();
   });
 

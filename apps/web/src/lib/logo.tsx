@@ -15,10 +15,10 @@ const SIDE_B = '668,-162 -117,711 900,711 900,-300 668,-300';
  *  • "loop"   — знак поворачивается на 180° (фигура симметрична, поэтому поворот неотличим от исходного положения) — для загрузки.
  * Цвет — currentColor (в тёмной теме знак светлый). При «уменьшении анимаций» в системе показывается готовый знак.
  */
-export function Logo({ size = 32, variant = 'static', className, title = 'Procurement Finance' }: { size?: number; variant?: 'static' | 'intro' | 'loop'; className?: string; title?: string }) {
+export function Logo({ size = 32, variant = 'static', className, title = 'Procurement Finance', slot = false }: { size?: number | string; variant?: 'static' | 'intro' | 'loop'; className?: string; title?: string; slot?: boolean }) {
   const id = useId().replace(/:/g, '');
   return (
-    <svg className={`pf-logo pf-logo-${variant} ${className ?? ''}`} width={size} height={size} viewBox="0 0 536 536" role="img" aria-label={title} fill="currentColor">
+    <svg className={`pf-logo pf-logo-${variant} ${className ?? ''}`} {...(typeof size === 'number' ? { width: size, height: size } : { style: { width: size, height: size } })} {...(slot ? { 'data-logo-slot': '' } : {})} viewBox="0 0 536 536" role={title ? 'img' : undefined} aria-label={title || undefined} aria-hidden={title ? undefined : true} fill="currentColor">
       {variant === 'intro' ? (
         <>
           <defs>

@@ -4,6 +4,7 @@ import { useParams } from 'next/navigation';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, ApiError, money } from '@/lib/api';
 import { HistoryList } from '@/lib/history';
+import { useLiveRefresh } from '@/lib/live';
 import { useSession } from '@/lib/session';
 import { PAY_KIND, PayBadge } from '@/lib/ui';
 
@@ -19,6 +20,7 @@ export default function PaymentPage() {
 
   const load = useCallback(() => api('GET', `/payments/${id}`).then(setP).catch((e) => setError(e.message)), [id]);
   useEffect(() => { load(); }, [load]);
+  useLiveRefresh(load);
   const act = async (fn: () => Promise<any>) => { setBusy(true); setError(''); try { await fn(); await load(); } catch (e) { setError((e as Error).message); } finally { setBusy(false); } };
 
   if (!p) return <p className="muted">{error || 'Загрузка…'}</p>;

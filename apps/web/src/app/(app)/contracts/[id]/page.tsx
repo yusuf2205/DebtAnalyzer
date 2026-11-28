@@ -4,6 +4,8 @@ import { useParams } from 'next/navigation';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, money } from '@/lib/api';
 import { HistoryList } from '@/lib/history';
+import { useLiveRefresh } from '@/lib/live';
+import { SheetChangesBlock } from '@/lib/sheet-changes';
 import { useSession } from '@/lib/session';
 import { CURRENCIES, OriginBadge, PAY_KIND, PayBadge, Stat, StateBadge } from '@/lib/ui';
 
@@ -18,6 +20,7 @@ export default function ContractPage() {
   const fileRef = useRef<HTMLInputElement>(null);
   const load = useCallback(() => api('GET', `/contracts/${id}`).then(setC).catch((e) => setError(e.message)), [id]);
   useEffect(() => { load(); }, [load]);
+  useLiveRefresh(load);
   const act = async (fn: () => Promise<any>) => { setError(''); try { await fn(); await load(); } catch (e) { setError((e as Error).message); } };
 
   if (!c) return <p className="muted">{error || 'Загрузка…'}</p>;
@@ -50,6 +53,7 @@ export default function ContractPage() {
         </div>
       </div>
       {error && <p role="alert" className="b-err">{error}</p>}
+      <SheetChangesBlock contractId={id} />
 
       <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
         <Stat label={`Сумма договора, ${c.currency}`} value={money(c.amount)} />

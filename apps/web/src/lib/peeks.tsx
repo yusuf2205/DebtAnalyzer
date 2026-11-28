@@ -2,6 +2,7 @@
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import { api, ApiError, money } from './api';
+import { useLiveRefresh } from './live';
 import { PeekShell, Row, Tile } from './peek-shell';
 import { useSession } from './session';
 import { PAY_KIND, PayBadge, StateBadge } from './ui';
@@ -12,12 +13,14 @@ const dt = (v: string) => new Date(v).toLocaleDateString('ru-RU');
 function useLoad<T = any>(path: string, tick = 0) {
   const [data, setData] = useState<T | null>(null);
   const [error, setError] = useState('');
+  const [live, setLive] = useState(0);
+  useLiveRefresh(() => setLive((x) => x + 1));
+  useEffect(() => { setData(null); setError(''); }, [path]);            // другой объект — очищаем; живое обновление данные не мигает
   useEffect(() => {
     let alive = true;
-    setData(null); setError('');
     api<T>('GET', path).then((r) => alive && setData(r)).catch((e) => alive && setError(e.message));
     return () => { alive = false; };
-  }, [path, tick]);
+  }, [path, tick, live]);
   return { data, error };
 }
 

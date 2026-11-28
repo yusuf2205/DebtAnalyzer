@@ -1,6 +1,7 @@
 'use client';
 import Link from 'next/link';
 import { useCallback, useEffect, useState } from 'react';
+import { useLiveRefresh } from '@/lib/live';
 import { SavedViews } from '@/lib/list-tools';
 import { SupplierPeek } from '@/lib/peeks';
 import { api } from '@/lib/api';
@@ -19,11 +20,13 @@ export default function SuppliersPage() {
   const [newName, setNewName] = useState('');
 
   const [pageSize, setPageSize] = usePageSize('suppliers');
+  const [tick, setTick] = useState(0);
+  useLiveRefresh(() => setTick((t) => t + 1));
   const query = qs({ ...f, pageSize });
   const load = useCallback(() => {
     const t = setTimeout(() => api('GET', `/suppliers?${query}`).then(setData).catch((e) => setError(e.message)), 200);
     return () => clearTimeout(t);
-  }, [query]);
+  }, [query, tick]);
   useEffect(() => load(), [load]);
   const loadDups = useCallback(() => api<any[]>('GET', '/suppliers/suggestions').then(setDups).catch((e) => setError(e.message)), []);
   useEffect(() => { loadDups(); }, [loadDups]);

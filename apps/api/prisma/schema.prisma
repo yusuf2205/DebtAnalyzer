@@ -323,6 +323,8 @@ model GoogleCredential {
   email           String?
   refreshTokenEnc String
   scope           String
+  /// Выдано разрешение на запись в таблицы (scope spreadsheets) — нужно для записи данных приложения в Google Sheets
+  canWrite        Boolean        @default(false)
   createdAt       DateTime       @default(now())
   sources         GoogleSource[]
 }
@@ -340,6 +342,16 @@ model GoogleSource {
   planYear        Int
   autoSync        Boolean           @default(false)
   intervalMinutes Int               @default(60)
+  /// Мгновенная синхронизация «таблица → приложение»: изменения из таблицы применяются сами (трёхсторонним слиянием), а не ждут подтверждения
+  liveSync        Boolean           @default(false)
+  /// Запись «приложение → таблица»: правки договоров, планы и новые договоры попадают в нужные ячейки таблицы
+  writeBack       Boolean           @default(false)
+  /// Дополнительно записывать подтверждённые платежи в колонку «Оплачено» (денежное поле: отдельный выключатель)
+  writePaid       Boolean           @default(false)
+  /// Когда включена запись: в таблицу добавляются только договоры, созданные в приложении ПОСЛЕ этого момента
+  writeBackAt     DateTime?
+  /// Итог последней записи «приложение → таблица»: время, сколько ячеек и строк записано, что пропущено и почему
+  lastPush        Json?
   lastSyncAt      DateTime?
   nextSyncAt      DateTime?
   /// CHANGES | UNCHANGED | ERROR
@@ -443,4 +455,28 @@ model RoleOverride {
   permissions String[]
   updatedById String?
   updatedAt   DateTime @updatedAt
+}
+
+/// Изменения, пришедшие из Google Sheets (подсвечиваются в приложении тем, у кого есть право sheets.changes).
+model SheetChange {
+  id           BigInt    @id @default(autoincrement())
+  at           DateTime  @default(now())
+  sourceId     String
+  contractId   String?
+  rowNumber    Int?
+  supplierName String?
+  contractNo   String?
+  /// FIELD | PLAN | PAID | ROW_ADDED | ROW_REMOVED
+  kind         String
+  field        String?
+  fromValue    String?
+  toValue      String?
+  /// Пояснение (например, «в приложении значение тоже менялось», «возможное дублирование оплаты»)
+  note         String?
+  seenAt       DateTime?
+  seenById     String?
+
+  @@index([at])
+  @@index([contractId])
+  @@index([seenAt])
 }

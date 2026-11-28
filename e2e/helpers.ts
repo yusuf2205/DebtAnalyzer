@@ -13,7 +13,7 @@ export type Who = keyof typeof USERS;
 
 /** Вход через интерфейс в отдельном контексте браузера (у каждой роли — своя сессия). */
 export async function loginAs(browser: Browser, who: Who): Promise<{ ctx: BrowserContext; page: Page }> {
-  const ctx = await browser.newContext({ baseURL: 'http://localhost:3100', locale: 'ru-RU', acceptDownloads: true });
+  const ctx = await browser.newContext({ baseURL: 'http://localhost:3100', locale: 'ru-RU', acceptDownloads: true, reducedMotion: 'reduce' });
   const page = await ctx.newPage();
   await page.goto('/login');
   await page.getByLabel('Email').fill(USERS[who].email);

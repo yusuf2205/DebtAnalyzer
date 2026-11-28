@@ -13,6 +13,7 @@ export const PERMISSIONS = [
   'reconciliation.view', 'reconciliation.resolve',
   'users.view', 'users.manage',
   'audit.view', 'settings.manage', 'integrations.manage',
+  'sheets.changes', // видеть изменения, пришедшие из Google Sheets (по умолчанию — только SUPER_ADMIN; выдаётся в «Роли и права»)
   'roles.manage',
 ] as const;
 export type Permission = (typeof PERMISSIONS)[number];
@@ -28,7 +29,7 @@ const VIEW: Permission[] = [
 export const ROLE_PERMISSIONS: Record<Role, readonly Permission[]> = {
   SUPER_ADMIN: PERMISSIONS,
   // ADMIN управляет системой и пользователями, но не подтверждает платежи (разделение обязанностей) и не управляет ролями.
-  ADMIN: PERMISSIONS.filter((p) => p !== 'payments.approve' && p !== 'payments.reverse' && p !== 'roles.manage'),
+  ADMIN: PERMISSIONS.filter((p) => p !== 'payments.approve' && p !== 'payments.reverse' && p !== 'roles.manage' && p !== 'sheets.changes'),
   FINANCE: [...VIEW, 'payments.create', 'payments.approve', 'payments.reverse', 'fx.manage', 'import.run', 'import.commit', 'reconciliation.resolve', 'plans.manage', 'audit.view'],
   MANAGER: [...VIEW, 'suppliers.manage', 'suppliers.merge', 'contracts.manage', 'contracts.archive', 'plans.manage', 'payments.create', 'import.run'],
   VIEWER: VIEW,
@@ -73,6 +74,7 @@ export const PERMISSION_GROUPS: { key: string; title: string; items: { perm: Per
     { perm: 'import.view', label: 'Просмотр импортов' },
     { perm: 'import.run', label: 'Загрузка и анализ файлов' },
     { perm: 'import.commit', label: 'Сохранение импорта в базу', hint: 'Создаёт и меняет договоры' },
+    { perm: 'sheets.changes', label: 'Видеть изменения из Google Sheets', hint: 'Подсветка того, что изменили в таблице: что, где, было и стало' },
   ] },
   { key: 'reconciliation', title: 'Сверка', items: [
     { perm: 'reconciliation.view', label: 'Просмотр сверки' },

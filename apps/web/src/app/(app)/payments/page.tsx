@@ -5,6 +5,7 @@ import { Suspense, useCallback, useEffect, useState } from 'react';
 import { api, money } from '@/lib/api';
 import { useSession } from '@/lib/session';
 import { SavedViews } from '@/lib/list-tools';
+import { useLiveRefresh } from '@/lib/live';
 import { PaymentPeek } from '@/lib/peeks';
 import { CURRENCIES, ExportLink, PAY_KIND, PAY_STATUS, PayBadge, PagerBar, qs, usePageSize } from '@/lib/ui';
 
@@ -18,6 +19,7 @@ function Payments() {
   const [error, setError] = useState('');
   const [peek, setPeek] = useState<string | null>(null);
   const [tick, setTick] = useState(0);
+  useLiveRefresh(() => setTick((t) => t + 1));
   const closePeek = useCallback(() => setPeek(null), []);
   const [pageSize, setPageSize] = usePageSize('payments');
   const query = qs({ ...f, pageSize });
