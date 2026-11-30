@@ -19,19 +19,33 @@ export class PushKickInterceptor implements NestInterceptor {
     const req = ctx.switchToHttp().getRequest<{ method: string; path?: string; url?: string }>();
     const mutating = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method);
     const path = req.path ?? req.url ?? '';
-    const own = path.startsWith('/api/google') || path.startsWith('/api/sheet-sync') || path.startsWith('/api/auth');
+    // свои маршруты синхронизации не запускают запись сами (иначе цикл), кроме действий над данными: «вернуть как было» и «в архив»
+    const dataAction = /^\/api\/sheet-sync\/changes\/\d+\/(revert|archive)$/.test(path);
+    const own = !dataAction && (path.startsWith('/api/google') || path.startsWith('/api/sheet-sync') || path.startsWith('/api/auth'));
     return next.handle().pipe(tap(() => { if (mutating && !own) this.kick(); }));
   }
 
   private kick() {
     if (this.timer) return;
-    this.timer = setTimeout(async () => {
+    scheduled = true;
+    this.timer = setTimeout(() => {
       this.timer = null;
-      try {
-        const sources = await this.prisma.googleSource.findMany({ where: { liveSync: true, writeBack: true }, select: { id: true } });
-        for (const s of sources) { try { await this.sync.sync(s.id, null); } catch (e) { if (!(e instanceof ConflictException)) this.log.warn(`Запись в таблицу: ${(e as Error).message}`); } }
-      } catch (e) { this.log.warn(`Запись в таблицу: ${(e as Error).message}`); }
+      scheduled = false;
+      pending = (async () => {
+        try {
+          const sources = await this.prisma.googleSource.findMany({ where: { liveSync: true, writeBack: true }, select: { id: true } });
+          for (const s of sources) { try { await this.sync.sync(s.id, null); } catch (e) { if (!(e instanceof ConflictException)) this.log.warn(`Запись в таблицу: ${(e as Error).message}`); } }
+        } catch (e) { this.log.warn(`Запись в таблицу: ${(e as Error).message}`); }
+      })().finally(() => { pending = null; });
     }, 1500);
     this.timer.unref?.();
   }
+}
+
+let scheduled = false;
+let pending: Promise<void> | null = null;
+/** Дождаться, пока запланированная и идущая фоновая запись закончатся (для тестов и плавной остановки). */
+export async function pushKickIdle(timeoutMs = 10_000) {
+  const until = Date.now() + timeoutMs;
+  while ((scheduled || pending) && Date.now() < until) { if (pending) await pending; else await new Promise((r) => setTimeout(r, 50)); }
 }

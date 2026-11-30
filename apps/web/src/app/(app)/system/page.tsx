@@ -37,6 +37,16 @@ export default function SystemPage() {
             <label className="flex items-center gap-2 cursor-pointer"><input type="checkbox" style={{ accentColor: 'var(--accent)', width: 16, height: 16 }} checked={requireDoc} onChange={(e) => toggleDoc(e.target.checked)} />Для подтверждения платежа нужен приложенный документ (платёжное поручение или выписка)</label>
             <p className="muted text-xs">Если включено, «Подтвердить» вернёт ошибку, пока к платежу не приложен файл. Изменение записывается в журнал аудита.</p>
           </section>)}
+        <details className="panel p-4">
+          <summary className="font-semibold cursor-pointer">Вход без кода на почту (Cloudflare Access)</summary>
+          <div className="text-sm space-y-2 mt-2">
+            <p className="muted">Экран «Log in to finance» с кодом на почту — это Cloudflare Access, он настраивается в кабинете Cloudflare (one.dash.cloudflare.com → Zero Trust), не в приложении.</p>
+            <p><b>1. Реже спрашивать.</b> Access → Applications → finance → Session Duration → <b>1 month</b> → Save. Код — раз в месяц на устройство.</p>
+            <p><b>2. Одной кнопкой.</b> Settings → Authentication → Login methods → Add new → <b>Google</b> (Client ID и secret из Google Cloud Console, redirect — адрес, который покажет Cloudflare). Затем в приложении finance → Login methods: включить Google, выключить One-time PIN, включить Instant Auth.</p>
+            <p><b>3. Сигнал из Google Sheets.</b> Add an application → Self-hosted: домен finance.toppro.uz, путь <code>api/sheet-sync/hook/*</code>, политика <b>Bypass</b> → Everyone. Без ключа адрес отвечает 404.</p>
+            <p className="muted text-xs">Подробно: docs/CLOUDFLARE_ACCESS.md в репозитории.</p>
+          </div>
+        </details>
         <p className="muted text-xs">Мониторинг извне: направьте Uptime Kuma (или аналог) на <code>/api/health</code> — ответ 200 при исправной базе данных, 503 при её недоступности.</p>
       </>)}
     </div>

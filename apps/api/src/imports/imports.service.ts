@@ -102,12 +102,27 @@ export class ImportsService {
     const mapping = input.mapping ?? (sheetName === batch.sheetName ? (batch.mapping as unknown as LayoutMapping | null) ?? undefined : undefined);
     const overrides = input.overrides ?? (batch.overrides as unknown as Overrides | null) ?? {};
     let result: AnalysisResult;
-    try { result = analyzeSheet(sheet, { mapping, overrides, allSheets: sheets }); }
+    try {
+      result = analyzeSheet(sheet, { mapping, overrides, allSheets: sheets });
+      // Валюта, однажды выбранная вручную для строки без валюты («Качество данных»), применяется и при следующих импортах/синхронизациях
+      const fixes = await this.currencyFixes(result.rows.filter((r) => r.status === 'BLOCKED' && !r.currency && !overrides[r.rowNumber]?.currency).map((r) => r.identityKey));
+      if (fixes.size) {
+        const auto: Overrides = { ...overrides };
+        for (const r of result.rows) { const cur = fixes.get(r.identityKey); if (cur && r.status === 'BLOCKED' && !r.currency && !overrides[r.rowNumber]?.currency) auto[r.rowNumber] = { ...auto[r.rowNumber], currency: cur }; }
+        result = analyzeSheet(sheet, { mapping, overrides: auto, allSheets: sheets });
+      }
+    }
     catch (e) { throw new BadRequestException((e as Error).message); }
 
     await this.persistAnalysis(id, result, overrides, input.planYear ?? batch.planYear ?? null);
     await this.audit.log({ userId: user.id, userEmail: user.email, action: 'import.analyze', entity: 'ImportBatch', entityId: id, meta: { sheetName, summary: result.summary }, ip });
     return this.get(id);
+  }
+
+  private async currencyFixes(keys: string[]): Promise<Map<string, CurrencyCode>> {
+    if (!keys.length) return new Map();
+    const rows = await this.prisma.currencyFix.findMany({ where: { identityKey: { in: keys } } });
+    return new Map(rows.map((r) => [r.identityKey, r.currency as CurrencyCode]));
   }
 
   private async persistAnalysis(id: string, r: AnalysisResult, overrides: Overrides, planYear: number | null) {

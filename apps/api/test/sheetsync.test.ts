@@ -6,6 +6,7 @@ import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { GoogleSyncService } from '../src/google/google-sync.service';
 import { LiveSyncService } from '../src/sheetsync/live-sync.service';
+import { pushKickIdle } from '../src/sheetsync/push-kick.interceptor';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 // Лимит входа читается при загрузке модулей: задаём ДО динамического импорта приложения (security.test оставляет в окружении свои значения).
@@ -121,7 +122,8 @@ afterAll(async () => {
 const put2 = (s: S, u: string) => s.agent.put(u).set('x-csrf-token', s.csrf);
 const url = `https://docs.google.com/spreadsheets/d/${SHEET_ID}/edit#gid=0`;
 let sourceId: string;
-const sync = () => app.get(GoogleSyncService).sync(sourceId, { id: 'sys', email: 'test' }, null);
+// фоновая запись (через 1,5 с после правок через API) не должна пересекаться с явной синхронизацией теста
+const sync = async () => { await pushKickIdle(); const r = await app.get(GoogleSyncService).sync(sourceId, { id: 'sys', email: 'test' }, null); await pushKickIdle(); return r; };
 const contractBy = (no: string) => prisma.contract.findFirstOrThrow({ where: { number: no } });
 const changes = async (q = '') => (await admin.agent.get(`/api/sheet-sync/changes?limit=200${q}`)).body;
 
@@ -338,5 +340,142 @@ describe('живая синхронизация: приложение → таб
     expect(writes.length).toBeGreaterThan(200);
     expect((await prisma.auditLog.count({ where: { action: 'sheet.push_force' } }))).toBe(1);
     await prisma.contract.deleteMany({ where: { number: { startsWith: 'Л-M' } } });
+  });
+});
+
+describe('качество данных, действия журнала, сигнал из таблицы, уведомления', () => {
+  const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  /** Ждём, пока закончится фоновая синхронизация (запись после правок через API запускается сама через 1,5 с). */
+  const idle = () => pushKickIdle();
+  let nocurRow = 0;
+
+  it('строка без валюты: видна в «Качестве данных», валюта выбирается одним действием, договор создаётся, валюта уходит в таблицу и запоминается', async () => {
+    await idle();
+    nocurRow = 300;   // далеко ниже: дописываемые приложением строки идут после последней заполненной
+    put(nocurRow, 2, 99); put(nocurRow, COL.project, 'Проект'); put(nocurRow, COL.number, 'Л-NC от 05.03.2026'); put(nocurRow, COL.supplier, 'LV-NOCUR LLC'); put(nocurRow, COL.goods, 'Кабель');
+    put(nocurRow, COL.amount, 900); put(nocurRow, COL.paid, 0); put(nocurRow, COL.debt, 900);
+    await sync();
+    expect(await prisma.contract.count({ where: { number: 'Л-NC от 05.03.2026' } })).toBe(0);
+    const dq = (await get(admin, '/api/data-quality')).body;
+    const b = dq.blocked.find((x: any) => x.contractNo === 'Л-NC от 05.03.2026');
+    expect(b).toMatchObject({ currencyFixable: true, rowNumber: nocurRow, amount: '900.00' });
+    expect((await get(viewer, '/api/data-quality/summary')).body.blockedFixable).toBeGreaterThanOrEqual(1);
+
+    const body = { batchId: b.batchId, rowNumber: nocurRow, currency: 'USD' };
+    expect((await post(viewer, '/api/data-quality/currency').send(body)).status).toBe(403);
+    expect((await post(mgr, '/api/data-quality/currency').send(body)).status).toBe(403);      // создаёт договор — нужно право сохранять импорт
+    const r = await post(admin, '/api/data-quality/currency').send(body);
+    expect(r.status, JSON.stringify(r.body)).toBe(201);
+    const c = await contractBy('Л-NC от 05.03.2026');
+    expect(c.id).toBe(r.body.contractId);
+    expect(c.currency).toBe('USD'); expect(c.amount.toFixed(2)).toBe('900.00');
+    expect((await post(admin, '/api/data-quality/currency').send(body)).status).toBe(409);   // повторно — строка уже загружена
+
+    await idle(); await sync();
+    expect(cell(nocurRow, COL.currency)).toBe('USD');                                       // запись «приложение → таблица» дописала валюту
+    await sync();
+    expect(await prisma.contract.count({ where: { number: 'Л-NC от 05.03.2026' } })).toBe(1);  // без дублей
+
+    // даже если валюту в таблице снова стёрли — выбранная вручную валюта применяется сама, строка не блокируется
+    await prisma.googleSource.update({ where: { id: sourceId }, data: { writeBack: false } });
+    put(nocurRow, COL.currency, null);
+    await sync();
+    expect((await get(admin, '/api/data-quality')).body.blocked.some((x: any) => x.contractNo === 'Л-NC от 05.03.2026')).toBe(false);
+    expect((await contractBy('Л-NC от 05.03.2026')).currency).toBe('USD');
+    await prisma.googleSource.update({ where: { id: sourceId }, data: { writeBack: true } });
+  });
+
+  it('подозрительное в таблице (долг ≠ сумма − оплачено) показывается, отмечается «разобрано» и возвращается', async () => {
+    put(nocurRow, COL.currency, 'USD'); put(nocurRow, COL.debt, 123);
+    await idle(); await sync();
+    let dq = (await get(admin, '/api/data-quality')).body;
+    const it0 = dq.issues.find((x: any) => x.code === 'DEBT_MISMATCH' && x.contractNo === 'Л-NC от 05.03.2026');
+    expect(it0).toMatchObject({ ack: null, label: 'Долг в таблице не равен «Сумма − Оплачено»', contractId: (await contractBy('Л-NC от 05.03.2026')).id });
+    const open = dq.counts.openIssues;
+    expect((await post(viewer, '/api/data-quality/ack').send({ identityKey: it0.identityKey, code: it0.code })).status).toBe(403);
+    expect((await post(admin, '/api/data-quality/ack').send({ identityKey: it0.identityKey, code: it0.code, note: 'долг в таблице считают иначе' })).status).toBe(201);
+    dq = (await get(admin, '/api/data-quality')).body;
+    expect(dq.counts.openIssues).toBe(open - 1);
+    expect(dq.issues.find((x: any) => x.identityKey === it0.identityKey && x.code === 'DEBT_MISMATCH').ack.note).toBe('долг в таблице считают иначе');
+    expect((await post(admin, '/api/data-quality/unack').send({ identityKey: it0.identityKey, code: it0.code })).status).toBe(201);
+    expect((await get(admin, '/api/data-quality')).body.counts.openIssues).toBe(open);
+    expect((await post(admin, '/api/data-quality/ack').send({ identityKey: 'x', code: 'НЕТ_ТАКОГО' })).status).toBe(400);
+  });
+
+  it('«Вернуть как было»: поле договора возвращается, в таблицу уходит прежнее значение; оплату так не вернуть; «В архив» для удалённой строки', async () => {
+    await idle();
+    const before = (await contractBy('Л-1 от 01.03.2026')).executor;
+    put(6, COL.executor, 'Сидор');
+    await sync();
+    const ch = (await changes()).items.find((x: any) => x.field === 'Исполнитель' && x.toValue === 'Сидор');
+    expect(ch).toBeTruthy();
+    expect((await post(fin, `/api/sheet-sync/changes/${ch.id}/revert`)).status).toBe(403);
+    const r = await post(admin, `/api/sheet-sync/changes/${ch.id}/revert`);
+    expect(r.status, JSON.stringify(r.body)).toBe(201);
+    expect((await contractBy('Л-1 от 01.03.2026')).executor).toBe(before);
+    expect((await post(admin, `/api/sheet-sync/changes/${ch.id}/revert`)).status).toBe(409);
+    expect(await prisma.auditLog.count({ where: { action: 'sheet.revert' } })).toBeGreaterThanOrEqual(1);
+    await idle(); await sync();
+    expect(cell(6, COL.executor) ?? null).toBe(before);                                    // прежнее значение записано в таблицу
+    await sync();
+    expect((await contractBy('Л-1 от 01.03.2026')).executor).toBe(before);                 // и обратно не «возвращается»
+
+    const paid = (await changes()).items.find((x: any) => x.kind === 'PAID');
+    expect((await post(admin, `/api/sheet-sync/changes/${paid.id}/revert`)).status).toBe(400);
+
+    const removed = (await changes()).items.find((x: any) => x.kind === 'ROW_REMOVED' && x.contractNo === 'Л-3 от 03.03.2026');
+    expect((await post(admin, `/api/sheet-sync/changes/${ch.id}/archive`)).status).toBe(400);
+    expect((await post(admin, `/api/sheet-sync/changes/${removed.id}/archive`)).status).toBe(201);
+    expect((await contractBy('Л-3 от 03.03.2026')).status).toBe('ARCHIVED');
+    expect((await changes()).items.find((x: any) => x.id === removed.id).resolution).toBe('договор отправлен в архив');
+  });
+
+  it('сигнал из таблицы (Apps Script): по ключу запускает синхронизацию через пару секунд; неверный ключ — 404; ключ можно отозвать', async () => {
+    await idle();
+    expect((await post(mgr, `/api/sheet-sync/sources/${sourceId}/hook`)).status).toBe(403);
+    const h = await post(admin, `/api/sheet-sync/sources/${sourceId}/hook`);
+    expect(h.status).toBe(201);
+    expect(h.body.path).toBe(`/api/sheet-sync/hook/${h.body.token}`);
+    const stored = (await prisma.googleSource.findUniqueOrThrow({ where: { id: sourceId } })).hookTokenHash;
+    expect(stored).toBeTruthy();
+    expect(stored).not.toContain(h.body.token);                                              // хранится только хеш
+    const http = request(app.getHttpServer());
+    expect((await http.post('/api/sheet-sync/hook/' + 'x'.repeat(32))).status).toBe(404);
+    put(6, COL.executor, 'По сигналу');
+    const reads = readCount;
+    expect((await http.post(h.body.path)).status).toBe(202);
+    expect((await http.post(h.body.path)).status).toBe(202);                               // серия правок — одна синхронизация
+    for (let i = 0; i < 40 && (await contractBy('Л-1 от 01.03.2026')).executor !== 'По сигналу'; i++) await wait(250);
+    expect((await contractBy('Л-1 от 01.03.2026')).executor).toBe('По сигналу');
+    expect(readCount - reads).toBe(1);
+    expect((await del(admin, `/api/sheet-sync/sources/${sourceId}/hook`)).status).toBe(200);
+    expect((await http.post(h.body.path)).status).toBe(404);
+  });
+
+  it('изменение денег в таблице сразу уходит в уведомления (если включены)', async () => {
+    await idle();
+    const { NotificationsService } = await import('../src/notifications/notifications.service');
+    const svc = app.get(NotificationsService);
+    const sent: string[] = [];
+    const orig = svc.deliver.bind(svc);
+    svc.deliver = (async (_s: unknown, _subj: string, text: string) => { sent.push(text); return { sent: 1, errors: [] }; }) as any;
+    const prev = await prisma.appSetting.findUnique({ where: { key: 'notifications' } });
+    await prisma.appSetting.upsert({ where: { key: 'notifications' }, create: { key: 'notifications', value: { enabled: true, telegramChatIds: ['123456'] } }, update: { value: { enabled: true, telegramChatIds: ['123456'] } } });
+    try {
+      put(nocurRow, COL.amount, 950); put(nocurRow, COL.debt, 950);
+      await sync();
+      expect(sent.join('\n')).toMatch(/Изменения в Google Sheets/);
+      expect(sent.join('\n')).toMatch(/LV-NOCUR LLC · Л-NC от 05\.03\.2026: Сумма договора 900\.00 → 950\.00/);
+      // выключено — не отправляется
+      sent.length = 0;
+      await prisma.appSetting.update({ where: { key: 'notifications' }, data: { value: { enabled: true, telegramChatIds: ['123456'], sheetAlerts: false } } });
+      put(nocurRow, COL.amount, 960); put(nocurRow, COL.debt, 960);
+      await sync();
+      expect(sent).toHaveLength(0);
+    } finally {
+      svc.deliver = orig;
+      if (prev) await prisma.appSetting.update({ where: { key: 'notifications' }, data: { value: prev.value as any } });
+      else await prisma.appSetting.delete({ where: { key: 'notifications' } });
+    }
   });
 });

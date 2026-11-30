@@ -1,4 +1,4 @@
-export type IconName = 'dashboard' | 'suppliers' | 'contracts' | 'payments' | 'calendar' | 'check' | 'reports' | 'import' | 'sheet' | 'fx' | 'users' | 'system' | 'key' | 'shield' | 'moon' | 'sun' | 'logout' | 'logo' | 'menu' | 'close' | 'search' | 'bell' | 'plus';
+export type IconName = 'dashboard' | 'suppliers' | 'contracts' | 'payments' | 'calendar' | 'check' | 'reports' | 'import' | 'sheet' | 'fx' | 'users' | 'system' | 'key' | 'shield' | 'moon' | 'sun' | 'logout' | 'logo' | 'menu' | 'close' | 'search' | 'bell' | 'plus' | 'download';
 
 const PATHS: Record<IconName, string> = {
   dashboard: 'M4 4h6v8H4z M14 4h6v5h-6z M14 13h6v7h-6z M4 16h6v4H4z',
@@ -20,6 +20,7 @@ const PATHS: Record<IconName, string> = {
   logout: 'M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4 M16 17l5-5-5-5 M21 12H9',
   search: 'M11 19a8 8 0 1 0 0-16 8 8 0 0 0 0 16z M21 21l-4.3-4.3',
   plus: 'M12 5v14 M5 12h14',
+  download: 'M12 4v11 M7 10l5 5 5-5 M5 20h14',
   bell: 'M18 8a6 6 0 1 0-12 0c0 7-3 9-3 9h18s-3-2-3-9 M13.7 21a2 2 0 0 1-3.4 0',
   menu: 'M4 6h16 M4 12h16 M4 18h16',
   close: 'M6 6l12 12 M18 6L6 18',

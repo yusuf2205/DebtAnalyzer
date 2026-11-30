@@ -8,6 +8,7 @@ import { AuditService } from '../audit/audit.service';
 import type { AuthUser } from '../common/types';
 import { loadConfig } from '../config';
 import { ImportsService } from '../imports/imports.service';
+import { NotificationsService } from '../notifications/notifications.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { LiveSyncService } from '../sheetsync/live-sync.service';
 import { SheetPushService } from '../sheetsync/sheet-push.service';
@@ -25,7 +26,7 @@ const LOCK_MINUTES = 15;
 @Injectable()
 export class GoogleSyncService {
   private log = new Logger('GoogleSync');
-  constructor(private prisma: PrismaService, private audit: AuditService, private client: GoogleClient, private imports: ImportsService, private live: LiveSyncService, private push: SheetPushService) {}
+  constructor(private prisma: PrismaService, private audit: AuditService, private client: GoogleClient, private imports: ImportsService, private live: LiveSyncService, private push: SheetPushService, private notify: NotificationsService) {}
 
   /** Получает таблицу. mode не задан — сначала пробуем публичный доступ, затем подключённый аккаунт пользователя. */
   private async acquire(spreadsheetId: string, o: { mode?: GoogleMode; credentialId?: string | null; userId?: string }): Promise<Acquired> {
@@ -115,7 +116,12 @@ export class GoogleSyncService {
       const firstSync = !src.lastBatchId && !src.lastSyncAt;
       const nothing = !!base && !summary.added && !summary.removed && !summary.changed;
 
-      if (nothing && !firstSync) {
+      // Живая синхронизация: изменения применяются сами, если есть база — подтверждённый импорт этого источника или загруженный файл того же листа (первый импорт остаётся за человеком)
+      const liveBase = src.liveSync ? await this.live.findBase(src, batch.id) : null;
+
+      // В живом режиме новая версия таблицы сохраняется как база и тогда, когда деньги не менялись: иначе правки, не влияющие на суммы
+      // (колонка «Долг», формулы), не были бы видны в «Качестве данных», а следующее слияние сравнивало бы с устаревшей версией.
+      if (nothing && !firstSync && !liveBase) {
         // Файл изменился (метаданные, форматирование), а данные — нет: черновик не нужен.
         await this.prisma.importBatch.delete({ where: { id: batch.id } });
         batchId = null;
@@ -124,15 +130,21 @@ export class GoogleSyncService {
         return { status: 'UNCHANGED', batchId: null, changes: summary };
       }
 
-      // Живая синхронизация: изменения применяются сами, если есть база — подтверждённый импорт этого источника или загруженный файл того же листа (первый импорт остаётся за человеком)
-      const liveBase = src.liveSync ? await this.live.findBase(src, batch.id) : null;
       if (src.liveSync && liveBase) {
+        const t0 = new Date();
         const rep = await this.live.apply(src, batch.id, who, ip);
+        // деньги из таблицы — сразу в Telegram/почту (если включено в «Уведомлениях»); ошибка отправки синхронизацию не ломает
+        if (rep.events) {
+          const money = await this.prisma.sheetChange.findMany({ where: { sourceId: src.id, at: { gte: t0 }, OR: [{ kind: { in: ['PAID', 'ROW_ADDED', 'ROW_REMOVED'] } }, { kind: 'FIELD', field: { in: ['Сумма договора', 'Валюта'] } }] }, orderBy: { id: 'asc' }, take: 100 });
+          await this.notify.sheetMoneyChanged(src.name, money.map((m) => ({ supplier: m.supplierName, contractNo: m.contractNo, field: m.field, from: m.fromValue, to: m.toValue, kind: m.kind, note: m.note }))).catch((e) => this.log.warn(`Уведомление: ${(e as Error).message}`));
+        }
         await pushNow(new Set(rep.skipPush));
         await this.prisma.importBatch.deleteMany({ where: { sourceId: src.id, status: 'ANALYZED', id: { not: batch.id } } });
-        await this.prisma.googleSource.update({ where: { id: src.id }, data: { lastSyncAt: new Date(), nextSyncAt: next(), lastStatus: 'APPLIED', lastError: null, lastBatchId: batch.id, lastSha: sha, lastChanges: { ...summary, live: rep } as unknown as Prisma.InputJsonValue, syncStartedAt: null } });
-        await this.audit.log({ userId: who.id, userEmail: who.email, action: 'google.sync', entity: 'GoogleSource', entityId: src.id, meta: { batchId: batch.id, live: rep }, ip });
-        return { status: 'CHANGES', batchId: batch.id, changes: summary, applied: true };
+        const quiet = nothing && !rep.events;
+        await this.prisma.googleSource.update({ where: { id: src.id }, data: { lastSyncAt: new Date(), nextSyncAt: next(), lastStatus: quiet ? 'UNCHANGED' : 'APPLIED', lastError: null, lastBatchId: batch.id, lastSha: sha, lastChanges: { ...summary, live: rep } as unknown as Prisma.InputJsonValue, syncStartedAt: null } });
+        if (!quiet) await this.audit.log({ userId: who.id, userEmail: who.email, action: 'google.sync', entity: 'GoogleSource', entityId: src.id, meta: { batchId: batch.id, live: rep }, ip });
+        await this.pruneLiveBatches(src.id);
+        return quiet ? { status: 'UNCHANGED', batchId: batch.id, changes: summary, applied: true } : { status: 'CHANGES', batchId: batch.id, changes: summary, applied: true };
       }
 
       // Старые неподтверждённые черновики этого источника заменяются новым — на данные они не влияли.
@@ -150,6 +162,24 @@ export class GoogleSyncService {
       await this.audit.log({ userId: who.id, userEmail: who.email, action: 'google.sync_failed', entity: 'GoogleSource', entityId: src.id, meta: { error: String(message).slice(0, 500) }, ip });
       throw e;
     }
+  }
+
+  /**
+   * Живой режим сохраняет версию таблицы при каждом её изменении. Храним последние 5 версий источника; более старые удаляются,
+   * кроме тех, из которых созданы договоры или на которые ссылаются задачи сверки (они нужны как история происхождения данных).
+   */
+  private async pruneLiveBatches(sourceId: string) {
+    const old = await this.prisma.importBatch.findMany({ where: { sourceId, status: 'COMMITTED' }, orderBy: { committedAt: 'desc' }, skip: 5, select: { id: true } });
+    if (!old.length) return;
+    const ids = old.map((b) => b.id);
+    const [byContract, byTask, bySource] = await Promise.all([
+      this.prisma.contract.findMany({ where: { sourceBatchId: { in: ids } }, select: { sourceBatchId: true }, distinct: ['sourceBatchId'] }),
+      this.prisma.reconciliationTask.findMany({ where: { batchId: { in: ids } }, select: { batchId: true }, distinct: ['batchId'] }),
+      this.prisma.googleSource.findMany({ where: { lastBatchId: { in: ids } }, select: { lastBatchId: true } }),
+    ]);
+    const keep = new Set([...byContract.map((x) => x.sourceBatchId), ...byTask.map((x) => x.batchId), ...bySource.map((x) => x.lastBatchId)]);
+    const drop = ids.filter((id) => !keep.has(id));
+    if (drop.length) await this.prisma.importBatch.deleteMany({ where: { id: { in: drop } } });
   }
 
   private async summarize(baseId: string | null, newRows: ParsedRow[]): Promise<SyncSummary> {

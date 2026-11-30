@@ -9,6 +9,8 @@ import { labelTables } from '@/lib/table-cards';
 import { GlobalSearch } from '@/lib/global-search';
 import { Logo } from '@/lib/logo';
 import { useSheetSummary } from '@/lib/sheet-changes';
+import { useDataQualitySummary } from '@/lib/data-quality';
+import { InstallButton } from '@/lib/install';
 
 // Только реально работающие разделы.
 const NAV: { href: string; label: string; perm: Permission; icon: IconName }[] = [
@@ -21,6 +23,7 @@ const NAV: { href: string; label: string; perm: Permission; icon: IconName }[] =
   { href: '/reports', label: 'Отчёты', perm: 'reports.view', icon: 'reports' },
   { href: '/imports', label: 'Импорт', perm: 'import.view', icon: 'import' },
   { href: '/google', label: 'Google Sheets', perm: 'import.view', icon: 'sheet' },
+  { href: '/data-quality', label: 'Качество данных', perm: 'import.view', icon: 'check' },
   { href: '/fx', label: 'Курсы валют', perm: 'fx.view', icon: 'fx' },
   { href: '/users', label: 'Пользователи', perm: 'users.view', icon: 'users' },
   { href: '/sheet-changes', label: 'Изменения из Google', perm: 'sheets.changes', icon: 'sheet' },
@@ -57,7 +60,8 @@ export default function AppLayout({ children }: { children: ReactNode }) {
   const [open, setOpen] = useState(false);
   const [searching, setSearching] = useState(false);
   const [creating, setCreating] = useState(false);
-  const sheet = useSheetSummary();   // значок «новых изменений из таблицы» (только у тех, у кого есть право)
+  const sheet = useSheetSummary();
+  const dq = useDataQualitySummary();   // значок «строки реестра не загружены»   // значок «новых изменений из таблицы» (только у тех, у кого есть право)
   const closeRef = useRef<HTMLButtonElement>(null);
   const mainRef = useRef<HTMLElement>(null);
   const openRef = useRef<HTMLButtonElement>(null);
@@ -115,7 +119,7 @@ export default function AppLayout({ children }: { children: ReactNode }) {
   const roleName = me.customRole?.name ?? ROLE_LABELS[me.role] ?? me.role;
   const navLinks = NAV.filter((n) => can(n.perm)).map((n) => (
     <Link key={n.href} href={n.href} title={n.label} className="nav-link" aria-current={path.startsWith(n.href) ? 'page' : undefined}>
-      <Icon name={n.icon} /><span className="nl-label">{n.label}</span>{n.href === '/sheet-changes' && sheet.unseen > 0 && <span className="badge b-warn ml-auto" style={{ padding: '0 8px' }} aria-label={`новых изменений: ${sheet.unseen}`}>{sheet.unseen}</span>}
+      <Icon name={n.icon} /><span className="nl-label">{n.label}</span>{n.href === '/sheet-changes' && sheet.unseen > 0 && <span className="badge b-warn ml-auto" style={{ padding: '0 8px' }} aria-label={`новых изменений: ${sheet.unseen}`}>{sheet.unseen}</span>}{n.href === '/data-quality' && !!dq?.blocked && <span className="badge b-err ml-auto" style={{ padding: '0 8px' }} aria-label={`не загружено строк: ${dq.blocked}`}>{dq.blocked}</span>}
     </Link>
   ));
   const account = (
@@ -124,6 +128,7 @@ export default function AppLayout({ children }: { children: ReactNode }) {
         <span className="avatar" aria-hidden="true">{initials(me.name || me.email)}</span>
         <span className="min-w-0 leading-tight nl-label"><span className="block text-sm font-semibold truncate">{me.name}</span><span className="block text-xs muted">{roleName}</span></span>
       </div>
+      <InstallButton />
       <Link href="/change-password" title="Сменить пароль" className="btn whitespace-nowrap"><Icon name="key" size={16} /><span className="nl-label">Сменить пароль</span></Link>
       <button className="btn whitespace-nowrap" title={dark ? 'Светлая тема' : 'Тёмная тема'} onClick={toggle}><Icon name={dark ? 'sun' : 'moon'} size={16} /><span className="nl-label">{dark ? 'Светлая тема' : 'Тёмная тема'}</span></button>
       <button className="btn whitespace-nowrap" title="Выйти" onClick={logout}><Icon name="logout" size={16} /><span className="nl-label">Выйти</span></button>

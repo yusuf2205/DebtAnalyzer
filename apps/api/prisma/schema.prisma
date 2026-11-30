@@ -60,19 +60,19 @@ enum PlanSource {
 }
 
 model User {
-  id                 String    @id @default(uuid())
-  email              String    @unique
+  id                 String      @id @default(uuid())
+  email              String      @unique
   name               String
   passwordHash       String
-  role               Role      // встроенная роль; у пользователя с настраиваемой ролью здесь VIEWER (запасное значение), права берутся из customRole
+  role               Role // встроенная роль; у пользователя с настраиваемой ролью здесь VIEWER (запасное значение), права берутся из customRole
   customRoleId       String?
   customRole         CustomRole? @relation(fields: [customRoleId], references: [id], onDelete: Restrict)
-  isActive           Boolean   @default(true)
-  mustChangePassword Boolean   @default(false)
-  failedLogins       Int       @default(0)
+  isActive           Boolean     @default(true)
+  mustChangePassword Boolean     @default(false)
+  failedLogins       Int         @default(0)
   lockedUntil        DateTime?
-  createdAt          DateTime  @default(now())
-  updatedAt          DateTime  @updatedAt
+  createdAt          DateTime    @default(now())
+  updatedAt          DateTime    @updatedAt
   sessions           Session[]
 }
 
@@ -106,17 +106,17 @@ model Session {
 
 /// Журнал аудита. Только добавление: UPDATE/DELETE запрещены триггером БД (см. миграцию).
 model AuditLog {
-  id       BigInt   @id @default(autoincrement())
-  at       DateTime @default(now())
-  userId   String?
+  id        BigInt   @id @default(autoincrement())
+  at        DateTime @default(now())
+  userId    String?
   userEmail String?
-  action   String
-  entity   String
-  entityId String?
-  before   Json?
-  after    Json?
-  meta     Json?
-  ip       String?
+  action    String
+  entity    String
+  entityId  String?
+  before    Json?
+  after     Json?
+  meta      Json?
+  ip        String?
 
   @@index([entity, entityId])
   @@index([userId])
@@ -124,17 +124,17 @@ model AuditLog {
 }
 
 model Supplier {
-  id         String       @id @default(uuid())
-  name       String
-  taxId      String?
-  status     EntityStatus @default(ACTIVE)
+  id           String          @id @default(uuid())
+  name         String
+  taxId        String?
+  status       EntityStatus    @default(ACTIVE)
   mergedIntoId String?
-  mergedInto Supplier?    @relation("SupplierMerge", fields: [mergedIntoId], references: [id])
-  mergedFrom Supplier[]   @relation("SupplierMerge")
-  createdAt  DateTime     @default(now())
-  updatedAt  DateTime     @updatedAt
-  aliases    SupplierAlias[]
-  contracts  Contract[]
+  mergedInto   Supplier?       @relation("SupplierMerge", fields: [mergedIntoId], references: [id])
+  mergedFrom   Supplier[]      @relation("SupplierMerge")
+  createdAt    DateTime        @default(now())
+  updatedAt    DateTime        @updatedAt
+  aliases      SupplierAlias[]
+  contracts    Contract[]
 
   @@index([name])
 }
@@ -153,32 +153,32 @@ model SupplierAlias {
 }
 
 model Contract {
-  id           String       @id @default(uuid())
-  supplierId   String
-  supplier     Supplier     @relation(fields: [supplierId], references: [id])
-  project      String?
-  number       String?
-  contractDate DateTime?    @db.Date
-  goods        String?
-  amount       Decimal      @db.Decimal(24, 2)
-  currency     CurrencyCode
+  id            String             @id @default(uuid())
+  supplierId    String
+  supplier      Supplier           @relation(fields: [supplierId], references: [id])
+  project       String?
+  number        String?
+  contractDate  DateTime?          @db.Date
+  goods         String?
+  amount        Decimal            @db.Decimal(24, 2)
+  currency      CurrencyCode
   /// Базовый (подтверждённый) начальный оплаченный остаток. Меняется только через сверку.
-  openingPaid  Decimal      @db.Decimal(24, 2)
+  openingPaid   Decimal            @db.Decimal(24, 2)
   /// Последнее импортированное значение «Оплачено» (для обнаружения изменений в источнике).
-  sourcePaid   Decimal?     @db.Decimal(24, 2)
-  executor     String?
-  notes        String?
-  origin       ContractOrigin?
-  status       EntityStatus @default(ACTIVE)
+  sourcePaid    Decimal?           @db.Decimal(24, 2)
+  executor      String?
+  notes         String?
+  origin        ContractOrigin?
+  status        EntityStatus       @default(ACTIVE)
   /// Ключ идентичности строки источника (поставщик|договор|товар#n)
-  identityKey  String       @unique
+  identityKey   String             @unique
   sourceBatchId String?
-  sourceRow    Int?
-  createdAt    DateTime     @default(now())
-  updatedAt    DateTime     @updatedAt
-  plans        PlanEntry[]
-  documents    ContractDocument[]
-  payments     Payment[]
+  sourceRow     Int?
+  createdAt     DateTime           @default(now())
+  updatedAt     DateTime           @updatedAt
+  plans         PlanEntry[]
+  documents     ContractDocument[]
+  payments      Payment[]
 
   @@index([supplierId])
   @@index([currency])
@@ -260,16 +260,16 @@ model ImportRow {
 }
 
 model ReconciliationTask {
-  id         String      @id @default(uuid())
-  type       String
-  status     ReconStatus @default(PENDING)
-  contractId String?
-  batchId    String?
-  details    Json
-  resolution Json?
+  id           String      @id @default(uuid())
+  type         String
+  status       ReconStatus @default(PENDING)
+  contractId   String?
+  batchId      String?
+  details      Json
+  resolution   Json?
   resolvedById String?
-  resolvedAt DateTime?
-  createdAt  DateTime    @default(now())
+  resolvedAt   DateTime?
+  createdAt    DateTime    @default(now())
 
   @@index([status])
   @@index([contractId])
@@ -352,6 +352,8 @@ model GoogleSource {
   writeBackAt     DateTime?
   /// Итог последней записи «приложение → таблица»: время, сколько ячеек и строк записано, что пропущено и почему
   lastPush        Json?
+  /// sha256 ключа «таблица сообщает о правке» (Apps Script onEdit -> /api/sheet-sync/hook/:token). Сам ключ не хранится.
+  hookTokenHash   String?           @unique
   lastSyncAt      DateTime?
   nextSyncAt      DateTime?
   /// CHANGES | UNCHANGED | ERROR
@@ -384,14 +386,14 @@ enum PaymentKind {
 /// Фактический платёж. Участвует в долге только в статусе APPROVED. Подтверждённый платёж неизменяем и не удаляется
 /// (триггер БД): исправление — сторно (REVERSAL) и новый платёж. Поставщик определяется через договор.
 model Payment {
-  id                 String        @id @default(uuid())
+  id                 String            @id @default(uuid())
   contractId         String
-  contract           Contract      @relation(fields: [contractId], references: [id])
-  paymentDate        DateTime      @db.Date
-  amount             Decimal       @db.Decimal(24, 2)
+  contract           Contract          @relation(fields: [contractId], references: [id])
+  paymentDate        DateTime          @db.Date
+  amount             Decimal           @db.Decimal(24, 2)
   currency           CurrencyCode
-  kind               PaymentKind   @default(PAYMENT)
-  status             PaymentStatus @default(DRAFT)
+  kind               PaymentKind       @default(PAYMENT)
+  status             PaymentStatus     @default(DRAFT)
   bankDocument       String?
   transactionNo      String?
   comment            String?
@@ -403,18 +405,18 @@ model Payment {
   rejectedAt         DateTime?
   rejectReason       String?
   /// Ключ идемпотентности: повторная отправка той же формы не создаёт второй платёж.
-  idempotencyKey     String        @unique
+  idempotencyKey     String            @unique
   /// Влияние на «оплачено» (+ платёж, − возврат/сторно платежа). Задаётся в момент подтверждения.
-  signedAmount       Decimal?      @db.Decimal(24, 2)
+  signedAmount       Decimal?          @db.Decimal(24, 2)
   /// true — платёж уже учтён в импортированном «Оплачено» (подтверждено сверкой): повторно не вычитается.
-  reflectedInOpening Boolean       @default(false)
+  reflectedInOpening Boolean           @default(false)
   reflectedTaskId    String?
   documents          PaymentDocument[]
-  reversesPaymentId  String?       @unique
+  reversesPaymentId  String?           @unique
   reversalReason     String?
   correctsPaymentId  String?
-  createdAt          DateTime      @default(now())
-  updatedAt          DateTime      @updatedAt
+  createdAt          DateTime          @default(now())
+  updatedAt          DateTime          @updatedAt
 
   @@index([contractId])
   @@index([status])
@@ -475,8 +477,35 @@ model SheetChange {
   note         String?
   seenAt       DateTime?
   seenById     String?
+  /// Изменение отменено в приложении (значение возвращено как было до правки в таблице)
+  revertedAt   DateTime?
+  revertedById String?
+  /// Как решено (например, «договор отправлен в архив» для удалённой строки)
+  resolution   String?
 
   @@index([at])
   @@index([contractId])
   @@index([seenAt])
+}
+
+/// Валюта, выбранная вручную для строки реестра без валюты: применяется при каждом следующем импорте и синхронизации этой строки.
+model CurrencyFix {
+  identityKey String       @id
+  currency    CurrencyCode
+  sheetName   String?
+  rowNumber   Int?
+  setById     String
+  setAt       DateTime     @default(now())
+}
+
+/// «Проблема данных разобрана» (расхождение долга, дубль строки, формула в «Оплачено»…): больше не показывается в «Качестве данных».
+model DataIssueAck {
+  id          String   @id @default(uuid())
+  identityKey String
+  code        String
+  note        String?
+  byId        String
+  at          DateTime @default(now())
+
+  @@unique([identityKey, code])
 }

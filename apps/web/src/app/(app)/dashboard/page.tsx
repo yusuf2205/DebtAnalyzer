@@ -5,6 +5,7 @@ import { Bar, BarChart, CartesianGrid, Cell, Legend, Line, LineChart, Pie, PieCh
 import { api, money } from '@/lib/api';
 import { Icon, type IconName } from '@/lib/icons';
 import { MOOD_NAME, PLANT_RULE_TEXT, Plant, STAGE_NAME } from '@/lib/plant';
+import { useDataQualitySummary } from '@/lib/data-quality';
 import { useLiveRefresh } from '@/lib/live';
 import { useSession } from '@/lib/session';
 import type { PlantMood, PlantStage } from '@pf/shared';
@@ -65,6 +66,7 @@ export default function DashboardPage() {
 
   return (
     <div className="space-y-5 max-w-7xl">
+      <DataQualityBanner />
       <section className="hero">
         {d?.plant && <div className="deco hidden sm:block" title={PLANT_RULE_TEXT}><Plant plant={d.plant} /></div>}
         <p className="muted text-sm">{new Date().toLocaleDateString('ru-RU', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}</p>
@@ -300,5 +302,21 @@ function UpcomingPanel({ d }: any) {
         <p className="text-xs"><Link className="underline" href="/calendar">Календарь платежей →</Link></p>
       </div>
     </Panel>
+  );
+}
+
+/** Плашка: строки реестра, которые не попали в приложение (их долг нигде не учитывается), и замечания к таблице. */
+function DataQualityBanner() {
+  const c = useDataQualitySummary();
+  if (!c || (!c.blocked && !c.openIssues)) return null;
+  return (
+    <Link href="/data-quality" className="panel p-3 flex items-center gap-3 flex-wrap no-underline" style={{ borderColor: c.blocked ? 'var(--danger, #c0392b)' : 'var(--pending)', color: 'inherit' }}>
+      <Icon name="import" size={20} />
+      <span className="min-w-0 flex-1 text-sm">
+        {c.blocked > 0 && <><b>{c.blocked} {c.blocked % 10 === 1 && c.blocked % 100 !== 11 ? 'строка реестра не загружена' : [2, 3, 4].includes(c.blocked % 10) && ![12, 13, 14].includes(c.blocked % 100) ? 'строки реестра не загружены' : 'строк реестра не загружены'}</b> — их долг нигде не учитывается{c.blockedFixable ? `; ${c.blockedFixable} можно загрузить, выбрав валюту` : ''}. </>}
+        {c.openIssues > 0 && <span className="muted">Замечаний к таблице: {c.openIssues}.</span>}
+      </span>
+      <span className="btn">Разобрать</span>
+    </Link>
   );
 }

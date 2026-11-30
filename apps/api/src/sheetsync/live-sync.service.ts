@@ -9,7 +9,7 @@ import { PrismaService } from '../prisma/prisma.service';
 
 type CRow = Prisma.ContractGetPayload<{ include: { supplier: { select: { name: true } } } }> & { renamed?: boolean };
 const importable = (s: string) => s === 'OK' || s === 'WARNING';
-const MONTH = ['янв', 'фев', 'мар', 'апр', 'май', 'июн', 'июл', 'авг', 'сен', 'окт', 'ноя', 'дек'];
+export const MONTH = ['янв', 'фев', 'мар', 'апр', 'май', 'июн', 'июл', 'авг', 'сен', 'окт', 'ноя', 'дек'];
 const norm = (v: unknown) => (v === null || v === undefined ? '' : String(v).trim());
 const sameMoney = (a: unknown, b: unknown) => { const x = norm(a), y = norm(b); if (!x && !y) return true; if (!x || !y) return false; return dec(x).eq(dec(y)); };
 const joinNotes = (r: ParsedRow) => [r.notes, ...r.planNotes].filter(Boolean).join('\n') || null;

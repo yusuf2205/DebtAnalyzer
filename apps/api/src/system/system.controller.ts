@@ -77,7 +77,10 @@ export class SystemController {
     try {
       const fs = await statfs(await stat(cfg.UPLOAD_DIR).then(() => cfg.UPLOAD_DIR, () => '.'));
       const freePct = (Number(fs.bavail) / Number(fs.blocks)) * 100;
-      add('disk', 'Свободное место (тома загрузок)', freePct < 5 ? 'error' : freePct < 15 ? 'warn' : 'ok', `свободно ${freePct.toFixed(0)}% (${(Number(fs.bavail) * Number(fs.bsize) / 1073741824).toFixed(1)} ГБ)`);
+      const freeGb = (Number(fs.bavail) * Number(fs.bsize)) / 1073741824;
+      // и доля, и объём: на большом диске 14% — это десятки гигабайт, тревожиться рано
+      const level = freePct < 5 || freeGb < 2 ? 'error' : freePct < 15 && freeGb < 20 ? 'warn' : 'ok';
+      add('disk', 'Свободное место (тома загрузок)', level, `свободно ${freePct.toFixed(0)}% (${freeGb.toFixed(1)} ГБ)`);
     } catch { add('disk', 'Свободное место', 'warn', 'не удалось определить'); }
 
     // Данные и интеграции
@@ -139,7 +142,7 @@ export class SystemController {
     return value;
   }
 
-  private async backupInfo(dir?: string) {
+  async backupInfo(dir?: string) {
     if (!dir) return { configured: false, count: 0, latest: null as null | { file: string; size: number; at: string; ageHours: number }, restoreTest: null as null | { at: string; ok: boolean; detail?: string } };
     let files: { file: string; size: number; at: Date }[] = [];
     try {

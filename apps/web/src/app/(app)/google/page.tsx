@@ -150,6 +150,7 @@ function GooglePage() {
                     <p className="text-sm muted">Так бывает при первом включении, если данные приложения и таблицы заметно расходятся. Проверьте и подтвердите — тогда всё будет записано в таблицу.</p>
                     <button className="btn btn-primary" disabled={!!busy} onClick={() => confirm(`Записать в таблицу ${lp.blocked.planned} ячеек?`) && runLive(s.id, true)}>Записать всё ({lp.blocked.planned})</button>
                   </div>)}
+                {s.liveSync && <HookBlock source={s} onChange={load} />}
                 {lp?.skipped?.length > 0 && <details><summary className="text-sm cursor-pointer">Что пропущено ({lp.skipped.length})</summary><ul className="text-xs list-disc pl-5">{lp.skipped.slice(0, 20).map((x: any, i: number) => <li key={i}>{x.contract ?? '—'}: {x.field} — {x.reason}</li>)}</ul></details>}
               </div>);
           })}
@@ -166,6 +167,66 @@ function GooglePage() {
                   <button className="btn" onClick={() => run('disc', async () => { await api('POST', '/google/oauth/disconnect'); load(); })}>Отключить</button></div>
               : <div className="flex gap-2 flex-wrap"><button className="btn" onClick={() => connect(false)}>Подключить (только чтение)</button><button className="btn" onClick={() => connect(true)}>Подключить с правом записи</button></div>}
         </section>)}
+    </div>
+  );
+}
+
+/**
+ * «Сигнал из таблицы»: маленький скрипт Apps Script в самой таблице сообщает приложению о каждой правке —
+ * изменение появляется через 2–3 секунды, а не при ближайшем опросе раз в минуту (опрос остаётся запасным путём).
+ */
+function HookBlock({ source, onChange }: { source: any; onChange: () => void }) {
+  const [token, setToken] = useState<string | null>(null);
+  const [error, setError] = useState('');
+  const [copied, setCopied] = useState(false);
+  const url = token ? `${window.location.origin}/api/sheet-sync/hook/${token}` : '';
+  const script = token ? `// Procurement Finance: сообщать приложению о каждой правке в таблице
+const PF_URL = '${url}';
+
+function pfNotify() {
+  UrlFetchApp.fetch(PF_URL, { method: 'post', muteHttpExceptions: true });
+}
+
+// Запустите ОДИН раз (кнопка «Выполнить»), разрешите доступ — и всё.
+function pfInstall() {
+  ScriptApp.getProjectTriggers().forEach(function (t) { if (t.getHandlerFunction() === 'pfNotify') ScriptApp.deleteTrigger(t); });
+  const ss = SpreadsheetApp.getActive();
+  ScriptApp.newTrigger('pfNotify').forSpreadsheet(ss).onEdit().create();
+  ScriptApp.newTrigger('pfNotify').forSpreadsheet(ss).onChange().create();
+}
+` : '';
+  const create = async () => {
+    if (source.hasHook && !window.confirm('Выдать новый ключ? Старый скрипт в таблице перестанет работать — его нужно будет заменить новым.')) return;
+    setError('');
+    try { const r = await api<{ token: string }>('POST', `/sheet-sync/sources/${source.id}/hook`); setToken(r.token); onChange(); } catch (e) { setError((e as Error).message); }
+  };
+  const drop = async () => {
+    if (!window.confirm('Отключить сигнал из таблицы? Изменения будут приходить при опросе раз в минуту.')) return;
+    await api('DELETE', `/sheet-sync/sources/${source.id}/hook`).catch((e) => setError((e as Error).message)); setToken(null); onChange();
+  };
+  const copy = async () => { try { await navigator.clipboard.writeText(script); setCopied(true); setTimeout(() => setCopied(false), 2000); } catch { /* выделите текст вручную */ } };
+  return (
+    <div className="panel p-3 space-y-2" style={{ background: 'var(--panel-2)' }}>
+      <div className="flex justify-between gap-2 flex-wrap items-center">
+        <span><b>Сигнал из таблицы: изменения за 2–3 секунды.</b> {source.hasHook ? <span className="badge b-ok">подключён</span> : <span className="muted text-sm">сейчас — опрос раз в минуту</span>}</span>
+        <span className="flex gap-2">
+          <button className="btn" onClick={create}>{source.hasHook ? 'Новый ключ' : 'Подключить'}</button>
+          {source.hasHook && <button className="btn" onClick={drop}>Отключить</button>}
+        </span>
+      </div>
+      {error && <p role="alert" className="b-err text-sm">{error}</p>}
+      {token && (
+        <div className="space-y-2 text-sm">
+          <ol className="list-decimal pl-5 space-y-1">
+            <li>Откройте таблицу → <b>Расширения → Apps Script</b>.</li>
+            <li>Удалите всё в редакторе и вставьте скрипт ниже, нажмите «Сохранить».</li>
+            <li>Выберите функцию <code>pfInstall</code> → <b>Выполнить</b> → разрешите доступ (один раз).</li>
+            <li>Если сайт закрыт Cloudflare Access — добавьте правило <b>Bypass</b> для пути <code>/api/sheet-sync/hook/*</code> (инструкция в «Системе»).</li>
+          </ol>
+          <p className="b-warn text-xs">Ключ показывается один раз. Скопируйте скрипт сейчас; если потеряете — выдайте новый ключ.</p>
+          <div className="flex justify-end"><button className="btn" onClick={copy}>{copied ? 'Скопировано ✓' : 'Скопировать скрипт'}</button></div>
+          <pre className="text-xs overflow-x-auto p-2 rounded" style={{ background: 'var(--panel)', border: '1px solid var(--border)', maxHeight: 260 }}>{script}</pre>
+        </div>)}
     </div>
   );
 }

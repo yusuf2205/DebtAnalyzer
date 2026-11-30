@@ -18,11 +18,15 @@ export const settingsSchema = z.object({
   emails: z.array(z.string().trim().email('Некорректный адрес почты').max(200)).max(10),
   include: z.object({ overdue: z.boolean(), upcoming: z.boolean(), pending: z.boolean(), plant: z.boolean(), fx: z.boolean(), system: z.boolean() }),
   alerts: z.boolean(), // немедленные уведомления о проблемах системы (воркер, копии, диск)
+  sheetAlerts: z.boolean().default(true), // сразу сообщать об изменениях денег, пришедших из Google Sheets
 }).strict();
 export type NotifySettings = z.infer<typeof settingsSchema>;
-export const DEFAULT_SETTINGS: NotifySettings = { enabled: false, hour: 8, weekdaysOnly: false, leadDays: 3, telegramChatIds: [], emails: [], include: DEFAULT_INCLUDE, alerts: true };
+export const DEFAULT_SETTINGS: NotifySettings = { enabled: false, hour: 8, weekdaysOnly: false, leadDays: 3, telegramChatIds: [], emails: [], include: DEFAULT_INCLUDE, alerts: true, sheetAlerts: true };
 
-interface State { lastDigestDate?: string; lastDigestAt?: string; lastError?: string | null; alertKey?: string; alertAt?: string }
+interface State { lastDigestDate?: string; lastDigestAt?: string; lastError?: string | null; alertKey?: string; alertAt?: string; restoreReportedAt?: string }
+
+/** Предупреждения, о которых стоит сообщить сразу, хотя это ещё не авария: мало места на диске, ошибка синхронизации с таблицей. */
+const ALERT_ON_WARN = new Set(['disk', 'google']);
 
 /** Местные дата, час и день недели (1 = пн … 7 = вс) в часовом поясе приложения. */
 export function localParts(now: Date, tz: string) {
@@ -93,8 +97,9 @@ export class NotificationsService {
     }
 
     if (s.alerts) {
-      const sys = await this.moduleRef.get(SystemController, { strict: false }).status();
-      const bad = sys.checks.filter((x) => x.status === 'error');
+      const sysCtl = this.moduleRef.get(SystemController, { strict: false });
+      const sys = await sysCtl.status();
+      const bad = sys.checks.filter((x) => x.status === 'error' || (x.status === 'warn' && ALERT_ON_WARN.has(x.id)));
       const key = bad.map((x) => x.id).sort().join(',');
       const st2 = await this.state();
       const stale = !st2.alertAt || now.getTime() - new Date(st2.alertAt).getTime() > 24 * 3600_000; // напоминаем раз в сутки, пока проблема не устранена
@@ -106,7 +111,38 @@ export class NotificationsService {
         const r = await this.deliver(s, 'Procurement Finance: проблемы устранены', '✓ Procurement Finance: проблемы системы устранены.');
         if (r.sent > 0) await this.setState({ alertKey: '', alertAt: undefined });
       }
+
+      // Результат еженедельной проверки восстановления копии — сообщаем каждый раз (и успех: так видно, что копии живые)
+      const restore = (await sysCtl.backupInfo(c.BACKUP_DIR).catch(() => null))?.restoreTest;
+      const st3 = await this.state();
+      if (restore?.at && restore.at !== st3.restoreReportedAt) {
+        const text = restore.ok
+          ? `✓ Резервная копия проверена: восстанавливается полностью.\n${restore.detail ?? ''}`
+          : `⚠ Проверка восстановления резервной копии НЕ ПРОШЛА.\n${restore.detail ?? ''}\nОткройте «Система» в приложении.`;
+        const r = await this.deliver(s, 'Procurement Finance: проверка резервной копии', text);
+        if (r.sent > 0) await this.setState({ restoreReportedAt: restore.at });
+      }
     }
     return { digest: digestSent, alert: alertSent };
+  }
+
+  /** Сразу после синхронизации: изменения денег, пришедшие из таблицы (оплата, сумма, валюта, новые и удалённые строки). */
+  async sheetMoneyChanged(sourceName: string, items: { supplier: string | null; contractNo: string | null; field: string | null; from: string | null; to: string | null; kind: string; note: string | null }[]) {
+    if (!items.length) return;
+    const s = await this.settings();
+    if (!s.enabled || !s.sheetAlerts) return;
+    const c = loadConfig();
+    const line = (x: (typeof items)[number]) => {
+      const who = [x.supplier, x.contractNo].filter(Boolean).join(' · ') || 'договор';
+      if (x.kind === 'ROW_ADDED') return `• Новая строка: ${who} — ${x.to ?? ''}`;
+      if (x.kind === 'ROW_REMOVED') return `• Строка удалена: ${who}`;
+      const warn = x.note?.startsWith('ВНИМАНИЕ') || x.note?.startsWith('НЕ применено') ? `\n  ⚠ ${x.note}` : '';
+      return `• ${who}: ${x.field} ${x.from ?? '—'} → ${x.to ?? '—'}${warn}`;
+    };
+    const more = items.length > 15 ? `\n… и ещё ${items.length - 15}` : '';
+    const link = c.APP_BASE_URL ? `\n${c.APP_BASE_URL}/sheet-changes` : '';
+    const text = `📄 Изменения в Google Sheets («${sourceName}»): ${items.length}\n${items.slice(0, 15).map(line).join('\n')}${more}${link}`;
+    const r = await this.deliver(s, 'Procurement Finance: изменения в Google Sheets', text);
+    if (r.errors.length) this.log.warn(`Уведомление об изменениях таблицы: ${r.errors.join('; ')}`);
   }
 }

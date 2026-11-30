@@ -13,7 +13,7 @@ import { GoogleSyncService } from './google-sync.service';
 
 const STATE_COOKIE = 'pf_oauth_state';
 const sourceView = (s: any, batchStatus?: string | null) => ({
-  id: s.id, name: s.name, url: s.url, mode: s.mode, sheetName: s.sheetName, planYear: s.planYear, autoSync: s.autoSync, intervalMinutes: s.intervalMinutes, liveSync: s.liveSync, writeBack: s.writeBack, writePaid: s.writePaid, lastPush: s.lastPush,
+  id: s.id, name: s.name, url: s.url, mode: s.mode, sheetName: s.sheetName, planYear: s.planYear, autoSync: s.autoSync, intervalMinutes: s.intervalMinutes, liveSync: s.liveSync, writeBack: s.writeBack, writePaid: s.writePaid, lastPush: s.lastPush, hasHook: !!s.hookTokenHash,
   lastSyncAt: s.lastSyncAt, nextSyncAt: s.nextSyncAt, lastStatus: s.lastStatus, lastError: s.lastError, lastBatchId: s.lastBatchId, lastBatchStatus: batchStatus ?? null,
   lastChanges: s.lastChanges, syncing: !!s.syncStartedAt && s.syncStartedAt > new Date(Date.now() - 15 * 60_000), createdAt: s.createdAt,
 });

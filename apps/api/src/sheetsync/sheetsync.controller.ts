@@ -1,17 +1,24 @@
-import { Body, Controller, Get, Param, ParseUUIDPipe, Post, Query } from '@nestjs/common';
+import { Body, ConflictException, Controller, Delete, Get, HttpCode, Logger, NotFoundException, Param, ParseUUIDPipe, Post, Query } from '@nestjs/common';
+import { Throttle } from '@nestjs/throttler';
+import { createHash, randomBytes } from 'node:crypto';
 import { z } from 'zod';
 import { AuditService } from '../audit/audit.service';
-import { ClientIp, CurrentUser, RequirePermission } from '../auth/decorators';
+import { ClientIp, CurrentUser, Public, RequirePermission } from '../auth/decorators';
 import type { AuthUser } from '../common/types';
 import { parse } from '../common/zod';
 import { PrismaService } from '../prisma/prisma.service';
 import { GoogleSyncService } from '../google/google-sync.service';
+import { SheetActionsService } from './sheet-actions.service';
+
+const sha256 = (s: string) => createHash('sha256').update(s).digest('hex');
 
 const ser = (c: any) => ({ ...c, id: c.id.toString() });
 
 @Controller('sheet-sync')
 export class SheetSyncController {
-  constructor(private prisma: PrismaService, private audit: AuditService, private sync: GoogleSyncService) {}
+  private log = new Logger('SheetHook');
+  private hookTimers = new Map<string, NodeJS.Timeout>();
+  constructor(private prisma: PrismaService, private audit: AuditService, private sync: GoogleSyncService, private actions: SheetActionsService) {}
 
   /**
    * «Версия данных»: номер последней записи журнала аудита. Любое изменение данных (кем угодно, в приложении или из таблицы)
@@ -66,6 +73,74 @@ export class SheetSyncController {
     if (!where) return { updated: 0 };
     const r = await this.prisma.sheetChange.updateMany({ where, data: { seenAt: new Date(), seenById: u.id } });
     return { updated: r.count };
+  }
+
+  /** Вернуть значение как было до правки в таблице (поле договора или неделя плана). */
+  @Post('changes/:id/revert')
+  @RequirePermission('sheets.changes')
+  revert(@CurrentUser() u: AuthUser, @Param('id') id: string, @ClientIp() ip: string | null) {
+    if (!/^\d{1,18}$/.test(id)) throw new NotFoundException('Запись не найдена');
+    return this.actions.revert(id, u, ip);
+  }
+
+  /** Строку удалили в таблице — отправить договор в архив. */
+  @Post('changes/:id/archive')
+  @RequirePermission('sheets.changes')
+  archive(@CurrentUser() u: AuthUser, @Param('id') id: string, @ClientIp() ip: string | null) {
+    if (!/^\d{1,18}$/.test(id)) throw new NotFoundException('Запись не найдена');
+    return this.actions.archiveRemoved(id, u, ip);
+  }
+
+  // ---- «таблица сообщает о правке»: Apps Script в таблице вызывает этот адрес при каждом изменении ----
+
+  /** Выдать новый ключ (старый перестаёт работать). Ключ показывается один раз — хранится только его хеш. */
+  @Post('sources/:id/hook')
+  @RequirePermission('integrations.manage')
+  async newHook(@CurrentUser() u: AuthUser, @Param('id', ParseUUIDPipe) id: string, @ClientIp() ip: string | null) {
+    const src = await this.prisma.googleSource.findUnique({ where: { id }, select: { id: true, liveSync: true } });
+    if (!src) throw new NotFoundException('Источник не найден');
+    if (!src.liveSync) throw new ConflictException('Сначала включите мгновенную синхронизацию');
+    const token = randomBytes(24).toString('base64url');
+    await this.prisma.googleSource.update({ where: { id }, data: { hookTokenHash: sha256(token) } });
+    await this.audit.log({ userId: u.id, userEmail: u.email, action: 'google.hook_create', entity: 'GoogleSource', entityId: id, ip });
+    return { token, path: `/api/sheet-sync/hook/${token}` };
+  }
+
+  @Delete('sources/:id/hook')
+  @RequirePermission('integrations.manage')
+  async dropHook(@CurrentUser() u: AuthUser, @Param('id', ParseUUIDPipe) id: string, @ClientIp() ip: string | null) {
+    await this.prisma.googleSource.updateMany({ where: { id }, data: { hookTokenHash: null } });
+    await this.audit.log({ userId: u.id, userEmail: u.email, action: 'google.hook_delete', entity: 'GoogleSource', entityId: id, ip });
+    return { ok: true };
+  }
+
+  /**
+   * Вызывается из таблицы (без входа в приложение — ключ в адресе). Только запускает синхронизацию через 3 с
+   * (серия правок — одна синхронизация); ничего не читает и не возвращает. Неверный ключ — 404.
+   */
+  @Post('hook/:token')
+  @Public()
+  @HttpCode(202)
+  @Throttle({ default: { ttl: 60_000, limit: 120 } })
+  async hook(@Param('token') token: string) {
+    if (!/^[A-Za-z0-9_-]{20,64}$/.test(token)) throw new NotFoundException();
+    const src = await this.prisma.googleSource.findUnique({ where: { hookTokenHash: sha256(token) }, select: { id: true, liveSync: true } });
+    if (!src) throw new NotFoundException();
+    if (!src.liveSync) return { ok: false };
+    if (!this.hookTimers.has(src.id)) {
+      const t = setTimeout(async () => {
+        this.hookTimers.delete(src.id);
+        try { await this.sync.sync(src.id, null); }
+        catch (e) {
+          // идёт другая синхронизация — пусть воркер подхватит на ближайшем такте
+          await this.prisma.googleSource.update({ where: { id: src.id }, data: { nextSyncAt: new Date() } }).catch(() => {});
+          if (!(e instanceof ConflictException)) this.log.warn(`Синхронизация по сигналу таблицы: ${(e as Error).message}`);
+        }
+      }, 3000);
+      t.unref?.();
+      this.hookTimers.set(src.id, t);
+    }
+    return { ok: true };
   }
 
   /**
