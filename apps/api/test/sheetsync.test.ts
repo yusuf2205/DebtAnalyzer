@@ -478,4 +478,37 @@ describe('качество данных, действия журнала, сиг
       else await prisma.appSetting.delete({ where: { key: 'notifications' } });
     }
   });
+
+  it('новый файл без изменений в строках не сохраняет копию реестра; ненужные скачанные файлы удаляются с диска', async () => {
+    await idle();
+    const { loadConfig } = await import('../src/config');
+    const { mkdir, writeFile, utimes } = await import('node:fs/promises');
+    const { existsSync } = await import('node:fs');
+    const { join } = await import('node:path');
+    const count = () => prisma.importBatch.count({ where: { sourceId } });
+    await sync();
+    const before = await count();
+    const lastBatch = (await prisma.googleSource.findUniqueOrThrow({ where: { id: sourceId } })).lastBatchId;
+    // Google отдаёт файл с другими байтами (метаданные), а строки те же
+    await prisma.googleSource.update({ where: { id: sourceId }, data: { lastSha: 'другой-файл' } });
+    const r = await sync();
+    expect(r.status).toBe('UNCHANGED');
+    expect(await count()).toBe(before);
+    expect((await prisma.googleSource.findUniqueOrThrow({ where: { id: sourceId } })).lastBatchId).toBe(lastBatch);
+    // а правка, не меняющая деньги (колонка «Долг»), новую версию сохраняет — иначе «Качество данных» видело бы старое
+    put(nocurRow, COL.debt, 1);
+    expect((await sync()).batchId).not.toBe(lastBatch);
+
+    const dir = join(loadConfig().UPLOAD_DIR, 'gsheets');
+    await mkdir(dir, { recursive: true });
+    const orphan = join(dir, 'orphan-test.xlsx'), fresh = join(dir, 'fresh-test.xlsx');
+    await writeFile(orphan, 'x'); await writeFile(fresh, 'x');
+    const old = new Date(Date.now() - 3600_000); await utimes(orphan, old, old);
+    const used = (await prisma.importBatch.findFirstOrThrow({ where: { sourceId }, orderBy: { createdAt: 'desc' } })).filePath;
+    await utimes(used, old, old);
+    expect(await app.get(GoogleSyncService).sweepFiles(true)).toBeGreaterThanOrEqual(1);
+    expect(existsSync(orphan)).toBe(false);    // ни одна версия на него не ссылается
+    expect(existsSync(fresh)).toBe(true);      // свежий — может ещё записываться
+    expect(existsSync(used)).toBe(true);       // нужен версии реестра
+  });
 });

@@ -1,8 +1,8 @@
 import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
 import { Prisma, type GoogleMode } from '@prisma/client';
 import { createHash } from 'node:crypto';
-import { mkdir, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { mkdir, readdir, stat, unlink, writeFile } from 'node:fs/promises';
+import { join, resolve } from 'node:path';
 import { describeSheets, detectLayout, diffBatches, readXlsx, serializeSheets, type ParsedRow, type SheetData } from '@pf/shared/import';
 import { AuditService } from '../audit/audit.service';
 import type { AuthUser } from '../common/types';
@@ -22,6 +22,12 @@ export interface SyncSummary {
 }
 
 const LOCK_MINUTES = 15;
+
+/** JSON с отсортированными ключами — чтобы сравнение не зависело от порядка полей. */
+const stable = (v: unknown): string =>
+  Array.isArray(v) ? `[${v.map(stable).join(',')}]`
+  : v && typeof v === 'object' ? `{${Object.keys(v as object).sort().map((k) => `${JSON.stringify(k)}:${stable((v as Record<string, unknown>)[k])}`).join(',')}}`
+  : JSON.stringify(v ?? null);
 
 @Injectable()
 export class GoogleSyncService {
@@ -121,7 +127,10 @@ export class GoogleSyncService {
 
       // В живом режиме новая версия таблицы сохраняется как база и тогда, когда деньги не менялись: иначе правки, не влияющие на суммы
       // (колонка «Долг», формулы), не были бы видны в «Качестве данных», а следующее слияние сравнивало бы с устаревшей версией.
-      if (nothing && !firstSync && !liveBase) {
+      // Но если строки (включая замечания и «Долг») совпадают с базой полностью — сохранять нечего: экспорт Google
+      // отдаёт новый файл (другой sha) и без правок, и тогда каждая минута плодила бы копию реестра.
+      const sameAsBase = !!liveBase && liveBase.sourceId === src.id && nothing && (await this.sameRows(liveBase.id, batch.id));
+      if (nothing && !firstSync && (!liveBase || sameAsBase)) {
         // Файл изменился (метаданные, форматирование), а данные — нет: черновик не нужен.
         await this.prisma.importBatch.delete({ where: { id: batch.id } });
         batchId = null;
@@ -161,6 +170,8 @@ export class GoogleSyncService {
       await this.prisma.googleSource.update({ where: { id: src.id }, data: { lastSyncAt: new Date(), nextSyncAt: next(), lastStatus: 'ERROR', lastError: String(message).slice(0, 500), syncStartedAt: null } });
       await this.audit.log({ userId: who.id, userEmail: who.email, action: 'google.sync_failed', entity: 'GoogleSource', entityId: src.id, meta: { error: String(message).slice(0, 500) }, ip });
       throw e;
+    } finally {
+      await this.sweepFiles().catch((e) => this.log.warn(`Очистка файлов: ${(e as Error).message}`));
     }
   }
 
@@ -180,6 +191,38 @@ export class GoogleSyncService {
     const keep = new Set([...byContract.map((x) => x.sourceBatchId), ...byTask.map((x) => x.batchId), ...bySource.map((x) => x.lastBatchId)]);
     const drop = ids.filter((id) => !keep.has(id));
     if (drop.length) await this.prisma.importBatch.deleteMany({ where: { id: { in: drop } } });
+  }
+
+  /**
+   * Скачанные файлы таблицы, на которые больше не ссылается ни одна версия реестра (версии удаляются: «без изменений», черновики,
+   * старые живые версии), удаляем с диска — иначе каждая синхронизация оставляла бы файл. Не чаще раза в 10 минут;
+   * свежие файлы (моложе 10 минут) не трогаем — их может прямо сейчас записывать другая синхронизация.
+   */
+  private sweptAt = 0;
+  async sweepFiles(force = false) {
+    if (!force && Date.now() - this.sweptAt < 10 * 60_000) return 0;
+    this.sweptAt = Date.now();
+    const dir = join(loadConfig().UPLOAD_DIR, 'gsheets');
+    let names: string[];
+    try { names = await readdir(dir); } catch { return 0; }
+    // все пути без фильтра LIKE: в пути Windows «\» — спецсимвол шаблона; версий реестра немного
+    const used = new Set((await this.prisma.importBatch.findMany({ select: { filePath: true }, distinct: ['filePath'] })).map((b) => resolve(b.filePath)));
+    let n = 0;
+    for (const name of names) {
+      const p = join(dir, name);
+      if (used.has(resolve(p))) continue;
+      try { const st = await stat(p); if (!st.isFile() || Date.now() - st.mtimeMs < 10 * 60_000) continue; await unlink(p); n++; } catch { /* файл уже удалён */ }
+    }
+    if (n) this.log.log(`Удалено старых файлов таблицы: ${n}`);
+    return n;
+  }
+
+  /** Строки двух версий совпадают полностью: номер строки, статус и всё разобранное содержимое (значения, замечания). */
+  private async sameRows(aId: string, bId: string) {
+    const load = async (id: string) => (await this.prisma.importRow.findMany({ where: { batchId: id }, orderBy: { rowNumber: 'asc' }, select: { rowNumber: true, status: true, data: true } }))
+      .map((r) => `${r.rowNumber}|${r.status}|${stable(r.data)}`);
+    const [a, b] = await Promise.all([load(aId), load(bId)]);
+    return a.length === b.length && a.every((x, i) => x === b[i]);
   }
 
   private async summarize(baseId: string | null, newRows: ParsedRow[]): Promise<SyncSummary> {
