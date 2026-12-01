@@ -1,0 +1,42 @@
+# Проверка каждого коммита: сборка и все тесты (shared, API на встроенной PostgreSQL, типы и сборка веба).
+# NAS выкладывает только коммиты, у которых эта проверка зелёная (deploy/auto-update.sh).
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Сборка общего пакета
+        run: npm run build:shared
+      - name: Тесты общего пакета
+        run: npm run test -w @pf/shared
+      - name: Prisma client
+        run: npm run prisma:generate -w @pf/api
+        env:
+          DATABASE_URL: postgresql://unused:unused@localhost:5432/unused # generate не подключается к базе
+      - name: Типы API
+        run: npx tsc --noEmit -p apps/api
+      - name: Тесты API
+        run: npm run test -w @pf/api
+      - name: Типы и сборка веба
+        run: npm run typecheck -w @pf/web && npm run build -w @pf/web

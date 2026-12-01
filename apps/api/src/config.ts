@@ -18,6 +18,8 @@ const schema = z.object({
   // Переопределение адресов Google — действует ТОЛЬКО при NODE_ENV=test (для тестов с имитацией Google).
   GOOGLE_DOCS_BASE: z.string().optional(),
   GOOGLE_API_BASE: z.string().optional(),
+  GOOGLE_DRIVE_BASE: z.string().optional(), // только при NODE_ENV=test (имитация Google Drive)
+  OPS_DIR: z.string().optional(), // каталог обмена с NAS: заявка на обновление и его состояние (deploy/auto-update.sh)
   GOOGLE_TOKEN_URL: z.string().optional(),
   GOOGLE_AUTH_URL: z.string().optional(),
   /** Сколько прокси стоит перед API (Cloudflare Tunnel -> web -> api = 2). От этого зависят req.ip, лимиты запросов и IP в аудите. */
@@ -43,7 +45,7 @@ const schema = z.object({
 
 export type Config = z.infer<typeof schema> & {
   cookieSecure: boolean;
-  google: { docsBase: string; apiBase: string; tokenUrl: string; authUrl: string; oauthConfigured: boolean };
+  google: { docsBase: string; apiBase: string; driveBase: string; tokenUrl: string; authUrl: string; oauthConfigured: boolean };
 };
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
@@ -56,6 +58,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const google = {
     docsBase: (t && c.GOOGLE_DOCS_BASE) || 'https://docs.google.com',
     apiBase: (t && c.GOOGLE_API_BASE) || 'https://sheets.googleapis.com',
+    driveBase: (t && c.GOOGLE_DRIVE_BASE) || 'https://www.googleapis.com',
     tokenUrl: (t && c.GOOGLE_TOKEN_URL) || 'https://oauth2.googleapis.com/token',
     authUrl: (t && c.GOOGLE_AUTH_URL) || 'https://accounts.google.com/o/oauth2/v2/auth',
     oauthConfigured: !!(c.GOOGLE_CLIENT_ID && c.GOOGLE_CLIENT_SECRET && c.GOOGLE_REDIRECT_URI && c.TOKEN_ENCRYPTION_KEY),

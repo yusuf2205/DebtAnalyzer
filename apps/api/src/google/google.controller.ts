@@ -8,7 +8,7 @@ import type { AuthUser } from '../common/types';
 import { parse } from '../common/zod';
 import { loadConfig } from '../config';
 import { PrismaService } from '../prisma/prisma.service';
-import { encryptSecret, GoogleClient } from './google-client.service';
+import { encryptSecret, GoogleClient, scopeCanDrive } from './google-client.service';
 import { GoogleSyncService } from './google-sync.service';
 
 const STATE_COOKIE = 'pf_oauth_state';
@@ -26,8 +26,9 @@ export class GoogleController {
   @RequirePermission('import.view')
   async status(@CurrentUser() u: AuthUser) {
     const cfg = loadConfig();
-    const c = await this.prisma.googleCredential.findUnique({ where: { userId: u.id }, select: { email: true, createdAt: true, canWrite: true } });
-    return { oauthConfigured: cfg.google.oauthConfigured, connection: c, redirectUri: cfg.GOOGLE_REDIRECT_URI ?? null };
+    const c = await this.prisma.googleCredential.findUnique({ where: { userId: u.id }, select: { email: true, createdAt: true, canWrite: true, scope: true } });
+    const connection = c ? { email: c.email, createdAt: c.createdAt, canWrite: c.canWrite, canDrive: scopeCanDrive(c.scope) } : null;
+    return { oauthConfigured: cfg.google.oauthConfigured, connection, redirectUri: cfg.GOOGLE_REDIRECT_URI ?? null };
   }
 
   // ---- OAuth (закрытые таблицы) ----
@@ -121,6 +122,24 @@ export class GoogleController {
     const autoSync = (d.autoSync ?? before.autoSync) || live, interval = d.intervalMinutes ?? before.intervalMinutes;
     const after = await this.prisma.googleSource.update({ where: { id }, data: { ...d, ...(live ? { autoSync: true } : {}), ...(wb && !before.writeBack ? { writeBackAt: new Date() } : {}), nextSyncAt: autoSync ? new Date(Date.now() + interval * 60_000) : null, ...(d.sheetName && d.sheetName !== before.sheetName ? { lastSha: null } : {}) } });
     await this.audit.log({ userId: u.id, userEmail: u.email, action: 'google.source_update', entity: 'GoogleSource', entityId: id, before: sourceView(before), after: sourceView(after), ip });
+    return sourceView(after);
+  }
+
+  /**
+   * Источник, подключённый по публичной ссылке, перевести на подключённый Google-аккаунт (нужно для записи в таблицу).
+   * Сначала проверяем, что аккаунт видит эту таблицу; данные и база сравнения не меняются.
+   */
+  @Post('sources/:id/use-account')
+  @RequirePermission('integrations.manage')
+  @HttpCode(200)
+  async useAccount(@CurrentUser() u: AuthUser, @Param('id', ParseUUIDPipe) id: string, @ClientIp() ip: string | null) {
+    const s = await this.prisma.googleSource.findUnique({ where: { id } });
+    if (!s) throw new NotFoundException('Источник не найден');
+    const cred = await this.prisma.googleCredential.findUnique({ where: { userId: u.id } });
+    if (!cred) throw new UnprocessableEntityException('Сначала подключите Google-аккаунт (кнопка внизу страницы)');
+    await this.client.fetchViaApi(s.spreadsheetId, await this.client.accessToken(cred.refreshTokenEnc)); // нет доступа — понятная ошибка
+    const after = await this.prisma.googleSource.update({ where: { id }, data: { mode: 'OAUTH', credentialId: cred.id } });
+    await this.audit.log({ userId: u.id, userEmail: u.email, action: 'google.source_use_account', entity: 'GoogleSource', entityId: id, before: { mode: s.mode }, after: { mode: 'OAUTH', googleEmail: cred.email, canWrite: cred.canWrite }, ip });
     return sourceView(after);
   }
 

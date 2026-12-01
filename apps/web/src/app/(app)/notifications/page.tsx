@@ -4,11 +4,12 @@ import { api } from '@/lib/api';
 
 type Settings = {
   enabled: boolean; hour: number; weekdaysOnly: boolean; leadDays: number; telegramChatIds: string[]; emails: string[]; alerts: boolean; sheetAlerts?: boolean;
-  include: { overdue: boolean; upcoming: boolean; pending: boolean; plant: boolean; fx: boolean; system: boolean };
+  include: { overdue: boolean; upcoming: boolean; pending: boolean; plant: boolean; fx: boolean; system: boolean; paid: boolean; requests: boolean; quality: boolean };
 };
 const INCLUDE: [keyof Settings['include'], string][] = [
   ['overdue', 'Просроченные обязательства'], ['upcoming', 'Ближайшие платежи'], ['pending', 'Платежи, ожидающие подтверждения'],
   ['fx', 'Курсы, ожидающие подтверждения'], ['plant', 'Состояние цветка'], ['system', 'Проблемы системы'],
+  ['paid', 'Оплачено вчера (платежи и «Оплачено» из таблицы)'], ['requests', 'Заявки на оплату: к оплате на неделю и на согласовании'], ['quality', 'Качество данных: незагруженные строки и замечания'],
 ];
 const split = (s: string) => s.split(/[\s,;]+/).map((x) => x.trim()).filter(Boolean);
 

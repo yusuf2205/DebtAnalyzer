@@ -139,6 +139,9 @@ function GooglePage() {
                   <span><b>Таблица → приложение: мгновенно.</b> Опрос раз в минуту; то, что изменили в таблице, применяется само и подсвечивается тем, у кого есть право «Видеть изменения из Google Sheets». Побеждает таблица только там, где её действительно изменили; несохранённые правки приложения не затираются.</span></label>
                 <label className={`flex items-start gap-2 ${s.liveSync && status?.connection?.canWrite ? 'cursor-pointer' : 'opacity-60'}`}><input type="checkbox" className="mt-1" style={{ accentColor: 'var(--accent)' }} disabled={!s.liveSync || !status?.connection?.canWrite} checked={s.writeBack} onChange={(e) => setSource(s.id, { writeBack: e.target.checked })} />
                   <span><b>Приложение → таблица.</b> Правки договоров, планы по неделям и новые договоры записываются в нужные колонки и строки. Ячейки с формулами не перезаписываются.{!status?.connection?.canWrite && <span className="b-warn"> Нужно разрешение на запись — кнопка ниже.</span>}</span></label>
+                {s.mode === 'PUBLIC' && status?.connection?.canWrite && (
+                  <div className="text-sm flex gap-2 items-center flex-wrap ml-6"><span className="b-warn">Источник подключён по публичной ссылке — писать в таблицу можно только через аккаунт.</span>
+                    <button className="btn" disabled={!!busy} onClick={() => run(`acc-${s.id}`, async () => { await api('POST', `/google/sources/${s.id}/use-account`); load(); setNotice(`Источник теперь читается через ${status.connection!.email ?? 'аккаунт Google'} — запись в таблицу можно включить`); })}>Перевести на {status.connection.email ?? 'аккаунт'}</button></div>)}
                 <label className={`flex items-start gap-2 ml-6 ${s.writeBack ? 'cursor-pointer' : 'opacity-60'}`}><input type="checkbox" className="mt-1" style={{ accentColor: 'var(--accent)' }} disabled={!s.writeBack} checked={s.writePaid} onChange={(e) => setSource(s.id, { writePaid: e.target.checked })} />
                   <span>Записывать подтверждённые платежи в «Оплачено» (денежное поле: приложение учитывает записанное как уже отражённое в остатке, двойного учёта нет)</span></label>
                 {lp && (
@@ -158,14 +161,15 @@ function GooglePage() {
 
       {manage && (
         <section className="panel p-4 space-y-2">
-          <h2 className="font-semibold">Google-аккаунт (для закрытых таблиц и записи)</h2>
+          <h2 className="font-semibold">Google-аккаунт: запись в таблицу и копии в Google Drive</h2>
+          <p className="muted text-sm">Одно подключение даёт: запись правок приложения в таблицу, чтение закрытых таблиц и резервные копии вне NAS в папку приложения на вашем Google Drive (доступ только к этой папке, не ко всему Диску).</p>
           {!status?.oauthConfigured
-            ? <p className="muted text-sm">Не настроено на сервере. Для публичных таблиц это не требуется.</p>
+            ? <OauthSetup redirectUri={status?.redirectUri ?? null} />
             : status.connection
-              ? <div className="flex gap-3 items-center flex-wrap"><span>Подключён: <b>{status.connection.email ?? 'аккаунт Google'}</b> <span className="muted text-xs">(права: {status.connection.canWrite ? 'чтение и запись таблиц' : 'только чтение таблиц'})</span></span>
-                  {!status.connection.canWrite && <button className="btn" onClick={() => connect(true)}>Разрешить запись в таблицы</button>}
+              ? <div className="flex gap-3 items-center flex-wrap"><span>Подключён: <b>{status.connection.email ?? 'аккаунт Google'}</b> <span className="muted text-xs">(права: {status.connection.canWrite ? 'чтение и запись таблиц' : 'только чтение таблиц'}{status.connection.canDrive ? ', копии в Google Drive' : ''})</span></span>
+                  {(!status.connection.canWrite || !status.connection.canDrive) && <button className="btn btn-primary" onClick={() => connect(true)}>Разрешить запись в таблицы и копии в Drive</button>}
                   <button className="btn" onClick={() => run('disc', async () => { await api('POST', '/google/oauth/disconnect'); load(); })}>Отключить</button></div>
-              : <div className="flex gap-2 flex-wrap"><button className="btn" onClick={() => connect(false)}>Подключить (только чтение)</button><button className="btn" onClick={() => connect(true)}>Подключить с правом записи</button></div>}
+              : <div className="flex gap-2 flex-wrap"><button className="btn" onClick={() => connect(false)}>Подключить (только чтение)</button><button className="btn btn-primary" onClick={() => connect(true)}>Подключить: запись в таблицы и копии в Drive</button></div>}
         </section>)}
     </div>
   );
@@ -228,5 +232,24 @@ function pfInstall() {
           <pre className="text-xs overflow-x-auto p-2 rounded" style={{ background: 'var(--panel)', border: '1px solid var(--border)', maxHeight: 260 }}>{script}</pre>
         </div>)}
     </div>
+  );
+}
+
+/** Пошаговая настройка входа через Google (делается один раз в Google Cloud Console владельцем таблицы). */
+function OauthSetup({ redirectUri }: { redirectUri: string | null }) {
+  const uri = redirectUri ?? 'https://finance.toppro.uz/api/google/oauth/callback';
+  return (
+    <details className="text-sm" open>
+      <summary className="cursor-pointer b-warn">Вход через Google не настроен на сервере — 10 минут, один раз</summary>
+      <ol className="list-decimal pl-5 space-y-1 mt-2">
+        <li>Откройте <a className="underline" href="https://console.cloud.google.com/projectcreate" target="_blank" rel="noreferrer">console.cloud.google.com</a> под аккаунтом, у которого есть доступ к таблице, и создайте проект (например, «Procurement Finance»).</li>
+        <li><b>APIs &amp; Services → Library</b>: включите <b>Google Sheets API</b> и <b>Google Drive API</b>.</li>
+        <li><b>OAuth consent screen</b>: тип <b>External</b>, название приложения, ваша почта; в <b>Test users</b> добавьте свой адрес Google (или опубликуйте приложение — тогда доступ не истекает через 7 дней).</li>
+        <li><b>Credentials → Create credentials → OAuth client ID</b>, тип <b>Web application</b>; в <b>Authorized redirect URIs</b> вставьте: <code className="break-all">{uri}</code></li>
+        <li>Впишите <b>Client ID</b> и <b>Client secret</b> в <code>.env</code> на NAS (или передайте тому, кто обслуживает сервер): <code>GOOGLE_CLIENT_ID</code>, <code>GOOGLE_CLIENT_SECRET</code>, <code>GOOGLE_REDIRECT_URI={uri}</code> — и перезапустите приложение.</li>
+        <li>Вернитесь сюда и нажмите «Подключить»; затем у источника — «Перевести на аккаунт» и включите «Приложение → таблица»; в «Системе» включите копии в Google Drive.</li>
+      </ol>
+      <p className="muted text-xs mt-1">Если приложение в Google в режиме «Testing», доступ истекает через 7 дней — опубликуйте его (Publish app): для своих аккаунтов проверка Google не нужна.</p>
+    </details>
   );
 }

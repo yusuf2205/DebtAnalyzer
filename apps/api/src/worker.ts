@@ -8,6 +8,9 @@ import { PrismaService } from './prisma/prisma.service';
 import { GoogleSyncService } from './google/google-sync.service';
 import { CbuService } from './fx/cbu.service';
 import { NotificationsService } from './notifications/notifications.service';
+import { DriveBackupService } from './system/drive-backup.service';
+import { OpsService } from './system/ops.service';
+import { SystemController } from './system/system.controller';
 
 /**
  * Worker: фоновые задачи на PostgreSQL (pg-boss) — без Redis.
@@ -57,6 +60,23 @@ async function main() {
   await boss.work('notify-tick', async () => {
     try { const r = await notifications.tick(); if (r.digest || r.alert) console.log(`[worker] notify-tick: сводка ${r.digest ? 'отправлена' : '—'}, тревога ${r.alert ? 'отправлена' : '—'}`); }
     catch (e) { console.error('[worker] notify-tick', (e as Error).message); }
+  });
+
+  // Копия вне NAS в Google Drive: раз в час проверяем, появилась ли новая копия на NAS, и отправляем её (если включено).
+  const drive = ctx.get(DriveBackupService);
+  await boss.createQueue('drive-backup');
+  await boss.schedule('drive-backup', '25 * * * *');
+  await boss.work('drive-backup', async () => {
+    try { const r = await drive.run(); if (r.detail !== 'выключено' && r.detail !== 'нечего отправлять') console.log(`[worker] drive-backup: ${r.detail}`); }
+    catch (e) { console.error('[worker] drive-backup', (e as Error).message); }
+  });
+
+  // Внешний сторож: каждые 5 минут «я жив» (или «/fail» с проблемами). Нет пингов — внешний сервис сам пришлёт тревогу.
+  const ops = ctx.get(OpsService), sys = ctx.get(SystemController);
+  await boss.createQueue('heartbeat-ping');
+  await boss.schedule('heartbeat-ping', '*/5 * * * *');
+  await boss.work('heartbeat-ping', async () => {
+    try { await ops.ping(await sys.status()); } catch (e) { console.error('[worker] heartbeat-ping', (e as Error).message); }
   });
 
   // Пульс воркера: страница «Система» предупреждает, если фоновые задачи перестали выполняться.

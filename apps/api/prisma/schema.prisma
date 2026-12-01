@@ -179,6 +179,7 @@ model Contract {
   plans         PlanEntry[]
   documents     ContractDocument[]
   payments      Payment[]
+  requests      PaymentRequest[]
 
   @@index([supplierId])
   @@index([currency])
@@ -508,4 +509,86 @@ model DataIssueAck {
   at          DateTime @default(now())
 
   @@unique([identityKey, code])
+}
+
+enum RequestStatus {
+  REQUESTED
+  APPROVED
+  REJECTED
+  PAID
+  CANCELLED
+}
+
+/// Заявка на оплату: «нужно заплатить X по договору к дате D». Согласует финансист; после оплаты связывается с платежом
+/// (или отмечается «оплачено через таблицу»). На задолженность сама заявка не влияет — только платёж.
+model PaymentRequest {
+  id           String        @id @default(uuid())
+  contractId   String
+  contract     Contract      @relation(fields: [contractId], references: [id])
+  amount       Decimal       @db.Decimal(24, 2)
+  currency     CurrencyCode
+  dueDate      DateTime      @db.Date
+  comment      String?
+  status       RequestStatus @default(REQUESTED)
+  createdById  String
+  createdAt    DateTime      @default(now())
+  decidedById  String?
+  decidedAt    DateTime?
+  rejectReason String?
+  paidAt       DateTime?
+  paidById     String?
+  paymentId    String?
+  paidNote     String?
+  updatedAt    DateTime      @updatedAt
+
+  @@index([status, dueDate])
+  @@index([contractId])
+}
+
+/// Загруженная банковская выписка (только для сверки: сама ничего в учёте не меняет).
+model BankStatement {
+  id           String       @id @default(uuid())
+  filename     String
+  sha256       String
+  accountNo    String?
+  currency     CurrencyCode
+  periodFrom   DateTime?    @db.Date
+  periodTo     DateTime?    @db.Date
+  uploadedById String
+  createdAt    DateTime     @default(now())
+  lines        BankLine[]
+
+  @@index([createdAt])
+}
+
+/// Строка выписки (списание). Статус сверки: MATCHED — учтено (платёж приложения или прирост «Оплачено» в таблице),
+/// UNMATCHED — в учёте не найдено, IGNORED — не относится к договорам (налоги, зарплата, комиссии), CREATED — по строке создан платёж.
+model BankLine {
+  id            String        @id @default(uuid())
+  statementId   String
+  statement     BankStatement @relation(fields: [statementId], references: [id], onDelete: Cascade)
+  rowNumber     Int
+  /// Отпечаток строки (дата|сумма|документ|ИНН|назначение): одна и та же операция в двух выписках не считается дважды.
+  fingerprint   String
+  date          DateTime      @db.Date
+  amount        Decimal       @db.Decimal(24, 2)
+  currency      CurrencyCode
+  counterparty  String?
+  inn           String?
+  purpose       String?
+  docNo         String?
+  supplierId    String?
+  contractId    String?
+  status        String
+  matchKind     String?
+  paymentId     String?
+  sheetChangeId BigInt?
+  note          String?
+  resolvedById  String?
+  resolvedAt    DateTime?
+
+  @@unique([statementId, rowNumber])
+  @@index([fingerprint])
+  @@index([status])
+  @@index([contractId])
 }

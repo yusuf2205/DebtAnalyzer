@@ -13,6 +13,7 @@ import { ClientIp, CurrentUser, RequirePermission } from '../auth/decorators';
 import type { AuthUser } from '../common/types';
 import { sendXlsx } from '../common/xlsx';
 import { parse } from '../common/zod';
+import { PeriodService } from '../period/period.service';
 import { PrismaService } from '../prisma/prisma.service';
 
 const money2 = z.string().regex(/^\d{1,20}(\.\d{1,2})?$/, 'Сумма: число не более чем с 2 знаками после запятой').refine((s) => Number(s) > 0, 'Сумма должна быть больше нуля');
@@ -42,7 +43,7 @@ export const signedFor = (kind: 'PAYMENT' | 'REFUND', amount: Prisma.Decimal | s
 
 @Controller('payments')
 export class PaymentsController {
-  constructor(private prisma: PrismaService, private audit: AuditService) {}
+  constructor(private prisma: PrismaService, private audit: AuditService, private period: PeriodService) {}
 
   // ---- представление ----
   private async enrich(items: PaymentFull[]) {
@@ -156,6 +157,7 @@ export class PaymentsController {
     const contract = await this.prisma.contract.findUnique({ where: { id: d.contractId } });
     if (!contract) throw new BadRequestException('Договор не найден');
     if (contract.status !== 'ACTIVE') throw new BadRequestException('Договор в архиве — платежи по нему регистрировать нельзя');
+    await this.period.assertOpen([d.paymentDate]);
     try { await this.conflicts(this.prisma, contract, d, [], d.confirmDuplicate); }
     catch (e) {
       // Гонка двойного нажатия: параллельный запрос с тем же ключом уже создал платёж — возвращаем его, а не «дубликат».
@@ -192,6 +194,7 @@ export class PaymentsController {
     if (before.createdById !== u.id && u.role !== 'SUPER_ADMIN') throw new ForbiddenException('Редактировать можно только свои платежи');
     if (before.status !== 'DRAFT' && before.status !== 'REJECTED') throw new BadRequestException('Редактировать можно только черновик или отклонённый платёж. Подтверждённый исправляется сторно.');
     const { confirmDuplicate, ...rest } = d;
+    await this.period.assertOpen([before.paymentDate, rest.paymentDate]);
     const next = { transactionNo: rest.transactionNo ?? before.transactionNo, amount: rest.amount ?? before.amount.toFixed(2), paymentDate: rest.paymentDate ?? before.paymentDate.toISOString().slice(0, 10), kind: rest.kind ?? before.kind };
     await this.conflicts(this.prisma, { id: before.contractId, supplierId: before.contract.supplier.id }, next, [id], confirmDuplicate);
     const after = await this.prisma.payment.update({
@@ -218,6 +221,7 @@ export class PaymentsController {
     const p = await this.one(id);
     if (p.createdById !== u.id && u.role !== 'SUPER_ADMIN') throw new ForbiddenException('Передать на подтверждение можно только свой платёж');
     if (p.contract.status !== 'ACTIVE') throw new BadRequestException('Договор в архиве');
+    await this.period.assertOpen([p.paymentDate]);
     await this.transition(id, ['DRAFT'], { status: 'PENDING', submittedAt: new Date() });
     await this.audit.log({ userId: u.id, userEmail: u.email, action: 'payment.submit', entity: 'Payment', entityId: id, before: { status: p.status }, after: { status: 'PENDING' }, ip });
     return (await this.enrich([await this.one(id)]))[0];
@@ -234,6 +238,7 @@ export class PaymentsController {
       await tx.$queryRaw`SELECT id FROM "Contract" WHERE id = ${probe.contractId} FOR UPDATE`;
       const p = await tx.payment.findUniqueOrThrow({ where: { id } });
       if (p.status !== 'PENDING') throw new ConflictException('Платёж не ожидает подтверждения');
+      await this.period.assertOpen([p.paymentDate], 'Платёж', tx);
       const policy = (await tx.appSetting.findUnique({ where: { key: 'paymentPolicy' } }))?.value as { requireDocument?: boolean } | null | undefined;
       if (policy?.requireDocument && (await tx.paymentDocument.count({ where: { paymentId: id, deletedAt: null } })) === 0) {
         throw new BadRequestException({ message: 'По правилам организации для подтверждения нужен документ: приложите платёжное поручение или выписку', code: 'DOCUMENT_REQUIRED' });
@@ -262,7 +267,7 @@ export class PaymentsController {
   @RequirePermission('payments.approve')
   async reject(@CurrentUser() u: AuthUser, @Param('id', ParseUUIDPipe) id: string, @Body() body: unknown, @ClientIp() ip: string | null) {
     const { reason } = parse(z.object({ reason: z.string().trim().min(3).max(500) }), body);
-    await this.one(id);
+    await this.period.assertOpen([(await this.one(id)).paymentDate]);
     await this.transition(id, ['PENDING'], { status: 'REJECTED', rejectedById: u.id, rejectedAt: new Date(), rejectReason: reason });
     await this.audit.log({ userId: u.id, userEmail: u.email, action: 'payment.reject', entity: 'Payment', entityId: id, after: { status: 'REJECTED' }, meta: { reason }, ip });
     return (await this.enrich([await this.one(id)]))[0];
@@ -274,6 +279,7 @@ export class PaymentsController {
     const { reason } = parse(z.object({ reason: z.string().trim().max(500).optional() }), body ?? {});
     const p = await this.one(id);
     if (p.status === 'APPROVED') throw new BadRequestException('Подтверждённый платёж отменить нельзя — сделайте сторно');
+    await this.period.assertOpen([p.paymentDate]);
     if (p.createdById !== u.id && !u.permissions.includes('payments.approve')) throw new ForbiddenException('Отменить можно только свой платёж');
     await this.transition(id, ['DRAFT', 'PENDING', 'REJECTED'], { status: 'CANCELLED' });
     await this.audit.log({ userId: u.id, userEmail: u.email, action: 'payment.cancel', entity: 'Payment', entityId: id, before: { status: p.status }, after: { status: 'CANCELLED' }, meta: { reason: reason ?? null }, ip });
@@ -283,6 +289,7 @@ export class PaymentsController {
   /** Сторно подтверждённого платежа: отдельная неизменяемая запись, оригинал остаётся в истории. */
   private async createReversal(tx: Prisma.TransactionClient, u: AuthUser, orig: Payment, reason: string, ip: string | null) {
     await tx.$queryRaw`SELECT id FROM "Contract" WHERE id = ${orig.contractId} FOR UPDATE`;
+    await this.period.assertOpen([today()], 'Сторно', tx);
     const fresh = await tx.payment.findUniqueOrThrow({ where: { id: orig.id } });
     if (fresh.status !== 'APPROVED' || fresh.kind === 'REVERSAL') throw new BadRequestException('Сторнировать можно только подтверждённую оплату или возврат');
     if (await tx.payment.findUnique({ where: { reversesPaymentId: orig.id } })) throw new ConflictException('Платёж уже сторнирован');
@@ -323,6 +330,7 @@ export class PaymentsController {
       const next = {
         transactionNo: 'transactionNo' in d ? d.transactionNo || null : orig.transactionNo, amount: d.amount ?? orig.amount.toFixed(2), paymentDate: d.paymentDate ?? orig.paymentDate.toISOString().slice(0, 10), kind: orig.kind,
       };
+      await this.period.assertOpen([next.paymentDate], 'Исправленный платёж', tx);
       await this.conflicts(tx, { id: orig.contractId, supplierId: orig.contract.supplier.id }, next, [orig.id, rev.id], true);
       const np = await tx.payment.create({
         data: {

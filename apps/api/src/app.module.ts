@@ -8,6 +8,13 @@ import { SuppliersController } from './suppliers/suppliers.controller';
 import { GoogleClient } from './google/google-client.service';
 import { GoogleController } from './google/google.controller';
 import { GoogleSyncService } from './google/google-sync.service';
+import { PeriodController } from './period/period.controller';
+import { PeriodService } from './period/period.service';
+import { RequestsController } from './requests/requests.controller';
+import { BankController } from './bank/bank.controller';
+import { BankService } from './bank/bank.service';
+import { DriveBackupService } from './system/drive-backup.service';
+import { OpsService } from './system/ops.service';
 import { PaymentsController } from './payments/payments.controller';
 import { ReconciliationController } from './reconciliation/reconciliation.controller';
 import { AnalyticsService } from './analytics/analytics.service';
@@ -37,7 +44,7 @@ import { UsersController } from './users/users.controller';
 
 @Module({
   imports: [ThrottlerModule.forRoot([{ ttl: 60_000, limit: 300 }]), PrismaModule, AuditModule, AuthModule],
-  controllers: [HealthController, UsersController, RolesController, ImportsController, FxController, SuppliersController, ContractsController, GoogleController, PaymentsController, ReconciliationController, CalendarController, DashboardController, ReportsController, SystemController, NotificationsController, SheetSyncController, DataQualityController],
-  providers: [DataQualityService, SheetActionsService, SheetPushService, LiveSyncService, CbuService, ImportsService, AnalyticsService, DigestService, NotificationsService, ReportsService, GoogleClient, GoogleSyncService, { provide: APP_GUARD, useClass: ThrottlerGuard }, { provide: APP_INTERCEPTOR, useClass: PushKickInterceptor }],
+  controllers: [HealthController, UsersController, RolesController, ImportsController, FxController, SuppliersController, ContractsController, GoogleController, PaymentsController, ReconciliationController, CalendarController, DashboardController, ReportsController, SystemController, NotificationsController, SheetSyncController, DataQualityController, PeriodController, RequestsController, BankController],
+  providers: [PeriodService, BankService, DriveBackupService, OpsService, DataQualityService, SheetActionsService, SheetPushService, LiveSyncService, CbuService, ImportsService, AnalyticsService, DigestService, NotificationsService, ReportsService, GoogleClient, GoogleSyncService, { provide: APP_GUARD, useClass: ThrottlerGuard }, { provide: APP_INTERCEPTOR, useClass: PushKickInterceptor }],
 })
 export class AppModule {}

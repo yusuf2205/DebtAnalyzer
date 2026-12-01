@@ -17,3 +17,4 @@ e2e/playwright-report
 **/*.tsbuildinfo
 *.xlsx
 *.xls
+ops

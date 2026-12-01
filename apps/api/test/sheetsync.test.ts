@@ -479,6 +479,18 @@ describe('качество данных, действия журнала, сиг
     }
   });
 
+  it('источник по публичной ссылке переводится на подключённый аккаунт (для записи в таблицу)', async () => {
+    await idle();
+    await prisma.googleSource.update({ where: { id: sourceId }, data: { mode: 'PUBLIC', credentialId: null } });
+    expect((await post(mgr, `/api/google/sources/${sourceId}/use-account`)).status).toBe(403);
+    const r = await post(admin, `/api/google/sources/${sourceId}/use-account`);
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
+    const src = await prisma.googleSource.findUniqueOrThrow({ where: { id: sourceId } });
+    expect(src.mode).toBe('OAUTH');
+    expect(src.credentialId).toBeTruthy();
+    expect((await admin.agent.get('/api/google/status')).body.connection).toMatchObject({ canWrite: true });
+  });
+
   it('новый файл без изменений в строках не сохраняет копию реестра; ненужные скачанные файлы удаляются с диска', async () => {
     await idle();
     const { loadConfig } = await import('../src/config');

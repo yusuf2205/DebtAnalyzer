@@ -81,7 +81,7 @@ describe('уведомления: настройки и права', () => {
     expect(r.text).toMatch(/Просрочено|Просроченных обязательств нет/);
     expect(r.text).toMatch(/Цветок:/);
     // каждая строка сводки — заголовок раздела, пункт списка или ссылка: переносы внутри номера договора не ломают список
-    for (const ln of r.text.split('\n').filter(Boolean)) expect(ln).toMatch(/^(   • |   … |Procurement Finance|⚠|✓|📅|🕑|💱|🌱|🛠|https?:)/);
+    for (const ln of r.text.split('\n').filter(Boolean)) expect(ln).toMatch(/^(   • |   … |Procurement Finance|⚠|✓|📅|🕑|💱|🌱|🛠|💸|🗓|🔎|https?:)/);
     expect(r.digest).toMatchObject({ overdue: expect.any(Object), upcoming: { horizonDays: 3 }, pending: expect.any(Object), plant: expect.any(Object) });
     expect(tgCalls.length + testOutbox.length).toBe(0);
   });

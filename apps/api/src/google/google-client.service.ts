@@ -6,7 +6,10 @@ import { loadConfig } from '../config';
 
 export const SCOPES = 'openid email https://www.googleapis.com/auth/spreadsheets.readonly';
 /** Для записи данных приложения в таблицу нужно полное разрешение на таблицы (чтение и запись); просим его отдельно и только по желанию администратора. */
-export const SCOPES_WRITE = 'openid email https://www.googleapis.com/auth/spreadsheets';
+// drive.file — доступ ТОЛЬКО к файлам, созданным самим приложением (папка резервных копий), а не ко всему Диску.
+export const SCOPES_WRITE = 'openid email https://www.googleapis.com/auth/spreadsheets https://www.googleapis.com/auth/drive.file';
+export const DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.file';
+export const scopeCanDrive = (scope: string) => scope.split(/\s+/).includes(DRIVE_SCOPE);
 export const scopeCanWrite = (scope: string) => scope.split(/\s+/).includes('https://www.googleapis.com/auth/spreadsheets');
 const MAX_BYTES = 25 * 1024 * 1024;
 

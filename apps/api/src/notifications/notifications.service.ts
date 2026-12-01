@@ -16,7 +16,8 @@ export const settingsSchema = z.object({
   leadDays: z.number().int().min(1).max(14),
   telegramChatIds: z.array(z.string().trim().regex(/^(-?\d{3,20}|@[A-Za-z0-9_]{4,64})$/, 'Telegram: числовой chat id или @канал')).max(10),
   emails: z.array(z.string().trim().email('Некорректный адрес почты').max(200)).max(10),
-  include: z.object({ overdue: z.boolean(), upcoming: z.boolean(), pending: z.boolean(), plant: z.boolean(), fx: z.boolean(), system: z.boolean() }),
+  // новые пункты — со значением по умолчанию: сохранённые раньше настройки остаются действительными
+  include: z.object({ overdue: z.boolean(), upcoming: z.boolean(), pending: z.boolean(), plant: z.boolean(), fx: z.boolean(), system: z.boolean(), paid: z.boolean().default(true), requests: z.boolean().default(true), quality: z.boolean().default(true) }),
   alerts: z.boolean(), // немедленные уведомления о проблемах системы (воркер, копии, диск)
   sheetAlerts: z.boolean().default(true), // сразу сообщать об изменениях денег, пришедших из Google Sheets
 }).strict();

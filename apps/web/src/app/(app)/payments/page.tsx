@@ -6,6 +6,7 @@ import { api, money } from '@/lib/api';
 import { useSession } from '@/lib/session';
 import { SavedViews } from '@/lib/list-tools';
 import { useLiveRefresh } from '@/lib/live';
+import { PeriodPanel } from '@/lib/period';
 import { PaymentPeek } from '@/lib/peeks';
 import { CURRENCIES, ExportLink, PAY_KIND, PAY_STATUS, PayBadge, PagerBar, qs, usePageSize } from '@/lib/ui';
 
@@ -39,6 +40,7 @@ function Payments() {
           {can('payments.create') && <Link className="btn btn-primary" href="/payments/new">Новый платёж</Link>}
         </div>
       </div>
+      <PeriodPanel />
       {error && <p role="alert" className="b-err">{error}</p>}
       <nav className="flex gap-1 flex-wrap">
         <button className="btn" style={!f.status ? { background: 'var(--border)', fontWeight: 600 } : undefined} onClick={() => set({ status: '' })}>Все</button>

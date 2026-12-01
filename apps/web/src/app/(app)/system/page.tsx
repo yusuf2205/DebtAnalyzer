@@ -1,6 +1,7 @@
 'use client';
 import { useCallback, useEffect, useState } from 'react';
 import { api } from '@/lib/api';
+import { OpsPanel } from '@/lib/ops';
 
 const LEVEL: Record<string, [string, string]> = { ok: ['OK', 'b-ok'], warn: ['Внимание', 'b-warn'], error: ['Проблема', 'b-err'] };
 
@@ -37,6 +38,7 @@ export default function SystemPage() {
             <label className="flex items-center gap-2 cursor-pointer"><input type="checkbox" style={{ accentColor: 'var(--accent)', width: 16, height: 16 }} checked={requireDoc} onChange={(e) => toggleDoc(e.target.checked)} />Для подтверждения платежа нужен приложенный документ (платёжное поручение или выписка)</label>
             <p className="muted text-xs">Если включено, «Подтвердить» вернёт ошибку, пока к платежу не приложен файл. Изменение записывается в журнал аудита.</p>
           </section>)}
+        <OpsPanel />
         <details className="panel p-4">
           <summary className="font-semibold cursor-pointer">Вход без кода на почту (Cloudflare Access)</summary>
           <div className="text-sm space-y-2 mt-2">

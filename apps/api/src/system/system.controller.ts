@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Post, Put } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Get, Post, Put } from '@nestjs/common';
 import { z } from 'zod';
 import { parse } from '../common/zod';
 import { AuditService } from '../audit/audit.service';
@@ -9,6 +9,8 @@ import { join } from 'node:path';
 import { RequirePermission } from '../auth/decorators';
 import { loadConfig } from '../config';
 import { PrismaService } from '../prisma/prisma.service';
+import { DriveBackupService } from './drive-backup.service';
+import { OpsService } from './ops.service';
 
 type Level = 'ok' | 'warn' | 'error';
 interface Check { id: string; title: string; status: Level; detail: string }
@@ -19,7 +21,7 @@ const started = Date.now();
 
 @Controller('system')
 export class SystemController {
-  constructor(private prisma: PrismaService, private audit: AuditService) {}
+  constructor(private prisma: PrismaService, private audit: AuditService, private drive: DriveBackupService, private ops: OpsService) {}
 
   /** Состояние системы для администратора: «зелёный» список проверок, которые стоит смотреть после каждого обновления. */
   @Get('status')
@@ -60,10 +62,16 @@ export class SystemController {
     }
 
     // Копия вне NAS: состояние пишет сервис offsite (rclone) после отправки и проверки размеров
-    if (cfg.BACKUP_DIR) {
+    const ds = await this.drive.state();
+    if (cfg.BACKUP_DIR && ds.enabled) {
+      // копия в Google Drive (отправляет воркер раз в сутки)
+      const h = ds.lastAt ? (Date.now() - new Date(ds.lastAt).getTime()) / HOUR : null;
+      add('offsite', 'Копия вне NAS (Google Drive)', ds.lastOk === false ? 'error' : h === null ? 'warn' : h > 36 ? 'warn' : 'ok',
+        ds.lastOk === false ? `последняя отправка не удалась: ${ds.lastDetail ?? ''}` : h === null ? 'включена, первая отправка — в течение часа' : h > 36 ? `последняя отправка ${Math.round(h)} ч назад — воркер не работает?` : `${ds.lastDetail ?? 'ok'} (${Math.round(h)} ч назад)`);
+    } else if (cfg.BACKUP_DIR) {
       let off: { at: string; ok: boolean; detail?: string } | null = null;
       try { off = JSON.parse(await readFile(join(cfg.BACKUP_DIR, 'last-offsite-sync.json'), 'utf8')); } catch { /* не настроена */ }
-      if (!off) add('offsite', 'Копия вне NAS', 'warn', 'не настроена: при краже, пожаре или отказе NAS будут потеряны и данные, и копии. Включите сервис offsite (docs/RUNBOOK.md, deploy/rclone.conf.example)');
+      if (!off) add('offsite', 'Копия вне NAS', 'warn', 'не настроена: при краже, пожаре или отказе NAS будут потеряны и данные, и копии. Включите копии в Google Drive ниже на этой странице');
       else { const h = (Date.now() - new Date(off.at).getTime()) / HOUR; add('offsite', 'Копия вне NAS', !off.ok ? 'error' : h > 36 ? 'warn' : 'ok', !off.ok ? `последняя отправка не удалась: ${off.detail ?? ''}` : h > 36 ? `последняя отправка ${Math.round(h)} ч назад — сервис offsite не работает?` : `отправка ${Math.round(h)} ч назад: ${off.detail ?? 'ok'}`); }
     }
     // Пробное восстановление на ДРУГОМ компьютере (раз в квартал): отметка вручную, система проверить это не может
@@ -98,6 +106,10 @@ export class SystemController {
     add('google', 'Google Sheets', googleErr ? 'warn' : 'ok', googleErr ? `источников с ошибкой синхронизации: ${googleErr}` : 'ошибок синхронизации нет');
     const snapAge = snap ? (Date.now() - snap.date.getTime()) / (24 * HOUR) : null;
     add('snapshot', 'Снимки задолженности', snapAge === null ? 'warn' : snapAge > 2 ? 'warn' : 'ok', snap ? `последний снимок: ${snap.date.toISOString().slice(0, 10)}` : 'снимков ещё нет (создаётся при открытии дашборда)');
+
+    // Обновление из GitHub (если настроено на NAS)
+    const up = await this.ops.updateState();
+    if (up.state?.status === 'failed') add('update', 'Обновление приложения', 'warn', `последнее обновление не удалось, работает прежняя версия: ${up.state.detail ?? ''}`);
 
     // Безопасность конфигурации
     const prod = cfg.NODE_ENV === 'production';
@@ -140,6 +152,53 @@ export class SystemController {
     await this.prisma.appSetting.upsert({ where: { key: 'restoreOnOtherPc' }, create: { key: 'restoreOnOtherPc', value, updatedById: u.id }, update: { value, updatedById: u.id } });
     await this.audit.log({ userId: u.id, userEmail: u.email, action: 'system.restore_pc_marked', entity: 'AppSetting', entityId: 'restoreOnOtherPc', after: value, ip });
     return value;
+  }
+
+  // ---- копия в Google Drive, внешний сторож, обновление ----
+  @Get('ops')
+  @RequirePermission('settings.manage')
+  async opsInfo() {
+    const [drive, cred, heartbeat, update] = await Promise.all([this.drive.state(), this.drive.credential(), this.ops.heartbeat(), this.ops.updateState()]);
+    const { uploaded, ...d } = drive;
+    return {
+      drive: { ...d, files: (uploaded ?? []).length, googleEmail: cred?.email ?? null, available: !!cred },
+      heartbeat, update,
+    };
+  }
+
+  @Put('drive')
+  @RequirePermission('settings.manage')
+  async setDrive(@CurrentUser() u: AuthUser, @Body() body: unknown, @ClientIp() ip: string | null) {
+    const v = parse(z.object({ enabled: z.boolean(), keepDays: z.number().int().min(14).max(365).default(60) }).strict(), body);
+    if (v.enabled && !(await this.drive.credential())) throw new BadRequestException('Сначала подключите Google с доступом к Google Drive (страница «Google Sheets» → «Подключить Google»)');
+    await this.drive.save(v, u.id);
+    await this.audit.log({ userId: u.id, userEmail: u.email, action: 'system.drive_backup', entity: 'AppSetting', entityId: 'driveBackup', after: v, ip });
+    return v;
+  }
+
+  @Post('drive/run')
+  @RequirePermission('settings.manage')
+  async runDrive(@CurrentUser() u: AuthUser, @ClientIp() ip: string | null) {
+    const r = await this.drive.run(true);
+    await this.audit.log({ userId: u.id, userEmail: u.email, action: 'system.drive_backup_run', entity: 'AppSetting', entityId: 'driveBackup', meta: r, ip });
+    return r;
+  }
+
+  @Put('heartbeat')
+  @RequirePermission('settings.manage')
+  async setHeartbeat(@CurrentUser() u: AuthUser, @Body() body: unknown, @ClientIp() ip: string | null) {
+    const { url } = parse(z.object({ url: z.string().trim().max(300).nullable() }).strict(), body);
+    await this.ops.setHeartbeatUrl(url || null, u.id);
+    await this.audit.log({ userId: u.id, userEmail: u.email, action: 'system.heartbeat', entity: 'AppSetting', entityId: 'heartbeat', after: { url: url ? new URL(url).host : null }, ip });
+    return url ? { ok: await this.ops.ping(await this.status()) } : { ok: true };
+  }
+
+  @Post('update')
+  @RequirePermission('settings.manage')
+  async requestUpdate(@CurrentUser() u: AuthUser, @ClientIp() ip: string | null) {
+    const r = await this.ops.requestUpdate(u.email);
+    await this.audit.log({ userId: u.id, userEmail: u.email, action: 'system.update_request', entity: 'System', meta: r, ip });
+    return r;
   }
 
   async backupInfo(dir?: string) {

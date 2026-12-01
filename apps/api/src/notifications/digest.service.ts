@@ -1,11 +1,14 @@
 import { Injectable } from '@nestjs/common';
 import { ModuleRef } from '@nestjs/core';
 import { DashboardController } from '../analytics/dashboard.controller';
+import { CURRENCIES, dec, money, type Dec } from '@pf/shared';
+import { loadConfig } from '../config';
+import { DataQualityService } from '../dataquality/dataquality.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { SystemController } from '../system/system.controller';
 
-export interface DigestInclude { overdue: boolean; upcoming: boolean; pending: boolean; plant: boolean; fx: boolean; system: boolean }
-export const DEFAULT_INCLUDE: DigestInclude = { overdue: true, upcoming: true, pending: true, plant: true, fx: true, system: true };
+export interface DigestInclude { overdue: boolean; upcoming: boolean; pending: boolean; plant: boolean; fx: boolean; system: boolean; paid: boolean; requests: boolean; quality: boolean }
+export const DEFAULT_INCLUDE: DigestInclude = { overdue: true, upcoming: true, pending: true, plant: true, fx: true, system: true, paid: true, requests: true, quality: true };
 
 interface Line { number: string | null; supplier: string; amount: string; currency: string; period?: string }
 export interface Digest {
@@ -17,6 +20,11 @@ export interface Digest {
   fx: { pending: number };
   system: { status: 'ok' | 'warn' | 'error'; problems: { title: string; detail: string; status: string }[] };
   uzsNote: string | null;
+  /** Оплачено вчера: подтверждённые платежи приложения с датой «вчера» и приросты «Оплачено» из таблицы, замеченные вчера. */
+  paid: { date: string; count: number; byCurrency: { currency: string; amount: string }[]; items: Line[] };
+  /** Заявки на оплату: к оплате на 7 дней (согласованные), просроченные, ждут согласования. */
+  requests: { week: { count: number; byCurrency: { currency: string; amount: string }[] }; overdue: number; awaiting: number };
+  quality: { blocked: number; openIssues: number };
 }
 
 const fmt = (v: string | number | null | undefined) => (v === null || v === undefined ? '—' : Number(v).toLocaleString('ru-RU', { maximumFractionDigits: 2 }));
@@ -49,7 +57,47 @@ export class DigestService {
       fx: { pending: fxPending },
       system: { status: sys.status, problems: sys.checks.filter((c) => c.status !== 'ok').map((c) => ({ title: c.title, detail: c.detail, status: c.status })) },
       uzsNote: dash.rates.uzsNote ?? null,
+      paid: await this.paidYesterday(oneLine),
+      requests: await this.requestsInfo(dash.asOf),
+      quality: await this.moduleRef.get(DataQualityService, { strict: false }).summary().then((c) => ({ blocked: c.blocked, openIssues: c.openIssues })).catch(() => ({ blocked: 0, openIssues: 0 })),
     };
+  }
+
+  private localDate(d: Date) {
+    return new Intl.DateTimeFormat('en-CA', { timeZone: loadConfig().APP_TIMEZONE, year: 'numeric', month: '2-digit', day: '2-digit' }).format(d);
+  }
+
+  private async paidYesterday(oneLine: (t: string | null | undefined, max: number) => string): Promise<Digest['paid']> {
+    const yesterday = this.localDate(new Date(Date.now() - 86400_000));
+    const by = new Map<string, Dec>();
+    const items: (Line & { v: number })[] = [];
+    const add = (cur: string, v: Dec, l: Line) => { by.set(cur, (by.get(cur) ?? dec(0)).plus(v)); items.push({ ...l, v: Number(v) }); };
+    // платежи приложения (не учтённые уже через «Оплачено» таблицы — иначе посчитали бы дважды)
+    const pays = await this.prisma.payment.findMany({ where: { status: 'APPROVED', kind: { in: ['PAYMENT', 'REFUND'] }, reflectedInOpening: false, paymentDate: new Date(yesterday) }, include: { contract: { select: { number: true, supplier: { select: { name: true } } } } } });
+    for (const p of pays) add(p.currency, dec(p.signedAmount?.toString() ?? '0'), { number: p.contract.number ? oneLine(p.contract.number, 70) : null, supplier: oneLine(p.contract.supplier.name, 50), amount: p.signedAmount?.toFixed(2) ?? '0', currency: p.currency });
+    // приросты «Оплачено» из таблицы, замеченные вчера (по местному времени)
+    const ch = await this.prisma.sheetChange.findMany({ where: { kind: 'PAID', revertedAt: null, at: { gte: new Date(Date.now() - 3 * 86400_000) } } });
+    const ids = [...new Set(ch.map((c) => c.contractId).filter(Boolean) as string[])];
+    const cur = new Map((await this.prisma.contract.findMany({ where: { id: { in: ids } }, select: { id: true, currency: true } })).map((c) => [c.id, c.currency]));
+    for (const c of ch) {
+      if (this.localDate(c.at) !== yesterday || !c.contractId || !c.fromValue || !c.toValue) continue;
+      const delta = dec(c.toValue).minus(c.fromValue);
+      if (delta.isZero()) continue;
+      const ccy = cur.get(c.contractId) ?? 'UZS';
+      add(ccy, delta, { number: c.contractNo ? oneLine(c.contractNo, 70) : null, supplier: oneLine(c.supplierName, 50), amount: money(delta).toFixed(2), currency: ccy });
+    }
+    items.sort((a, b) => b.v - a.v);
+    return { date: yesterday, count: items.length, byCurrency: CURRENCIES.filter((c) => by.has(c)).map((c) => ({ currency: c, amount: money(by.get(c)!).toFixed(2) })), items: items.slice(0, 5).map(({ v: _v, ...l }) => l) };
+  }
+
+  private async requestsInfo(today: string): Promise<Digest['requests']> {
+    const week = new Date(new Date(`${today}T00:00:00Z`).getTime() + 6 * 86400_000);
+    const [due, overdue, awaiting] = await Promise.all([
+      this.prisma.paymentRequest.groupBy({ by: ['currency'], where: { status: 'APPROVED', dueDate: { gte: new Date(today), lte: week } }, _sum: { amount: true }, _count: true }),
+      this.prisma.paymentRequest.count({ where: { status: 'APPROVED', dueDate: { lt: new Date(today) } } }),
+      this.prisma.paymentRequest.count({ where: { status: 'REQUESTED' } }),
+    ]);
+    return { week: { count: due.reduce((a, x) => a + x._count, 0), byCurrency: CURRENCIES.filter((c) => due.some((x) => x.currency === c)).map((c) => ({ currency: c, amount: money(dec(due.find((x) => x.currency === c)!._sum.amount!.toString())).toFixed(2) })) }, overdue, awaiting };
   }
 
   render(d: Digest, include: DigestInclude = DEFAULT_INCLUDE, baseUrl?: string): { subject: string; text: string } {
@@ -67,6 +115,21 @@ export class DigestService {
     }
     if (include.pending) {
       out.push(d.pending.count ? `🕑 Ждут подтверждения: ${d.pending.count} платежей${d.pending.oldestDays !== null ? `, самый старый — ${d.pending.oldestDays} дн.` : ''}` : '✓ Платежей на подтверждение нет');
+      out.push('');
+    }
+    if (include.paid !== false) {
+      out.push(d.paid.count ? `💸 Оплачено вчера: ${byCur(d.paid.byCurrency)} (${d.paid.count})` : '💸 Вчера оплат не было');
+      for (const x of d.paid.items) out.push(`   • ${x.number ?? '—'} (${x.supplier}) — ${fmt(x.amount)} ${x.currency}`);
+      out.push('');
+    }
+    if (include.requests !== false && (d.requests.week.count || d.requests.overdue || d.requests.awaiting)) {
+      if (d.requests.week.count) out.push(`🗓 К оплате по заявкам на 7 дней: ${byCur(d.requests.week.byCurrency)} (${d.requests.week.count})`);
+      if (d.requests.overdue) out.push(`⚠ Согласованные заявки с прошедшей датой: ${d.requests.overdue}`);
+      if (d.requests.awaiting) out.push(`🕑 Заявок ждут согласования: ${d.requests.awaiting}`);
+      out.push('');
+    }
+    if (include.quality !== false && (d.quality.blocked || d.quality.openIssues)) {
+      out.push(`🔎 Качество данных: ${[d.quality.blocked ? `не загружено строк реестра — ${d.quality.blocked}` : null, d.quality.openIssues ? `замечаний к таблице — ${d.quality.openIssues}` : null].filter(Boolean).join(', ')}`);
       out.push('');
     }
     if (include.fx && d.fx.pending) { out.push(`💱 Курсов ждут подтверждения: ${d.fx.pending}${d.uzsNote ? ` (${d.uzsNote})` : ''}`); out.push(''); }

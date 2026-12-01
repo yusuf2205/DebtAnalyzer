@@ -15,6 +15,7 @@ HEALTH_TRIES="${HEALTH_TRIES:-40}"; HEALTH_SLEEP="${HEALTH_SLEEP:-3}"
 APP_SERVICES="api worker web"
 
 ./deploy/preflight.sh
+mkdir -p ops && chmod 777 ops 2>/dev/null || true   # каталог обмена с приложением (заявка «Обновить»)
 
 echo "→ резервная копия перед обновлением"
 # entrypoint сервиса backup — бесконечный цикл, поэтому скрипт запускается через --entrypoint

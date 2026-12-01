@@ -67,6 +67,7 @@ services:
       DATABASE_URL: postgresql://pf:${POSTGRES_PASSWORD}@postgres:5432/pf
       UPLOAD_DIR: /data/uploads
       BACKUP_DIR: /backups
+      OPS_DIR: /ops # заявка «Обновить» и состояние обновления (deploy/auto-update.sh на NAS)
       INITIAL_ADMIN_EMAIL: ${INITIAL_ADMIN_EMAIL:-}
       INITIAL_ADMIN_PASSWORD: ${INITIAL_ADMIN_PASSWORD:-}
       COOKIE_SECURE: "true"
@@ -74,6 +75,7 @@ services:
     volumes:
       - uploads:/data/uploads
       - ${BACKUP_DIR:-./backups}:/backups:ro # только чтение: страница «Система» показывает свежесть копий
+      - ./ops:/ops # обмен с NAS: приложение пишет только заявку на обновление, обновляет NAS (cron)
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://localhost:4000/api/health"]
       interval: 15s

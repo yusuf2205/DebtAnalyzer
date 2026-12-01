@@ -136,5 +136,25 @@ export function SupplierPicker({ value, onChange }: { value: { id: string; name:
   );
 }
 
+export type PickedContract = { id: string; number: string | null; supplier: string; currency: string; debt?: string | null };
+/** Выбор договора поиском (по номеру или контрагенту); currency — показывать только договоры в этой валюте. */
+export function ContractPicker({ value, onChange, currency, autoFocus }: { value: PickedContract | null; onChange: (v: PickedContract | null) => void; currency?: string; autoFocus?: boolean }) {
+  const [q, setQ] = useState('');
+  const [found, setFound] = useState<PickedContract[]>([]);
+  useEffect(() => {
+    if (q.trim().length < 2) { setFound([]); return; }
+    const t = setTimeout(() => api('GET', `/contracts?q=${encodeURIComponent(q)}&pageSize=10&status=ACTIVE${currency ? `&currency=${currency}` : ''}`)
+      .then((r) => setFound(r.items.map((c: any) => ({ id: c.id, number: c.number, supplier: c.supplier?.name ?? '', currency: c.currency, debt: c.debt ?? null })))).catch(() => {}), 200);
+    return () => clearTimeout(t);
+  }, [q, currency]);
+  if (value) return <span className="flex items-center gap-2 input min-w-0"><span className="truncate">{value.number ?? 'без номера'} · {value.supplier} · {value.currency}</span><button type="button" className="underline text-xs" onClick={() => onChange(null)} aria-label="Сбросить договор">✕</button></span>;
+  return (
+    <span className="relative block">
+      <input className="input w-full" placeholder="Договор: номер или контрагент…" aria-label="Поиск договора" value={q} autoFocus={autoFocus} onChange={(e) => setQ(e.target.value)} />
+      {found.length > 0 && <ul className="panel absolute z-30 mt-1 p-1 w-full max-h-64 overflow-auto">{found.map((c) => <li key={c.id}><button type="button" className="w-full text-left px-2 py-1 hover:underline text-sm" onClick={() => { onChange(c); setQ(''); setFound([]); }}><b>{c.number ?? 'без номера'}</b> · {c.supplier} · {c.currency}{c.debt ? <span className="muted"> · долг {money(c.debt)}</span> : null}</button></li>)}</ul>}
+    </span>
+  );
+}
+
 /** Компактные числа для осей графиков (1,2 млн). */
 export const compact = (v: number) => new Intl.NumberFormat('ru-RU', { notation: 'compact', maximumFractionDigits: 1 }).format(v);
