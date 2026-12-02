@@ -29,9 +29,22 @@ state() { # state <status> <available> <detail>
 
 [ "$MODE" = off ] && { [ -f "$REQ" ] && { rm -f "$REQ"; state idle "" "обновление из приложения выключено (AUTO_UPDATE=off в .env)"; }; exit 0; }
 
-H="-H Accept:application/vnd.github+json -H User-Agent:pf-auto-update"
-SHA=$(curl -fsS --max-time 20 $H "https://api.github.com/repos/$REPO/commits/$BRANCH" | jq -r '.sha // empty')
-if [ -z "$SHA" ]; then [ -f "$REQ" ] && state failed "" "GitHub недоступен — повторю через 5 минут"; exit 0; fi
+log() { echo "$(date '+%Y-%m-%d %H:%M:%S') $*"; }
+# Журнал cron (ops/auto-update.log) не растёт бесконечно: оставляем последние 500 строк
+[ -f "$OPS/auto-update.log" ] && [ "$(wc -l < "$OPS/auto-update.log")" -gt 1000 ] && { tail -n 500 "$OPS/auto-update.log" > "$OPS/auto-update.log.tmp" && mv "$OPS/auto-update.log.tmp" "$OPS/auto-update.log"; }
+
+# Последний коммит ветки — через git-протокол (info/refs), как это делает «git ls-remote»: на него НЕ действует
+# лимит API GitHub (60 запросов в час на внешний IP без входа, общий для всего офиса). git на NAS не нужен.
+SHA=$(curl -fsS --max-time 20 -H 'User-Agent: git/2.40 pf-auto-update' "https://github.com/$REPO.git/info/refs?service=git-upload-pack" 2>/dev/null \
+  | tr -d '\000' | sed -nE "s#.*([0-9a-f]{40}) refs/heads/$BRANCH\$#\\1#p" | head -n1)
+if [ -z "$SHA" ]; then log "GitHub недоступен"; [ -f "$REQ" ] && state failed "" "GitHub недоступен — повторю через 5 минут"; exit 0; fi
+# API GitHub нужен только для результата тестов и только когда действительно обновляемся.
+# Необязательный AUTO_UPDATE_TOKEN в .env (токен GitHub только с правом чтения) снимает лимит 60 запросов в час.
+TOKEN=$(val AUTO_UPDATE_TOKEN)
+gh_api() {
+  if [ -n "$TOKEN" ]; then curl -fsS --max-time 20 -H 'Accept: application/vnd.github+json' -H 'User-Agent: pf-auto-update' -H "Authorization: Bearer $TOKEN" "$1"
+  else curl -fsS --max-time 20 -H 'Accept: application/vnd.github+json' -H 'User-Agent: pf-auto-update' "$1"; fi
+}
 SHORT=$(echo "$SHA" | cut -c1-7)
 
 WANT=0
@@ -44,18 +57,18 @@ fi
 if [ "$SHA" = "$CURRENT" ]; then rm -f "$REQ"; state ok "$SHA" "уже установлена последняя версия ($SHORT)"; exit 0; fi
 
 # Проверка GitHub Actions для этого коммита: все проверки завершены и успешны
-RUNS=$(curl -fsS --max-time 20 $H "https://api.github.com/repos/$REPO/commits/$SHA/check-runs?per_page=50") || { state waiting-ci "$SHA" "не удалось узнать результат тестов на GitHub — повторю"; exit 0; }
+RUNS=$(gh_api "https://api.github.com/repos/$REPO/commits/$SHA/check-runs?per_page=50" 2>&1) || { log "check-runs: $RUNS"; state waiting-ci "$SHA" "не удалось узнать результат тестов на GitHub (возможно, лимит запросов — повторю через 5 минут)"; exit 0; }
 TOTAL=$(echo "$RUNS" | jq '.check_runs | length')
 PENDING=$(echo "$RUNS" | jq '[.check_runs[] | select(.status != "completed")] | length')
 BAD=$(echo "$RUNS" | jq '[.check_runs[] | select(.status == "completed" and (.conclusion | IN("success","skipped","neutral") | not))] | length')
 if [ "$TOTAL" = 0 ] || [ "$PENDING" != 0 ]; then state waiting-ci "$SHA" "версия $SHORT ещё проверяется на GitHub (тесты) — обновление начнётся, когда они пройдут"; exit 0; fi
 if [ "$BAD" != 0 ]; then rm -f "$REQ"; state failed "$SHA" "тесты версии $SHORT на GitHub не прошли — не выкладываю"; exit 0; fi
 
-state running "$SHA" "обновление до $SHORT: копия, сборка, перезапуск (5–15 минут)"
+log "обновление до $SHORT"; state running "$SHA" "обновление до $SHORT: копия, сборка, перезапуск (5–15 минут)"
 rm -f "$REQ"
 TMP=$(mktemp -d)
 if ! curl -fsSL --max-time 300 "https://codeload.github.com/$REPO/tar.gz/$SHA" -o "$TMP/src.tgz" || ! tar xzf "$TMP/src.tgz" -C "$TMP"; then
-  rm -rf "$TMP"; state failed "$SHA" "не удалось скачать версию $SHORT с GitHub"; exit 0
+  rm -rf "$TMP"; log "не удалось скачать $SHORT"; state failed "$SHA" "не удалось скачать версию $SHORT с GitHub"; exit 0
 fi
 SRC=$(find "$TMP" -mindepth 1 -maxdepth 1 -type d | head -n1)
 # код поверх текущего (секреты .env, копии, ops и данные в архиве GitHub отсутствуют и не затрагиваются)
@@ -63,7 +76,7 @@ cp -a "$SRC"/. ./ && rm -rf "$TMP"
 LOG="$OPS/update-$SHORT.log"
 if SKIP_PULL=1 sh deploy/update.sh > "$LOG" 2>&1; then
   echo "$SHA" > "$OPS/deployed-commit"; CURRENT=$SHA; rm -f "$OPS/failed-commit"
-  state ok "$SHA" "обновлено до $SHORT"
+  log "обновлено до $SHORT"; state ok "$SHA" "обновлено до $SHORT"
 else
   echo "$SHA" > "$OPS/failed-commit"
   state failed "$SHA" "обновление до $SHORT не удалось, работает прежняя версия: $(tail -n 3 "$LOG" | tr '\n' ' ' | cut -c1-300)"
