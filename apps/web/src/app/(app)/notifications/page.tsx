@@ -3,7 +3,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { api } from '@/lib/api';
 
 type Settings = {
-  enabled: boolean; hour: number; weekdaysOnly: boolean; leadDays: number; telegramChatIds: string[]; emails: string[]; alerts: boolean; sheetAlerts?: boolean;
+  enabled: boolean; hour: number; weekdaysOnly: boolean; leadDays: number; telegramChatIds: string[]; emails: string[]; alerts: boolean; sheetAlerts?: boolean; securityAlerts?: boolean;
   include: { overdue: boolean; upcoming: boolean; pending: boolean; plant: boolean; fx: boolean; system: boolean; paid: boolean; requests: boolean; quality: boolean };
 };
 const INCLUDE: [keyof Settings['include'], string][] = [
@@ -71,6 +71,7 @@ export default function NotificationsPage() {
             <label key={k} className="flex items-center gap-2 cursor-pointer"><input type="checkbox" style={{ accentColor: 'var(--accent)' }} checked={s.include[k]} onChange={(e) => setS({ ...s, include: { ...s.include, [k]: e.target.checked } })} />{label}</label>))}</div></fieldset>
         <label className="flex items-center gap-2 cursor-pointer"><input type="checkbox" style={{ accentColor: 'var(--accent)' }} checked={s.alerts} onChange={(e) => setS({ ...s, alerts: e.target.checked })} />Сразу сообщать о проблемах системы (воркер, резервные копии, диск, ошибка синхронизации с таблицей) — один раз, затем напоминание раз в сутки; результат еженедельной проверки резервной копии — каждый раз</label>
         <label className="flex items-center gap-2 cursor-pointer"><input type="checkbox" style={{ accentColor: 'var(--accent)' }} checked={s.sheetAlerts !== false} onChange={(e) => setS({ ...s, sheetAlerts: e.target.checked })} />Сразу сообщать об изменениях денег в Google Sheets: оплата, сумма, валюта, новые и удалённые строки</label>
+        <label className="flex items-center gap-2 cursor-pointer"><input type="checkbox" style={{ accentColor: 'var(--accent)' }} checked={s.securityAlerts !== false} onChange={(e) => setS({ ...s, securityAlerts: e.target.checked })} />Сразу сообщать о подозрительных попытках входа: блокировка учётной записи после 5 неверных паролей, 10 и больше неудачных входов за 10 минут</label>
         <div className="flex gap-2 flex-wrap">
           <button className="btn btn-primary" disabled={busy} onClick={save}>Сохранить</button>
           <button className="btn" disabled={busy} onClick={test}>Пробное сообщение</button>

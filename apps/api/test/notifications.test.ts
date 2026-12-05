@@ -53,7 +53,7 @@ afterAll(async () => { for (const [k, v] of Object.entries(saved)) { if (v === u
 
 
 const put = (s: S, u: string) => s.agent.put(u).set('x-csrf-token', s.csrf);
-const base = { enabled: true, hour: 8, weekdaysOnly: false, leadDays: 3, telegramChatIds: ['123456789'], emails: ['boss@example.test'], include: { overdue: true, upcoming: true, pending: true, plant: true, fx: true, system: true }, alerts: true };
+const base = { enabled: true, hour: 8, weekdaysOnly: false, leadDays: 3, telegramChatIds: ['123456789'], emails: ['boss@example.test'], include: { overdue: true, upcoming: true, pending: true, plant: true, fx: true, system: true }, alerts: true, securityAlerts: false }; // тревогу о входах проверяет отдельный тест
 
 describe('уведомления: настройки и права', () => {
   it('только администратор; валидация получателей; сохранение пишется в аудит', async () => {
@@ -168,7 +168,11 @@ describe('курсы ЦБ', () => {
     await new Promise<void>((r) => cbu.listen(0, '127.0.0.1', r));
     saved.CBU_URL = process.env.CBU_URL; process.env.CBU_URL = `http://127.0.0.1:${(cbu.address() as any).port}/`;
   });
-  afterAll(async () => { if (saved.CBU_URL === undefined) delete process.env.CBU_URL; else process.env.CBU_URL = saved.CBU_URL; await new Promise((r) => cbu.close(r)); });
+  afterAll(async () => {
+    if (saved.CBU_URL === undefined) delete process.env.CBU_URL; else process.env.CBU_URL = saved.CBU_URL; await new Promise((r) => cbu.close(r));
+    // база общая для всех файлов тестов: курсы «на подтверждении» отсюда не должны попадать в чужие проверки списка ожидающих
+    await prisma.fxRate.updateMany({ where: { source: 'CBU:cbu.uz', status: 'PENDING_CONFIRMATION', effectiveDate: { gte: new Date('2031-01-01') } }, data: { status: 'REJECTED' } });
+  });
   const fetchRates = (s: S) => post(s, '/api/fx/fetch-cbu').send({});
   const rows = (date: string, usd = '12100.50', rub = '139.1') => [
     { Ccy: 'USD', Nominal: '1', Rate: usd, Date: date }, { Ccy: 'EUR', Nominal: '1', Rate: '13480.00', Date: date },
@@ -206,4 +210,48 @@ describe('курсы ЦБ', () => {
     payload = [];
   });
   const viewerOf = () => mgr; // MANAGER без fx.manage
+});
+
+describe('вход без Cloudflare Access: слабые пароли и тревога о подборе', () => {
+  it('пароль, заданный до ужесточения правил (короче 8 символов), — обязательная смена при входе', async () => {
+    const email = `weak-${uniq()}@example.test`;
+    const { hash } = await import('@node-rs/argon2');
+    const u = await prisma.user.create({ data: { email, name: 'weak', role: 'VIEWER', passwordHash: await hash('1234'), mustChangePassword: false } });
+    const s = await login(email, '1234');
+    expect(s.status).toBe(200);
+    expect(s.body.user.mustChangePassword).toBe(true);
+    expect((await get(s, '/api/contracts')).status).toBe(403); // до смены пароля — ничего, кроме смены
+    expect((await post(s, '/api/auth/change-password').send({ current: '1234', next: '12345678' })).status).toBe(400); // простой — нельзя
+    expect((await post(s, '/api/auth/change-password').send({ current: '1234', next: 'синий кот 7' })).status).toBe(204);
+    expect((await prisma.user.findUniqueOrThrow({ where: { id: u.id } })).mustChangePassword).toBe(false);
+    expect((await login(email, 'синий кот 7')).body.user.mustChangePassword).toBe(false); // надёжный пароль — больше не просит
+    expect(await prisma.auditLog.count({ where: { action: 'auth.weak_password', entityId: u.id } })).toBe(1);
+    // администратор тоже не может выдать короткий временный пароль
+    expect((await post(admin, '/api/users').send({ email: `w2-${uniq()}@example.test`, name: 'w2', role: 'VIEWER', password: 'abc1234' })).status).toBe(400);
+  });
+
+  it('блокировка учётной записи и массовые неудачные входы — сразу в Telegram; повторно о том же не пишет', async () => {
+    const svc = app.get(NotificationsService);
+    const s = { ...(await svc.settings()), ...base, securityAlerts: true };
+    await svc.securityWatch(s); // отметка «проверено до сейчас»: старые события других тестов не считаются
+    const email = `victim-${uniq()}@example.test`;
+    const { hash } = await import('@node-rs/argon2');
+    await prisma.user.create({ data: { email, name: 'victim', role: 'VIEWER', passwordHash: await hash('Good-Passw0rd!') } });
+    for (let i = 0; i < 5; i++) expect((await login(email, 'wrong-' + i)).status).toBe(401);
+    expect((await login(email, 'Good-Passw0rd!')).status).toBe(423); // заблокирована
+    const n0 = tgCalls.length;
+    const r = await svc.securityWatch(s);
+    expect(r).toMatchObject({ sent: true, locks: 1, failed: 5 });
+    const msg = tgCalls.slice(n0).map((c) => c.text).join('\n');
+    expect(msg).toContain('🔐'); expect(msg).toContain(`Заблокирована на 15 мин: ${email}`); expect(msg).toContain('/users');
+    expect((await svc.securityWatch(s)).sent).toBe(false); // нового ничего — тишина
+
+    // подбор по разным адресам (в том числе несуществующим): 10 неудач — тревога, 9 — нет
+    for (let i = 0; i < 9; i++) await login(`nobody-${i}-${uniq()}@example.test`, 'x');
+    expect((await svc.securityWatch(s)).sent).toBe(false);
+    for (let i = 0; i < 10; i++) await login(`nobody-${i}-${uniq()}@example.test`, 'x');
+    const n1 = tgCalls.length;
+    expect(await svc.securityWatch(s)).toMatchObject({ sent: true, locks: 0, failed: 10 });
+    expect(tgCalls.slice(n1).map((c) => c.text).join('\n')).toMatch(/Неудачных попыток: 10 — адресов почты: 10/);
+  });
 });

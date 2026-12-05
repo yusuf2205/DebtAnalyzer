@@ -57,7 +57,7 @@ export class UsersController {
     const d = parse(z.object({ email: z.string().email().max(200), name: z.string().min(1).max(120), role: roleEnum.optional(), customRoleId: z.string().uuid().optional(), password: z.string().min(1).max(200) }), body);
     const r = await this.resolveRole(actor, d);
     if (!r) throw new BadRequestException('Выберите роль');
-    checkPasswordPolicy(d.password);
+    checkPasswordPolicy(d.password, d.email);
     const email = d.email.toLowerCase();
     if (await this.prisma.user.findUnique({ where: { email } })) throw new ConflictException('Пользователь с таким email уже существует');
     const u = await this.prisma.user.create({ data: { email, name: d.name, role: r.role, customRoleId: r.customRoleId, passwordHash: await this.auth.hashPassword(d.password), mustChangePassword: true }, select });
@@ -89,9 +89,9 @@ export class UsersController {
   @RequirePermission('users.manage')
   async reset(@CurrentUser() actor: AuthUser, @Param('id') id: string, @Body() body: unknown, @ClientIp() ip: string | null) {
     const { password } = parse(z.object({ password: z.string().min(1).max(200) }), body);
-    checkPasswordPolicy(password);
     const t = await this.prisma.user.findUnique({ where: { id } });
     if (!t) throw new NotFoundException('Пользователь не найден');
+    checkPasswordPolicy(password, t.email);
     assertCanTouch(actor, t.role as Role);
     await this.prisma.user.update({ where: { id }, data: { passwordHash: await this.auth.hashPassword(password), mustChangePassword: true, failedLogins: 0, lockedUntil: null } });
     await this.prisma.session.updateMany({ where: { userId: id, revokedAt: null }, data: { revokedAt: new Date() } });

@@ -3,10 +3,13 @@ import { loadConfig } from '../src/config';
 import { checkPasswordPolicy } from '../src/auth/auth.service';
 
 describe('политика паролей', () => {
-  it('принимает пароль от 4 символов (любых), отклоняет короче', () => {
-    expect(() => checkPasswordPolicy('abc')).toThrow(/не менее 4/);
+  it('от 8 символов; отклоняет короткие, одинаковые символы, последовательности, распространённые и с почтой', () => {
+    expect(() => checkPasswordPolicy('abcd123')).toThrow(/не менее 8/);
     expect(() => checkPasswordPolicy('')).toThrow();
-    for (const ok of ['abcd', '1234', 'пароль', 'a b!']) expect(() => checkPasswordPolicy(ok)).not.toThrow();
+    for (const bad of ['12345678', '87654321', 'abcdefgh', 'aaaaaaaa', 'abababab', '11112222', 'Password', 'QWERTY123', 'qwertyuiop', '1q2w3e4r', 'пароль123', 'abcabcabc'])
+      expect(() => checkPasswordPolicy(bad), bad).toThrow();
+    expect(() => checkPasswordPolicy('ivanov-2026!', 'ivanov@toppro.uz')).toThrow(/почты/);
+    for (const ok of ['синий кот 7', 'Tashkent#2026', 'mango-river-41', 'Zx8!pq2Lm']) expect(() => checkPasswordPolicy(ok, 'ivanov@toppro.uz'), ok).not.toThrow();
   });
 });
 

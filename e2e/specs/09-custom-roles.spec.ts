@@ -31,7 +31,7 @@ test.describe('Настраиваемые роли', () => {
     await admin.page.getByPlaceholder('Имя').fill('Роль Тест');
     await admin.page.getByPlaceholder('Email').fill(email);
     await admin.page.getByRole('combobox').last().selectOption({ label: roleName });
-    await admin.page.getByPlaceholder(/Временный пароль/).fill('temp');
+    await admin.page.getByPlaceholder(/Временный пароль/).fill('Temp-Role-42');
     await admin.page.getByRole('button', { name: 'Создать' }).click();
     await expect(admin.page.getByRole('row', { name: new RegExp(email) })).toContainText('своя роль');
 
@@ -40,12 +40,12 @@ test.describe('Настраиваемые роли', () => {
     const page = await ctx.newPage();
     await page.goto('/login');
     await page.getByLabel('Email').fill(email);
-    await page.getByLabel('Пароль').fill('temp');
+    await page.getByLabel('Пароль').fill('Temp-Role-42');
     await page.getByRole('button', { name: 'Войти' }).click();
     await expect(page).toHaveURL(/\/change-password/);
-    await page.getByPlaceholder('Текущий пароль', { exact: true }).fill('temp');
-    await page.getByPlaceholder('Новый пароль', { exact: true }).fill('pass1');
-    await page.getByPlaceholder('Повторите новый пароль').fill('pass1');
+    await page.getByPlaceholder('Текущий пароль', { exact: true }).fill('Temp-Role-42');
+    await page.getByPlaceholder('Новый пароль', { exact: true }).fill('Role-Pass-77');
+    await page.getByPlaceholder('Повторите новый пароль').fill('Role-Pass-77');
     await page.getByRole('button', { name: 'Сменить пароль' }).click();
     await expect(page).toHaveURL(/\/dashboard/);
 

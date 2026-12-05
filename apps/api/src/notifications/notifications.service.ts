@@ -20,11 +20,15 @@ export const settingsSchema = z.object({
   include: z.object({ overdue: z.boolean(), upcoming: z.boolean(), pending: z.boolean(), plant: z.boolean(), fx: z.boolean(), system: z.boolean(), paid: z.boolean().default(true), requests: z.boolean().default(true), quality: z.boolean().default(true) }),
   alerts: z.boolean(), // немедленные уведомления о проблемах системы (воркер, копии, диск)
   sheetAlerts: z.boolean().default(true), // сразу сообщать об изменениях денег, пришедших из Google Sheets
+  securityAlerts: z.boolean().default(true), // блокировки учётных записей и подбор паролей
 }).strict();
 export type NotifySettings = z.infer<typeof settingsSchema>;
-export const DEFAULT_SETTINGS: NotifySettings = { enabled: false, hour: 8, weekdaysOnly: false, leadDays: 3, telegramChatIds: [], emails: [], include: DEFAULT_INCLUDE, alerts: true, sheetAlerts: true };
+export const DEFAULT_SETTINGS: NotifySettings = { enabled: false, hour: 8, weekdaysOnly: false, leadDays: 3, telegramChatIds: [], emails: [], include: DEFAULT_INCLUDE, alerts: true, sheetAlerts: true, securityAlerts: true };
 
-interface State { lastDigestDate?: string; lastDigestAt?: string; lastError?: string | null; alertKey?: string; alertAt?: string; restoreReportedAt?: string }
+interface State { lastDigestDate?: string; lastDigestAt?: string; lastError?: string | null; alertKey?: string; alertAt?: string; restoreReportedAt?: string; securityCheckedAt?: string }
+
+/** Сколько неудачных входов (с момента прошлой проверки, по всем адресам) уже похоже на подбор пароля. */
+export const FAILED_LOGIN_ALERT = 10;
 
 /** Предупреждения, о которых стоит сообщить сразу, хотя это ещё не авария: мало места на диске, ошибка синхронизации с таблицей. */
 const ALERT_ON_WARN = new Set(['disk', 'google']);
@@ -97,6 +101,8 @@ export class NotificationsService {
       else this.log.warn(`Сводка не отправлена: ${r.errors.join('; ')}`);
     }
 
+    if (s.securityAlerts) await this.securityWatch(s, now).catch((e) => this.log.warn(`Проверка входов: ${(e as Error).message}`));
+
     if (s.alerts) {
       const sysCtl = this.moduleRef.get(SystemController, { strict: false });
       const sys = await sysCtl.status();
@@ -125,6 +131,39 @@ export class NotificationsService {
       }
     }
     return { digest: digestSent, alert: alertSent };
+  }
+
+  /**
+   * Страница входа открыта в интернет: сообщаем о блокировках учётных записей (5 неверных паролей подряд) и о массовых
+   * неудачных попытках входа (в том числе на несуществующие адреса — признак подбора). Источник — журнал аудита.
+   */
+  async securityWatch(s: NotifySettings, now = new Date()) {
+    const st = await this.state();
+    // первая проверка — только последние 10 минут, чтобы не присылать давнюю историю
+    const since = st.securityCheckedAt ? new Date(st.securityCheckedAt) : new Date(now.getTime() - 10 * 60_000);
+    const rows = await this.prisma.auditLog.findMany({
+      where: { action: { in: ['auth.login_failed', 'auth.locked'] }, at: { gt: since, lte: now } },
+      select: { action: true, userEmail: true, ip: true, at: true }, orderBy: { at: 'asc' }, take: 5000,
+    });
+    const locks = rows.filter((r) => r.action === 'auth.locked');
+    const failed = rows.filter((r) => r.action === 'auth.login_failed');
+    if (!locks.length && failed.length < FAILED_LOGIN_ALERT) { await this.setState({ securityCheckedAt: now.toISOString() }); return { sent: false }; }
+    const c = loadConfig();
+    const ips = [...new Set(failed.map((r) => r.ip ?? '—'))];
+    const emails = [...new Set(failed.map((r) => r.userEmail ?? '—'))];
+    const lines = [
+      `🔐 Procurement Finance: неудачные попытки входа`,
+      ...locks.map((r) => `• Заблокирована на 15 мин: ${r.userEmail} (IP ${r.ip ?? '—'})`),
+      `• Неудачных попыток: ${failed.length} — адресов почты: ${emails.length}, IP: ${ips.length}${ips.length <= 5 ? ` (${ips.join(', ')})` : ''}`,
+      emails.length <= 8 ? `• Почта: ${emails.join(', ')}` : `• Почта: ${emails.slice(0, 8).join(', ')} и ещё ${emails.length - 8}`,
+      `Если это не вы и не сотрудники — смените пароли этих учётных записей («Пользователи» → «Сбросить пароль»).`,
+      ...(c.APP_BASE_URL ? [`${c.APP_BASE_URL}/users`] : []),
+    ];
+    const r = await this.deliver(s, 'Procurement Finance: неудачные попытки входа', lines.join('\n'));
+    // при сбое отправки не сдвигаем отметку — повторим в следующий раз
+    if (r.sent > 0) await this.setState({ securityCheckedAt: now.toISOString() });
+    else this.log.warn(`Тревога о входах не отправлена: ${r.errors.join('; ')}`);
+    return { sent: r.sent > 0, locks: locks.length, failed: failed.length };
   }
 
   /** Сразу после синхронизации: изменения денег, пришедшие из таблицы (оплата, сумма, валюта, новые и удалённые строки). */

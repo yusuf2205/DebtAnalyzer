@@ -28,11 +28,11 @@ export default function ChangePasswordPage() {
       <form onSubmit={submit} className="panel w-full max-w-sm p-7 space-y-4" style={{ boxShadow: 'var(--shadow-md)' }}>
         <div className="flex items-center gap-3">
           <span className="brand-mark" style={{ width: 40, height: 40, borderRadius: 12 }}><Icon name="key" size={20} /></span>
-          <div><h1 className="text-lg font-semibold">Смена пароля</h1><p className="muted text-sm">Не менее 4 символов.</p></div>
+          <div><h1 className="text-lg font-semibold">Смена пароля</h1><p className="muted text-sm">Не менее 8 символов; не «12345678», не «password» и не ваша почта. Удобно — фраза из нескольких слов.</p></div>
         </div>
         <input className="input w-full" type="password" autoComplete="current-password" placeholder="Текущий пароль" required value={current} onChange={(e) => setCurrent(e.target.value)} />
-        <input className="input w-full" type="password" autoComplete="new-password" placeholder="Новый пароль" required minLength={4} value={next} onChange={(e) => setNext(e.target.value)} />
-        <input className="input w-full" type="password" autoComplete="new-password" placeholder="Повторите новый пароль" required minLength={4} value={again} onChange={(e) => setAgain(e.target.value)} />
+        <input className="input w-full" type="password" autoComplete="new-password" placeholder="Новый пароль" required minLength={8} value={next} onChange={(e) => setNext(e.target.value)} />
+        <input className="input w-full" type="password" autoComplete="new-password" placeholder="Повторите новый пароль" required minLength={8} value={again} onChange={(e) => setAgain(e.target.value)} />
         {error && <p role="alert" className="b-err text-sm">{error}</p>}
         <button className="btn btn-primary w-full" style={{ padding: '10px 14px' }} disabled={busy}>Сменить пароль</button>
         {me && !me.mustChangePassword && <Link href="/dashboard" className="btn w-full">Отмена</Link>}

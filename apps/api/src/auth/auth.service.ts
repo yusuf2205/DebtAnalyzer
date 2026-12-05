@@ -9,11 +9,36 @@ import { PrismaService } from '../prisma/prisma.service';
 
 const MAX_FAILED = 5;
 const LOCK_MINUTES = 15;
-export const MIN_PASSWORD = 4; // решение владельца системы; защита от подбора — блокировка после 5 неудач, лимит запросов и Cloudflare Access
+// Страница входа открыта в интернет (без Cloudflare Access): пароль — главная защита. От подбора дополнительно:
+// блокировка на 15 мин после 5 неудач, лимит запросов на вход, тревога в Telegram (см. SecurityWatch).
+export const MIN_PASSWORD = 8;
 const sha256 = (s: string) => createHash('sha256').update(s).digest('hex');
 
-export function checkPasswordPolicy(pw: string) {
-  if (pw.length < MIN_PASSWORD) throw new BadRequestException(`Пароль должен содержать не менее ${MIN_PASSWORD} символов`);
+/** Пароли, которые подбирают первыми (сравнение без учёта регистра). */
+const COMMON = new Set([
+  'password', 'password1', 'passw0rd', 'qwerty123', 'qwertyui', 'qwerty12', 'qwertyuiop', 'iloveyou', 'admin123', 'administrator',
+  'welcome1', 'letmein1', 'abc12345', 'abcd1234', '1q2w3e4r', '1qaz2wsx', 'zaq12wsx', 'qazwsxedc', 'asdfghjk', 'zxcvbnm1',
+  'parol123', 'пароль123', 'йцукенгш', 'finance1', 'finance123', 'procurement', 'toppro123',
+]);
+
+/** Причина, по которой пароль слабый, или null. email — чтобы пароль не совпадал с адресом. */
+export function passwordWeakness(pw: string, email?: string): string | null {
+  if (pw.length < MIN_PASSWORD) return `Пароль должен содержать не менее ${MIN_PASSWORD} символов`;
+  const low = pw.toLowerCase();
+  if (new Set(low).size <= 2) return 'Пароль слишком простой: почти все символы одинаковые';
+  // последовательности вида 12345678, 87654321, abcdefgh
+  const codes = [...low].map((c) => c.codePointAt(0)!);
+  const step = codes[1]! - codes[0]!;
+  if (Math.abs(step) === 1 && codes.every((c, i) => i === 0 || c - codes[i - 1]! === step)) return 'Пароль слишком простой: последовательность символов';
+  if (COMMON.has(low) || /^(.{1,4})\1+$/.test(low)) return 'Этот пароль слишком распространён — выберите другой';
+  const local = email?.split('@')[0]?.toLowerCase();
+  if (local && local.length >= 4 && low.includes(local)) return 'Пароль не должен содержать ваш адрес почты';
+  return null;
+}
+
+export function checkPasswordPolicy(pw: string, email?: string) {
+  const w = passwordWeakness(pw, email);
+  if (w) throw new BadRequestException(w);
 }
 
 @Injectable()
@@ -51,11 +76,18 @@ export class AuthService implements OnApplicationBootstrap {
     const ok = await verify(user.passwordHash, password).catch(() => false);
     if (!ok) {
       const failed = user.failedLogins + 1;
-      await this.prisma.user.update({ where: { id: user.id }, data: { failedLogins: failed, lockedUntil: failed >= MAX_FAILED ? new Date(Date.now() + LOCK_MINUTES * 60_000) : null } });
+      const locked = failed >= MAX_FAILED;
+      await this.prisma.user.update({ where: { id: user.id }, data: { failedLogins: failed, lockedUntil: locked ? new Date(Date.now() + LOCK_MINUTES * 60_000) : null } });
       await this.audit.log({ userId: user.id, userEmail: email, action: 'auth.login_failed', entity: 'User', entityId: user.id, meta: { failed }, ip });
+      if (locked) await this.audit.log({ userId: user.id, userEmail: email, action: 'auth.locked', entity: 'User', entityId: user.id, meta: { failed, minutes: LOCK_MINUTES }, ip });
       throw new UnauthorizedException('Неверный email или пароль');
     }
-    await this.prisma.user.update({ where: { id: user.id }, data: { failedLogins: 0, lockedUntil: null } });
+    // Пароль, заданный до ужесточения правил (короче 8 символов, простой), — обязательная смена при этом входе.
+    // Открытый пароль известен только здесь, поэтому проверяем при входе, а не по базе.
+    const weak = !user.mustChangePassword && passwordWeakness(password, user.email) !== null;
+    if (weak) await this.audit.log({ userId: user.id, userEmail: email, action: 'auth.weak_password', entity: 'User', entityId: user.id, ip });
+    await this.prisma.user.update({ where: { id: user.id }, data: { failedLogins: 0, lockedUntil: null, ...(weak ? { mustChangePassword: true } : {}) } });
+    if (weak) user.mustChangePassword = true;
     const token = randomBytes(32).toString('base64url');
     const csrfToken = randomBytes(24).toString('base64url');
     const session = await this.prisma.session.create({
@@ -93,7 +125,7 @@ export class AuthService implements OnApplicationBootstrap {
   async changePassword(user: AuthUser, current: string, next: string, ip: string | null) {
     const u = await this.prisma.user.findUniqueOrThrow({ where: { id: user.id } });
     if (!(await verify(u.passwordHash, current).catch(() => false))) throw new ForbiddenException('Текущий пароль указан неверно');
-    checkPasswordPolicy(next);
+    checkPasswordPolicy(next, u.email);
     if (current === next) throw new BadRequestException('Новый пароль должен отличаться от текущего');
     await this.prisma.$transaction([
       this.prisma.user.update({ where: { id: u.id }, data: { passwordHash: await this.hashPassword(next), mustChangePassword: false } }),

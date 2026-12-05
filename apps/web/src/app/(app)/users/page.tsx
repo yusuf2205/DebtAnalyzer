@@ -50,14 +50,18 @@ export default function UsersPage() {
             <td>{manage && u.id !== me?.id && (u.role !== 'SUPER_ADMIN' || isSuper)
               ? roleSelect(roleValue(u), (v) => act(() => api('PATCH', `/users/${u.id}`, roleBody(v)))) : roleName(u)}
               {u.customRole && <span className="badge b-info ml-2">своя роль</span>}</td>
-            <td><span className={`badge ${u.isActive ? 'b-ok' : 'b-mute'}`}>{u.isActive ? 'Активен' : 'Отключён'}</span>{u.mustChangePassword && <span className="badge b-warn ml-1">смена пароля</span>}</td>
-            <td>{manage && u.id !== me?.id && <button className="btn" onClick={() => act(() => api('PATCH', `/users/${u.id}`, { isActive: !u.isActive }))}>{u.isActive ? 'Отключить' : 'Включить'}</button>}</td></tr>))}</tbody></table></div>
+            <td><span className={`badge ${u.isActive ? 'b-ok' : 'b-mute'}`}>{u.isActive ? 'Активен' : 'Отключён'}</span>{u.mustChangePassword && <span className="badge b-warn ml-1">смена пароля</span>}
+              {u.lockedUntil && new Date(u.lockedUntil) > new Date() && <span className="badge b-err ml-1" title="5 неверных паролей подряд">заблокирован до {new Date(u.lockedUntil).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })}</span>}</td>
+            <td className="whitespace-nowrap">{manage && u.id !== me?.id && (u.role !== 'SUPER_ADMIN' || isSuper) && <>
+              <button className="btn" onClick={() => act(() => api('PATCH', `/users/${u.id}`, { isActive: !u.isActive }))}>{u.isActive ? 'Отключить' : 'Включить'}</button>
+              <button className="btn ml-1" onClick={() => { const pw = window.prompt(`Временный пароль для ${u.email} (от 8 символов). Пользователь сменит его при входе; все его сеансы будут закрыты, блокировка снята.`); if (pw) act(() => api('POST', `/users/${u.id}/reset-password`, { password: pw })); }}>Сбросить пароль</button>
+            </>}</td></tr>))}</tbody></table></div>
       {manage && (
         <form className="panel p-4 grid sm:grid-cols-2 md:grid-cols-5 gap-3 items-end" onSubmit={(e: FormEvent) => { e.preventDefault(); act(async () => { await api('POST', '/users', { email: f.email, name: f.name, password: f.password, ...roleBody(f.role) }); setF({ email: '', name: '', role: 'VIEWER', password: '' }); }); }}>
           <input className="input" placeholder="Имя" required value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} />
           <input className="input" type="email" placeholder="Email" required value={f.email} onChange={(e) => setF({ ...f, email: e.target.value })} />
           {roleSelect(f.role, (v) => setF({ ...f, role: v }))}
-          <input className="input" type="password" autoComplete="new-password" placeholder="Временный пароль (от 4 символов)" required minLength={4} value={f.password} onChange={(e) => setF({ ...f, password: e.target.value })} />
+          <input className="input" type="password" autoComplete="new-password" placeholder="Временный пароль (от 8 символов)" required minLength={8} value={f.password} onChange={(e) => setF({ ...f, password: e.target.value })} />
           <button className="btn btn-primary">Создать</button>
         </form>)}
     </div>
