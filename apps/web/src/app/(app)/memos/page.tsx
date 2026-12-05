@@ -1,0 +1,183 @@
+'use client';
+import Link from 'next/link';
+import { useCallback, useEffect, useState } from 'react';
+import { api, money } from '@/lib/api';
+import { useLiveRefresh } from '@/lib/live';
+import { useSession } from '@/lib/session';
+import { ContractPicker, Modal, type PickedContract } from '@/lib/ui';
+
+type Memo = {
+  id: string; number: string; memoDate: string; contract: { id: string; number: string | null }; supplier: { id: string; name: string };
+  amount: string; currency: string; percent: string; stage: string; stageLabel: string; note: string; responsible: string; source: string;
+  status: 'ACTIVE' | 'CANCELLED'; requestStatus: string | null; viewUrl: string;
+};
+type Option = { key: 'term' | 'rest'; label: string; percent: string; amount: string; stage: string; recommended: boolean };
+type Suggest = {
+  contract: { id: string; number: string | null; contractDate: string | null; currency: string; project: string | null; supplier: { name: string; taxId: string | null } };
+  amount: string; paid: string; remaining: string; pending: string; paidCount: number; terms: { percent: number; label?: string | null }[]; options: Option[]; reason: string;
+};
+type Tg = { botConfigured: boolean; aiConfigured: boolean; botUsername: string | null; links: { id: string; username: string | null; createdAt: string }[] };
+type Template = { prefix: string; startNumber: number; addressee: string[]; intro: string; signers: { title: string; name: string }[]; copiesPerPage: 1 | 2 | 3 };
+
+const REQ: Record<string, [string, string]> = { REQUESTED: ['на согласовании', 'b-warn'], APPROVED: ['согласована', 'b-ok'], REJECTED: ['отклонена', 'b-err'], PAID: ['оплачена', 'b-ok'], CANCELLED: ['отменена', 'b-mute'] };
+const ruDate = (iso: string) => new Date(`${iso}T00:00:00Z`).toLocaleDateString('ru-RU', { timeZone: 'UTC' });
+const pct = (p: string | number) => String(Number(p));
+
+function NewMemo({ onDone, onClose }: { onDone: (m: { number: string; viewUrl: string }) => void; onClose: () => void }) {
+  const [c, setC] = useState<PickedContract | null>(null);
+  const [s, setS] = useState<Suggest | null>(null);
+  const [custom, setCustom] = useState('');
+  const [orderNo, setOrderNo] = useState('');
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    setS(null); setError('');
+    if (!c) return;
+    api<Suggest>('GET', `/memos/suggest?contractId=${c.id}`).then((r) => { setS(r); setOrderNo(r.contract.project ?? ''); }).catch((e) => setError(e.message));
+  }, [c]);
+  const create = async (body: { option: string } | { custom: string }) => {
+    setBusy(true); setError('');
+    try { const m = await api<{ number: string; viewUrl: string }>('POST', '/memos', { contractId: c!.id, ...body, ...(orderNo.trim() ? { orderNo: orderNo.trim() } : {}) }); onDone(m); onClose(); }
+    catch (e) { setError((e as Error).message); } finally { setBusy(false); }
+  };
+  return (
+    <Modal title="Новая служебная записка" onClose={onClose}>
+      <label className="block space-y-1"><span className="muted text-xs">Договор</span><ContractPicker value={c} onChange={setC} autoFocus /></label>
+      {s && (
+        <div className="space-y-2 text-sm">
+          <div className="panel p-3 space-y-0.5">
+            <div>Сумма договора: <b className="tabular-nums">{money(s.amount, s.contract.currency)}</b></div>
+            <div>Оплачено: <span className="tabular-nums">{money(s.paid, s.contract.currency)}</span> <span className="muted">(оплат: {s.paidCount})</span></div>
+            {Number(s.pending) > 0 && <div>Уже в заявках: <span className="tabular-nums">{money(s.pending, s.contract.currency)}</span></div>}
+            <div>Остаток к оплате: <b className="tabular-nums">{money(s.remaining, s.contract.currency)}</b></div>
+            {s.terms.length > 0 && <div className="muted">График: {s.terms.map((t) => `${pct(t.percent)} %${t.label ? ` ${t.label}` : ''}`).join(' → ')}</div>}
+          </div>
+          <p className="muted">{s.reason}</p>
+          <label className="block space-y-1"><span className="muted text-xs">№ заказа/проект</span><input className="input w-full" value={orderNo} onChange={(e) => setOrderNo(e.target.value)} /></label>
+          {s.options.map((o) => (
+            <button key={o.key} className={`btn w-full justify-between ${o.recommended ? 'btn-primary' : ''}`} disabled={busy} onClick={() => create({ option: o.key })}>
+              <span>{o.label}: {pct(o.percent)} %</span><b className="tabular-nums">{money(o.amount, s.contract.currency)}</b>
+            </button>))}
+          {s.options.length > 0 && (
+            <div className="flex gap-2">
+              <input className="input flex-1" value={custom} onChange={(e) => setCustom(e.target.value)} placeholder="Свой процент (30%) или сумма (15 000 000)" />
+              <button className="btn" disabled={!custom.trim() || busy} onClick={() => create({ custom: custom.trim() })}>Создать</button>
+            </div>)}
+        </div>)}
+      {error && <p role="alert" className="b-err text-sm">{error}</p>}
+    </Modal>
+  );
+}
+
+function TelegramPanel() {
+  const [tg, setTg] = useState<Tg | null>(null);
+  const [code, setCode] = useState<{ code: string; deepLink: string | null; botUsername: string | null } | null>(null);
+  const [error, setError] = useState('');
+  const load = useCallback(() => { api<Tg>('GET', '/memos/telegram').then(setTg).catch((e) => setError(e.message)); }, []);
+  useEffect(() => { load(); }, [load]);
+  if (!tg) return null;
+  const link = async () => { try { setCode(await api('POST', '/memos/telegram/link')); } catch (e) { setError((e as Error).message); } };
+  const unlink = async (id: string) => { if (!window.confirm('Отвязать этот Telegram?')) return; try { await api('DELETE', `/memos/telegram/${id}`); load(); } catch (e) { setError((e as Error).message); } };
+  return (
+    <section className="panel p-4 space-y-2 text-sm">
+      <h2 className="font-semibold">Telegram-бот документов</h2>
+      {!tg.botConfigured ? <p className="muted">Бот не настроен на сервере (нужен DOC_BOT_TOKEN — см. docs/RUNBOOK.md). Записки можно создавать здесь.</p> : (<>
+        <p className="muted">Пришлите боту договор (PDF, Word или фото) — он найдёт договор, посчитает сумму и пришлёт готовую записку со ссылкой для печати.{!tg.aiConfigured && ' Сканы и фото читаются только при подключённом ИИ (ANTHROPIC_API_KEY); без него — PDF с текстом и Word.'}</p>
+        {tg.links.length > 0 && <ul>{tg.links.map((l) => <li key={l.id} className="flex items-center gap-2">✅ Привязан{l.username ? ` @${l.username}` : ''} <button className="btn" style={{ padding: '1px 8px' }} onClick={() => unlink(l.id)}>Отвязать</button></li>)}</ul>}
+        {code ? (
+          <p>{code.deepLink ? <>Откройте ссылку в Telegram: <a href={code.deepLink} target="_blank" rel="noreferrer">{code.deepLink}</a> и нажмите «Start».</> : <>Отправьте боту команду: <code>/start {code.code}</code></>} <span className="muted">Код действует 15 минут.</span></p>
+        ) : <button className="btn" onClick={link}>{tg.links.length ? 'Подключить ещё один Telegram' : 'Подключить Telegram'}</button>}
+      </>)}
+      {error && <p role="alert" className="b-err">{error}</p>}
+    </section>
+  );
+}
+
+function TemplateEditor({ onClose }: { onClose: () => void }) {
+  const [t, setT] = useState<Template | null>(null);
+  const [error, setError] = useState('');
+  useEffect(() => { api<Template>('GET', '/memos/template').then(setT).catch((e) => setError(e.message)); }, []);
+  if (!t) return <Modal title="Бланк записки" onClose={onClose}><p className="muted">{error || 'Загрузка…'}</p></Modal>;
+  const save = async () => { try { await api('PUT', '/memos/template', t); onClose(); } catch (e) { setError((e as Error).message); } };
+  return (
+    <Modal title="Бланк служебной записки" onClose={onClose}>
+      <div className="grid grid-cols-3 gap-2">
+        <label className="block space-y-1"><span className="muted text-xs">Префикс номера</span><input className="input w-full" value={t.prefix} onChange={(e) => setT({ ...t, prefix: e.target.value })} /></label>
+        <label className="block space-y-1"><span className="muted text-xs">Начать с номера</span><input className="input w-full" type="number" value={t.startNumber} onChange={(e) => setT({ ...t, startNumber: Number(e.target.value) })} /></label>
+        <label className="block space-y-1"><span className="muted text-xs">Копий на листе</span><select className="input w-full" value={t.copiesPerPage} onChange={(e) => setT({ ...t, copiesPerPage: Number(e.target.value) as 1 | 2 | 3 })}>{[1, 2, 3].map((n) => <option key={n}>{n}</option>)}</select></label>
+      </div>
+      <label className="block space-y-1"><span className="muted text-xs">Кому (каждая строка — отдельно)</span><textarea className="input w-full" rows={3} value={t.addressee.join('\n')} onChange={(e) => setT({ ...t, addressee: e.target.value.split('\n') })} /></label>
+      <label className="block space-y-1"><span className="muted text-xs">Текст просьбы</span><textarea className="input w-full" rows={2} value={t.intro} onChange={(e) => setT({ ...t, intro: e.target.value })} /></label>
+      <div className="space-y-1"><span className="muted text-xs">Подписи (должность — фамилия)</span>
+        {t.signers.map((s, i) => (
+          <div key={i} className="flex gap-2">
+            <input className="input flex-1" value={s.title} onChange={(e) => setT({ ...t, signers: t.signers.map((x, j) => (j === i ? { ...x, title: e.target.value } : x)) })} />
+            <input className="input w-40" value={s.name} onChange={(e) => setT({ ...t, signers: t.signers.map((x, j) => (j === i ? { ...x, name: e.target.value } : x)) })} />
+            <button className="btn" aria-label="Убрать подпись" onClick={() => setT({ ...t, signers: t.signers.filter((_, j) => j !== i) })}>×</button>
+          </div>))}
+        <button className="btn" onClick={() => setT({ ...t, signers: [...t.signers, { title: '', name: '' }] })}>+ Подпись</button>
+      </div>
+      {error && <p role="alert" className="b-err text-sm">{error}</p>}
+      <div className="flex justify-end gap-2"><button className="btn" onClick={onClose}>Отмена</button><button className="btn btn-primary" onClick={save}>Сохранить</button></div>
+    </Modal>
+  );
+}
+
+export default function MemosPage() {
+  const { can } = useSession();
+  const [items, setItems] = useState<Memo[] | null>(null);
+  const [adding, setAdding] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const [created, setCreated] = useState<{ number: string; viewUrl: string } | null>(null);
+  const [error, setError] = useState('');
+  const load = useCallback(() => { api<{ items: Memo[] }>('GET', '/memos').then((r) => { setItems(r.items); setError(''); }).catch((e) => setError(e.message)); }, []);
+  useEffect(() => { load(); }, [load]);
+  useLiveRefresh(load);
+  if (!can('payments.view')) return <p role="alert" className="b-err">Недостаточно прав.</p>;
+  const cancel = async (m: Memo) => {
+    if (!window.confirm(`Отменить записку ${m.number}? Заявка на оплату по ней тоже будет отменена.`)) return;
+    try { await api('POST', `/memos/${m.id}/cancel`); load(); } catch (e) { setError((e as Error).message); }
+  };
+  return (
+    <div className="space-y-4 max-w-5xl">
+      <div className="flex justify-between gap-3 flex-wrap items-start">
+        <div>
+          <h1 className="text-xl font-semibold">Служебные записки</h1>
+          <p className="muted">Записка на оплату по договору: сумма считается по графику договора или остатку, вместе с запиской создаётся заявка на оплату. Печать — 3 экземпляра на листе A4.</p>
+        </div>
+        <div className="flex gap-2">
+          {can('settings.manage') && <button className="btn" onClick={() => setEditing(true)}>Бланк</button>}
+          {can('payments.create') && <button className="btn btn-primary" onClick={() => setAdding(true)}>+ Записка</button>}
+        </div>
+      </div>
+      {created && <p role="status" className="panel p-3">Записка <b>{created.number}</b> создана. <a href={created.viewUrl} target="_blank" rel="noreferrer">Открыть для печати</a></p>}
+      {error && <p role="alert" className="b-err">{error}</p>}
+      {can('payments.create') && <TelegramPanel />}
+      <section className="panel p-4">
+        {!items ? <p className="muted">Загрузка…</p> : !items.length ? <p className="muted">Записок пока нет.</p> : (
+          <table className="w-full text-sm">
+            <thead><tr className="text-left muted text-xs"><th className="py-1">№</th><th>Дата</th><th>Договор</th><th>Поставщик</th><th className="text-right">Сумма</th><th>Примечание</th><th>Заявка</th><th /></tr></thead>
+            <tbody>{items.map((m) => {
+              const [rl, rt] = m.requestStatus ? REQ[m.requestStatus] ?? [m.requestStatus, ''] : ['—', ''];
+              return (
+                <tr key={m.id} className="border-t" style={{ borderColor: 'var(--border)', opacity: m.status === 'CANCELLED' ? 0.55 : 1 }}>
+                  <td className="py-1.5 font-semibold whitespace-nowrap">{m.number}{m.source === 'BOT' && <span className="muted text-xs" title="Создана в Telegram"> · бот</span>}</td>
+                  <td className="whitespace-nowrap">{ruDate(m.memoDate)}</td>
+                  <td><Link className="underline" href={`/contracts/${m.contract.id}`}>{m.contract.number ?? 'договор'}</Link></td>
+                  <td>{m.supplier.name}</td>
+                  <td className="text-right tabular-nums whitespace-nowrap font-semibold">{money(m.amount, m.currency)}</td>
+                  <td>{m.note}{m.status === 'CANCELLED' && <span className="badge b-err ml-1">отменена</span>}</td>
+                  <td><span className={`badge ${rt}`}>{rl}</span></td>
+                  <td className="whitespace-nowrap text-right">
+                    <a className="btn" style={{ padding: '2px 10px' }} href={`/api/memos/${m.id}/pdf`} target="_blank" rel="noreferrer">Печать</a>{' '}
+                    {m.status === 'ACTIVE' && can('payments.create') && <button className="btn" style={{ padding: '2px 10px' }} onClick={() => cancel(m)}>Отменить</button>}
+                  </td>
+                </tr>);
+            })}</tbody>
+          </table>)}
+      </section>
+      {adding && <NewMemo onDone={(m) => { setCreated(m); load(); }} onClose={() => setAdding(false)} />}
+      {editing && <TemplateEditor onClose={() => setEditing(false)} />}
+    </div>
+  );
+}

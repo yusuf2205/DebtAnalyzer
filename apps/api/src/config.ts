@@ -41,6 +41,15 @@ const schema = z.object({
   APP_TIMEZONE: z.string().default('Asia/Tashkent'),
   /** Публичный адрес приложения (для ссылок в сообщениях). */
   APP_BASE_URL: z.string().url().optional(),
+  // Бот документов (отдельный от бота уведомлений): договор -> служебная записка на оплату.
+  DOC_BOT_TOKEN: z.string().optional(),
+  DOC_BOT_API_BASE: z.string().optional(), // только при NODE_ENV=test
+  /** Ключ Claude API: чтение договоров (в т. ч. сканов и фото). Без ключа читаются только DOCX и PDF с текстом. */
+  ANTHROPIC_API_KEY: z.string().optional(),
+  ANTHROPIC_MODEL: z.string().default('claude-opus-5-5'),
+  ANTHROPIC_BASE_URL: z.string().optional(), // только при NODE_ENV=test
+  /** ИНН нашей компании — чтобы не принять его за ИНН поставщика при разборе договора. */
+  OWN_INN: z.string().regex(/^\d{9}$/).optional(),
 });
 
 export type Config = z.infer<typeof schema> & {

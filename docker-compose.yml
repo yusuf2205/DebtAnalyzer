@@ -36,6 +36,11 @@ x-notify-env: &notify-env
   SMTP_SECURE: ${SMTP_SECURE:-}
   APP_TIMEZONE: ${APP_TIMEZONE:-}
   APP_BASE_URL: ${APP_BASE_URL:-}
+  # Бот документов (договор -> служебная записка) и чтение договоров через Claude API
+  DOC_BOT_TOKEN: ${DOC_BOT_TOKEN:-}
+  ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+  ANTHROPIC_MODEL: ${ANTHROPIC_MODEL:-}
+  OWN_INN: ${OWN_INN:-}
 
 services:
   postgres:

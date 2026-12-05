@@ -12,26 +12,29 @@ import { useSheetSummary } from '@/lib/sheet-changes';
 import { useDataQualitySummary } from '@/lib/data-quality';
 import { InstallButton } from '@/lib/install';
 
-// Только реально работающие разделы.
-const NAV: { href: string; label: string; perm: Permission; icon: IconName }[] = [
-  { href: '/dashboard', label: 'Dashboard', perm: 'dashboard.view', icon: 'dashboard' },
-  { href: '/suppliers', label: 'Контрагенты', perm: 'suppliers.view', icon: 'suppliers' },
-  { href: '/contracts', label: 'Договоры', perm: 'contracts.view', icon: 'contracts' },
-  { href: '/payments', label: 'Платежи', perm: 'payments.view', icon: 'payments' },
-  { href: '/payment-requests', label: 'Заявки на оплату', perm: 'payments.view', icon: 'request' },
-  { href: '/calendar', label: 'Календарь платежей', perm: 'plans.view', icon: 'calendar' },
-  { href: '/reconciliation', label: 'Сверка', perm: 'reconciliation.view', icon: 'check' },
-  { href: '/bank', label: 'Сверка с банком', perm: 'reconciliation.view', icon: 'bank' },
-  { href: '/reports', label: 'Отчёты', perm: 'reports.view', icon: 'reports' },
-  { href: '/imports', label: 'Импорт', perm: 'import.view', icon: 'import' },
-  { href: '/google', label: 'Google Sheets', perm: 'import.view', icon: 'sheet' },
-  { href: '/data-quality', label: 'Качество данных', perm: 'import.view', icon: 'check' },
-  { href: '/fx', label: 'Курсы валют', perm: 'fx.view', icon: 'fx' },
-  { href: '/users', label: 'Пользователи', perm: 'users.view', icon: 'users' },
-  { href: '/sheet-changes', label: 'Изменения из Google', perm: 'sheets.changes', icon: 'sheet' },
-  { href: '/roles', label: 'Роли и права', perm: 'roles.manage', icon: 'shield' },
-  { href: '/notifications', label: 'Уведомления', perm: 'settings.manage', icon: 'bell' },
-  { href: '/system', label: 'Система', perm: 'settings.manage', icon: 'system' },
+// Только реально работающие разделы, сгруппированные по смыслу (порядок групп — порядок в меню).
+const GROUPS = ['Главное', 'Учёт', 'Оплата', 'Контроль', 'Данные', 'Администрирование'] as const;
+type Group = (typeof GROUPS)[number];
+const NAV: { href: string; label: string; perm: Permission; icon: IconName; group: Group }[] = [
+  { href: '/dashboard', label: 'Dashboard', perm: 'dashboard.view', icon: 'dashboard', group: 'Главное' },
+  { href: '/suppliers', label: 'Контрагенты', perm: 'suppliers.view', icon: 'suppliers', group: 'Учёт' },
+  { href: '/contracts', label: 'Договоры', perm: 'contracts.view', icon: 'contracts', group: 'Учёт' },
+  { href: '/payments', label: 'Платежи', perm: 'payments.view', icon: 'payments', group: 'Учёт' },
+  { href: '/payment-requests', label: 'Заявки на оплату', perm: 'payments.view', icon: 'request', group: 'Оплата' },
+  { href: '/memos', label: 'Служебные записки', perm: 'payments.view', icon: 'memo', group: 'Оплата' },
+  { href: '/calendar', label: 'Календарь платежей', perm: 'plans.view', icon: 'calendar', group: 'Оплата' },
+  { href: '/reconciliation', label: 'Сверка', perm: 'reconciliation.view', icon: 'check', group: 'Контроль' },
+  { href: '/bank', label: 'Сверка с банком', perm: 'reconciliation.view', icon: 'bank', group: 'Контроль' },
+  { href: '/reports', label: 'Отчёты', perm: 'reports.view', icon: 'reports', group: 'Контроль' },
+  { href: '/data-quality', label: 'Качество данных', perm: 'import.view', icon: 'check', group: 'Контроль' },
+  { href: '/imports', label: 'Импорт', perm: 'import.view', icon: 'import', group: 'Данные' },
+  { href: '/google', label: 'Google Sheets', perm: 'import.view', icon: 'sheet', group: 'Данные' },
+  { href: '/sheet-changes', label: 'Изменения из Google', perm: 'sheets.changes', icon: 'sheet', group: 'Данные' },
+  { href: '/fx', label: 'Курсы валют', perm: 'fx.view', icon: 'fx', group: 'Данные' },
+  { href: '/users', label: 'Пользователи', perm: 'users.view', icon: 'users', group: 'Администрирование' },
+  { href: '/roles', label: 'Роли и права', perm: 'roles.manage', icon: 'shield', group: 'Администрирование' },
+  { href: '/notifications', label: 'Уведомления', perm: 'settings.manage', icon: 'bell', group: 'Администрирование' },
+  { href: '/system', label: 'Система', perm: 'settings.manage', icon: 'system', group: 'Администрирование' },
 ];
 
 const TAB_LEFT = ['/dashboard', '/contracts'], TAB_RIGHT = ['/payments'];
@@ -119,11 +122,22 @@ export default function AppLayout({ children }: { children: ReactNode }) {
   if (loading) return <div className="min-h-screen grid place-items-center pf-loading"><div className="text-center"><Logo size="clamp(48px, 9vmin, 72px)" variant="loop" title="Загрузка" /><p className="muted mt-3 text-sm">Загрузка…</p></div></div>;
   if (!me) return null;
   const roleName = me.customRole?.name ?? ROLE_LABELS[me.role] ?? me.role;
-  const navLinks = NAV.filter((n) => can(n.perm)).map((n) => (
+  const link = (n: (typeof NAV)[number]) => (
     <Link key={n.href} href={n.href} title={n.label} className="nav-link" aria-current={path.startsWith(n.href) ? 'page' : undefined}>
       <Icon name={n.icon} /><span className="nl-label">{n.label}</span>{n.href === '/sheet-changes' && sheet.unseen > 0 && <span className="badge b-warn ml-auto" style={{ padding: '0 8px' }} aria-label={`новых изменений: ${sheet.unseen}`}>{sheet.unseen}</span>}{n.href === '/data-quality' && !!dq?.blocked && <span className="badge b-err ml-auto" style={{ padding: '0 8px' }} aria-label={`не загружено строк: ${dq.blocked}`}>{dq.blocked}</span>}
     </Link>
-  ));
+  );
+  // Группы с заголовками; пустые (нет прав ни на один раздел) не показываются. «Главное» — без заголовка.
+  const navLinks = GROUPS.map((g) => {
+    const items = NAV.filter((n) => n.group === g && can(n.perm));
+    if (!items.length) return null;
+    return (
+      <div key={g} className="nav-group" role="group" aria-label={g}>
+        {g !== 'Главное' && <div className="nav-group-title nl-label">{g}</div>}
+        {items.map(link)}
+      </div>
+    );
+  });
   const account = (
     <>
       <div className="flex items-center gap-2.5 px-1">
@@ -152,7 +166,7 @@ export default function AppLayout({ children }: { children: ReactNode }) {
           <div className="absolute inset-0 drawer-backdrop" onClick={() => setOpen(false)} aria-hidden="true" />
           <div className="drawer absolute left-0 top-0 bottom-0 w-[84%] max-w-80 flex flex-col gap-1 p-4 overflow-y-auto" style={{ background: 'var(--panel)', borderRight: '1px solid var(--border)', boxShadow: 'var(--shadow-md)' }}>
             <div className="flex items-center justify-between mb-3"><Brand /><button ref={closeRef} className="btn" style={{ padding: '7px 10px' }} onClick={() => setOpen(false)} aria-label="Закрыть меню"><Icon name="close" size={18} /></button></div>
-            <nav className="flex flex-col gap-1 flex-1" aria-label="Разделы (меню)">{navLinks}</nav>
+            <nav className="flex flex-col gap-0.5 flex-1" aria-label="Разделы (меню)">{navLinks}</nav>
             <div className="mt-3 pt-3 border-t flex flex-col gap-2" style={{ borderColor: 'var(--border)' }}>{account}</div>
           </div>
         </div>)}
@@ -161,7 +175,7 @@ export default function AppLayout({ children }: { children: ReactNode }) {
       <aside className="rail hidden md:flex md:w-[76px] lg:w-64 md:h-screen md:sticky md:top-0 md:shrink-0 md:border-r p-4 flex-col gap-1 items-stretch overflow-y-auto" style={{ borderColor: 'var(--border)', background: 'var(--panel)' }}>
         <div className="mb-3"><Brand /></div>
         <button className="btn mb-3 justify-start muted font-normal" onClick={() => setSearching(true)} aria-label="Открыть поиск (Ctrl+K)"><Icon name="search" size={16} /><span className="flex-1 text-left nl-label">Поиск</span><kbd className="text-xs nl-label">Ctrl K</kbd></button>
-        <nav className="flex flex-col gap-1 flex-1" aria-label="Разделы">{navLinks}</nav>
+        <nav className="flex flex-col gap-0.5 flex-1" aria-label="Разделы">{navLinks}</nav>
         <div className="mt-3 pt-3 border-t flex flex-col gap-2 items-stretch shrink-0" style={{ borderColor: 'var(--border)' }}>{account}</div>
       </aside>
       {/* Телефон: нижняя панель вкладок, как в мобильных приложениях (главные разделы + «Ещё» — полное меню) */}

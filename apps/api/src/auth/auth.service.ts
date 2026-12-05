@@ -104,6 +104,14 @@ export class AuthService implements OnApplicationBootstrap {
     return o ? PERMISSIONS.filter((p) => o.permissions.includes(p) && !NON_ASSIGNABLE_PERMISSIONS.includes(p)) : ROLE_PERMISSIONS[role];
   }
 
+  /** Действующий пользователь и его права (для входа не через браузер, например из Telegram-бота). null — нет или отключён. */
+  async userWithPermissions(userId: string) {
+    const u = await this.prisma.user.findUnique({ where: { id: userId }, include: { customRole: true } });
+    if (!u || !u.isActive) return null;
+    const permissions = u.customRole ? PERMISSIONS.filter((p) => u.customRole!.permissions.includes(p) && !NON_ASSIGNABLE_PERMISSIONS.includes(p)) : await this.rolePermissions(u.role as Role);
+    return { id: u.id, email: u.email, name: u.name, permissions };
+  }
+
   private async toAuthUser(u: { id: string; email: string; name: string; role: string; customRole?: { id: string; name: string; permissions: string[] } | null; mustChangePassword: boolean }, sessionId: string, csrfToken: string): Promise<AuthUser> {
     const role = u.role as Role;
     // Только права, известные системе: устаревшее/неизвестное право из БД не даёт доступа

@@ -14,14 +14,19 @@ export const DOC_TYPES: Record<string, { mime: string; magic: (b: Buffer) => boo
 
 /** Проверяет тип по расширению и содержимому и сохраняет файл под случайным именем (имя пользователя в путь не попадает). */
 export async function storeDocument(file: Express.Multer.File, uploadDir: string) {
-  const filename = Buffer.from(file.originalname, 'latin1').toString('utf8').replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').slice(0, 200);
+  return storeBuffer(file.buffer, Buffer.from(file.originalname, 'latin1').toString('utf8'), uploadDir);
+}
+
+/** То же для файла из памяти (например, присланного в Telegram-бот); имя файла — уже в UTF-8. */
+export async function storeBuffer(buf: Buffer, originalName: string, uploadDir: string) {
+  const filename = originalName.replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').slice(0, 200);
   const ext = filename.split('.').pop()!.toLowerCase();
   const type = DOC_TYPES[ext];
   if (!type) throw new BadRequestException('Допустимые форматы: PDF, PNG, JPG, DOCX, XLSX');
-  if (!type.magic(file.buffer)) throw new BadRequestException('Содержимое файла не соответствует расширению');
+  if (!type.magic(buf)) throw new BadRequestException('Содержимое файла не соответствует расширению');
   const dir = join(uploadDir, 'docs');
   await mkdir(dir, { recursive: true });
   const path = join(dir, `${randomUUID()}.${ext}`);
-  await writeFile(path, file.buffer);
-  return { filename, mime: type.mime, size: file.size, sha256: createHash('sha256').update(file.buffer).digest('hex'), path };
+  await writeFile(path, buf);
+  return { filename, mime: type.mime, size: buf.length, sha256: createHash('sha256').update(buf).digest('hex'), path };
 }

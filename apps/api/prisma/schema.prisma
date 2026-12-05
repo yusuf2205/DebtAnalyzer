@@ -180,6 +180,9 @@ model Contract {
   documents     ContractDocument[]
   payments      Payment[]
   requests      PaymentRequest[]
+  memos         PaymentMemo[]
+  /// График оплаты из файла договора: [{ percent, label }] (заполняется при разборе договора ботом/в приложении)
+  paymentTerms  Json?
 
   @@index([supplierId])
   @@index([currency])
@@ -591,4 +594,72 @@ model BankLine {
   @@index([fingerprint])
   @@index([status])
   @@index([contractId])
+}
+
+// ───────── Служебные записки на оплату и бот документов ─────────
+
+enum MemoStatus {
+  ACTIVE
+  CANCELLED
+}
+
+/// Служебная записка на оплату по договору (печатная форма — 3 экземпляра на листе A4).
+model PaymentMemo {
+  id            String       @id @default(uuid())
+  /// Порядковый номер (номер записки = префикс + seq, например CO-3080)
+  seq           Int          @unique
+  number        String       @unique
+  memoDate      DateTime     @db.Date
+  contractId    String
+  contract      Contract     @relation(fields: [contractId], references: [id])
+  amount        Decimal      @db.Decimal(24, 2)
+  currency      CurrencyCode
+  percent       Decimal      @db.Decimal(7, 2)
+  /// ADVANCE | INTERIM | FINAL
+  stage         String
+  note          String
+  orderNo       String?
+  responsible   String
+  createdById   String
+  createdAt     DateTime     @default(now())
+  /// Случайный токен публичной ссылки «посмотреть и распечатать»
+  viewToken     String       @unique
+  status        MemoStatus   @default(ACTIVE)
+  cancelledAt   DateTime?
+  cancelledById String?
+  requestId     String?      @unique
+  documentId    String?
+  /// WEB | BOT
+  source        String
+  /// Что удалось прочитать из файла договора (для проверки)
+  extracted     Json?
+
+  @@index([contractId])
+  @@index([createdAt])
+}
+
+/// Привязка аккаунта Telegram к пользователю приложения (бот документов).
+model TelegramLink {
+  telegramUserId BigInt   @id
+  chatId         BigInt
+  userId         String
+  username       String?
+  createdAt      DateTime @default(now())
+
+  @@index([userId])
+}
+
+/// Одноразовый код привязки Telegram (создаётся в приложении, действует 15 минут).
+model BotLinkCode {
+  code      String   @id
+  userId    String
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+}
+
+/// Состояние диалога с ботом (черновик записки, ожидание ввода).
+model BotChat {
+  chatId    BigInt   @id
+  state     Json
+  updatedAt DateTime @updatedAt
 }

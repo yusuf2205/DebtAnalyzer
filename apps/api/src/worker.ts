@@ -11,6 +11,7 @@ import { NotificationsService } from './notifications/notifications.service';
 import { DriveBackupService } from './system/drive-backup.service';
 import { OpsService } from './system/ops.service';
 import { SystemController } from './system/system.controller';
+import { DocBotService } from './memos/doc-bot.service';
 
 /**
  * Worker: фоновые задачи на PostgreSQL (pg-boss) — без Redis.
@@ -84,8 +85,12 @@ async function main() {
   const beat = () => prisma.appSetting.upsert({ where: { key: 'workerHeartbeat' }, create: { key: 'workerHeartbeat', value: { at: new Date().toISOString(), pid: process.pid } }, update: { value: { at: new Date().toISOString(), pid: process.pid } } }).catch((e) => console.error('[worker] heartbeat', e.message));
   await beat(); setInterval(beat, 60_000).unref();
 
+  // Бот документов (договор -> служебная записка): длинный опрос Telegram, если задан DOC_BOT_TOKEN.
+  const docBot = ctx.get(DocBotService);
+  void docBot.run();
+
   console.log('[worker] запущен');
-  const stop = async () => { await boss.stop({ graceful: true }); await ctx.close(); process.exit(0); };
+  const stop = async () => { docBot.stop(); await boss.stop({ graceful: true }); await ctx.close(); process.exit(0); };
   process.on('SIGTERM', stop); process.on('SIGINT', stop);
 }
 main().catch((e) => { console.error(e); process.exit(1); });

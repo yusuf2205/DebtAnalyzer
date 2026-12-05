@@ -1,0 +1,140 @@
+import Anthropic from '@anthropic-ai/sdk';
+import { zodOutputFormat } from '@anthropic-ai/sdk/helpers/zod';
+import JSZip from 'jszip';
+import { z } from 'zod';
+import type { Config } from '../config';
+
+/** Что удалось прочитать из файла договора. Все поля необязательны: пользователь подтверждает их в боте. */
+export const ExtractedSchema = z.object({
+  contractNumber: z.string().nullable().describe('Номер договора/контракта как в документе, без «№» (например «1241Ш»)'),
+  contractDate: z.string().nullable().describe('Дата договора в формате YYYY-MM-DD'),
+  supplierName: z.string().nullable().describe('Наименование поставщика/продавца/исполнителя (НЕ покупателя), с организационной формой, например ООО "FERRUM METALL GROUP"'),
+  supplierInn: z.string().nullable().describe('ИНН поставщика (9 цифр), не покупателя'),
+  amount: z.string().nullable().describe('Общая сумма договора числом без пробелов, точка — разделитель дробной части, например "249210000.00"'),
+  currency: z.enum(['UZS', 'USD', 'EUR', 'RUB']).nullable().describe('Валюта суммы договора; сум = UZS'),
+  orderNo: z.string().nullable().describe('Номер заказа или проекта, если указан в договоре'),
+  goods: z.string().nullable().describe('Кратко: что поставляется (до 100 символов)'),
+  paymentTerms: z.array(z.object({
+    percent: z.number().describe('Процент от суммы договора для этого этапа'),
+    label: z.string().nullable().describe('Кратко: когда платится этап, например «предоплата», «после поставки»'),
+  })).describe('График оплаты по порядку этапов; пустой массив, если не указан'),
+});
+export type Extracted = z.infer<typeof ExtractedSchema> & { supplierInns?: string[] };
+export interface ExtractResult { data: Extracted; method: 'ai' | 'text' | 'none'; warning?: string }
+
+export type FileKind = 'pdf' | 'docx' | 'image';
+export const EMPTY: Extracted = { contractNumber: null, contractDate: null, supplierName: null, supplierInn: null, amount: null, currency: null, orderNo: null, goods: null, paymentTerms: [] };
+
+// unpdf распространяется только как ES-модуль; tsc (commonjs) превратил бы import() в require — вызываем нативный import.
+const esmImport = new Function('s', 'return import(s)') as <T>(s: string) => Promise<T>;
+
+export async function docxText(buf: Buffer): Promise<string> {
+  const zip = await JSZip.loadAsync(buf);
+  const xml = await zip.file('word/document.xml')?.async('string');
+  if (!xml) return '';
+  return xml
+    .replace(/<w:tab\/>/g, '\t').replace(/<\/w:p>/g, '\n').replace(/<w:br\/>/g, '\n')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, '&');
+}
+
+export async function pdfText(buf: Buffer): Promise<string> {
+  type Unpdf = {
+    getDocumentProxy(data: Uint8Array): Promise<unknown>;
+    extractText(pdf: unknown, o: { mergePages: true }): Promise<{ text: string }>;
+  };
+  const { extractText, getDocumentProxy } = await esmImport<Unpdf>('unpdf');
+  const pdf = await getDocumentProxy(new Uint8Array(buf));
+  const { text } = await extractText(pdf, { mergePages: true });
+  return text;
+}
+
+const MONTHS: Record<string, string> = { январ: '01', феврал: '02', март: '03', апрел: '04', ма: '05', июн: '06', июл: '07', август: '08', сентябр: '09', октябр: '10', ноябр: '11', декабр: '12' };
+
+/** Разбор текста договора без ИИ: номер, дата, ИНН, сумма, валюта, график в процентах. Лучшее, что можно сделать правилами. */
+export function parseContractText(raw: string, ownInn?: string | null): Extracted {
+  const text = raw.replace(/ /g, ' ').replace(/[ \t]+/g, ' ');
+  const out: Extracted = { ...EMPTY, paymentTerms: [] };
+  const num = /(?:договор|контракт)[^\n№]{0,60}№\s*([0-9A-Za-zА-Яа-яЁё][0-9A-Za-zА-Яа-яЁё\-\/_]*)/i.exec(text);
+  if (num) out.contractNumber = num[1]!.replace(/[-_/]+$/, '');
+  const near = num ? text.slice(num.index, num.index + 200) : text.slice(0, 600);
+  const d1 = /(\d{2})[./](\d{2})[./](\d{4})/.exec(near);
+  const d2 = /[«"]?(\d{1,2})[»"]?\s+([а-яё]+)\s+(\d{4})/i.exec(near);
+  if (d1) out.contractDate = `${d1[3]}-${d1[2]}-${d1[1]}`;
+  else if (d2) {
+    const mk = Object.keys(MONTHS).find((k) => d2[2]!.toLowerCase().startsWith(k));
+    if (mk) out.contractDate = `${d2[3]}-${MONTHS[mk]}-${d2[1]!.padStart(2, '0')}`;
+  }
+  // Организации с формой собственности в кавычках; наша компания (покупатель) исключается
+  const orgs = [...text.matchAll(/(?:СП\s+)?(?:ООО|ОАО|АО|ЧП|ИП|МЧЖ|ХК|OOO|LLC|JV)\s*[«"“]([^»"”\n]{2,80})[»"”]/g)].map((m) => m[0]!.trim()).filter((o) => !/NURA/i.test(o));
+  if (orgs[0]) out.supplierName = orgs[0].replace(/[«“]/g, '"').replace(/[»”]/g, '"');
+  const inns = [...new Set([...text.matchAll(/ИНН[:\s№]*(\d{9})\b/gi)].map((m) => m[1]!))].filter((x) => x !== ownInn);
+  out.supplierInns = inns;
+  if (inns.length === 1) out.supplierInn = inns[0]!;
+  const sum = /(?:общая\s+)?сумма\s+(?:настоящего\s+)?(?:договора|контракта)[^0-9]{0,120}?(\d[\d ]{2,}(?:[.,]\d{1,2})?)/i.exec(text);
+  if (sum) out.amount = sum[1]!.replace(/ /g, '').replace(',', '.');
+  const tail = sum ? text.slice(sum.index, sum.index + 300).toLowerCase() : text.toLowerCase();
+  out.currency = /долл|usd|\$/.test(tail) ? 'USD' : /евро|eur|€/.test(tail) ? 'EUR' : /рос\w*\s+руб|rub|₽/.test(tail) ? 'RUB' : /сум|uzs/.test(tail) ? 'UZS' : null;
+  // График: проценты рядом со словами об оплате, в порядке появления; принимаем, только если в сумме 100 %
+  const pay = /(порядок|условия)\s+(оплаты|расчет|расчёт)/i.exec(text);
+  const zone = pay ? text.slice(pay.index, pay.index + 2500) : text;
+  const terms: { percent: number; label: string | null }[] = [];
+  // Хвост после процента — до следующего процента/запятой (просмотр вперёд, чтобы не «съесть» соседний этап)
+  for (const m of zone.matchAll(/(\d{1,3}(?:[.,]\d{1,2})?)\s*%(?=([^.\n;%]{0,80}))/g)) {
+    const p = Number(m[1]!.replace(',', '.'));
+    const after = m[2]!.split(',')[0]!, ctx = zone.slice(Math.max(0, m.index! - 30), m.index!) + after;
+    if (p > 0 && p <= 100 && /оплат|предоплат|аванс|перечисл|платеж|платёж/i.test(ctx)) {
+      const lbl = /предоплат|аванс/i.test(after) ? 'предоплата' : /отгрузк|поставк|получени/i.test(after) ? 'после поставки' : null;
+      if (!terms.some((t) => t.percent === p && t.label === lbl)) terms.push({ percent: p, label: lbl });
+    }
+  }
+  const total = terms.reduce((a, t) => a + t.percent, 0);
+  if (terms.length && Math.abs(total - 100) < 0.01) out.paymentTerms = terms;
+  return out;
+}
+
+const PROMPT = `Это договор поставки (Узбекистан, текст на русском или узбекском). Наша компания — покупатель (СП ООО «NURA-HIGH-TECHNOLOGIES»).
+Извлеки данные ПОСТАВЩИКА (продавца/исполнителя) и договора. Если поля нет в документе — верни null, ничего не придумывай.
+График оплаты — проценты от общей суммы договора по порядку (например предоплата 30 %, затем 70 % после поставки).
+Если график задан суммами, переведи их в проценты от общей суммы.`;
+
+/**
+ * Чтение договора. С ключом Anthropic — Claude (понимает и сканы/фото); без ключа — текст DOCX/PDF разбирается правилами,
+ * а скан без ключа прочитать нельзя (вернётся пустой результат с пояснением).
+ */
+export async function extractContract(cfg: Config, buf: Buffer, kind: FileKind, mime: string, ownInn?: string | null): Promise<ExtractResult> {
+  let text = '';
+  try { text = kind === 'docx' ? await docxText(buf) : kind === 'pdf' ? await pdfText(buf) : ''; } catch { text = ''; }
+
+  if (cfg.ANTHROPIC_API_KEY) {
+    try {
+      const client = new Anthropic({ apiKey: cfg.ANTHROPIC_API_KEY, timeout: 180_000, maxRetries: 2, ...(cfg.NODE_ENV === 'test' && cfg.ANTHROPIC_BASE_URL ? { baseURL: cfg.ANTHROPIC_BASE_URL } : {}) });
+      const content: Anthropic.ContentBlockParam[] = [];
+      if (kind === 'pdf') content.push({ type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: buf.toString('base64') } });
+      else if (kind === 'image') content.push({ type: 'image', source: { type: 'base64', media_type: mime === 'image/png' ? 'image/png' : 'image/jpeg', data: buf.toString('base64') } });
+      else content.push({ type: 'text', text: `Текст договора:\n\n${text.slice(0, 150_000)}` });
+      content.push({ type: 'text', text: PROMPT });
+      const r = await client.messages.parse({
+        model: cfg.ANTHROPIC_MODEL, max_tokens: 16000,
+        messages: [{ role: 'user', content }],
+        output_config: { format: zodOutputFormat(ExtractedSchema) },
+      });
+      if (r.stop_reason === 'refusal') throw new Error('модель отказалась обрабатывать документ');
+      if (r.stop_reason === 'max_tokens') throw new Error('ответ модели обрезан');
+      if (!r.parsed_output) throw new Error('модель вернула данные не по схеме');
+      const d = r.parsed_output;
+      if (ownInn && d.supplierInn === ownInn) d.supplierInn = null;
+      return { data: { ...d, paymentTerms: d.paymentTerms.filter((t) => t.percent > 0 && t.percent <= 100) }, method: 'ai' };
+    } catch (e) {
+      const msg = e instanceof Anthropic.APIError ? `Claude API: ${e.status ?? ''} ${e.message}` : (e as Error).message;
+      if (!text.trim()) return { data: { ...EMPTY }, method: 'none', warning: `Не удалось прочитать договор (${msg}).` };
+      return { data: parseContractText(text, ownInn), method: 'text', warning: `ИИ недоступен (${msg}) — данные взяты из текста, проверьте их.` };
+    }
+  }
+  if (!text.trim()) {
+    return { data: { ...EMPTY }, method: 'none', warning: kind === 'image' || kind === 'pdf'
+      ? 'В файле нет текста (скан или фото). Для чтения сканов нужен ключ ANTHROPIC_API_KEY на сервере. Пока можно написать номер договора сообщением.'
+      : 'Не удалось прочитать текст файла.' };
+  }
+  return { data: parseContractText(text, ownInn), method: 'text' };
+}
