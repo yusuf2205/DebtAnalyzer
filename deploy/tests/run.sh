@@ -1,7 +1,7 @@
 #!/bin/sh
 # Тесты скриптов развёртывания (backup.sh, restore-test.sh, preflight.sh) с заглушками pg_dump/psql.
 # Проверяют ЛОГИКУ скриптов (ротация, контрольные суммы, пути отказа). Работу настоящих pg_dump/pg_restore
-# проверяет только запуск на целевой системе: docker compose run --rm --entrypoint /restore-test.sh backup
+# проверяет только запуск на целевой системе: docker compose run --rm --entrypoint sh backup /restore-test.sh
 set -u
 HERE=$(cd "$(dirname "$0")/.." && pwd)
 PASS=0; FAIL=0
@@ -156,7 +156,7 @@ chmod +x "$UD/docker"
 UR="$W/urepo"; mkdir -p "$UR/deploy"; cp "$HERE/update.sh" "$UR/deploy/"; printf '#!/bin/sh\nexit 0\n' > "$UR/deploy/preflight.sh"; chmod +x "$UR/deploy/preflight.sh" "$UR/deploy/update.sh"
 runu() { rm -f "$W/d.log" "$W/d.cnt"; env PATH="$UD:$PATH" DOCKER_LOG="$W/d.log" DOCKER_CNT="$W/d.cnt" SKIP_PULL=1 BUILD_RETRY_SLEEP=0 HEALTH_SLEEP=0 HEALTH_TRIES=3 "$@" sh "$UR/deploy/update.sh"; }
 t "успешное обновление проходит" runu
-t "…копия делается через --entrypoint (entrypoint сервиса — бесконечный цикл)" grep -qx "compose run --rm --entrypoint /backup.sh backup" "$W/d.log"
+t "…копия делается через --entrypoint (entrypoint сервиса — бесконечный цикл)" grep -qx "compose run --rm --entrypoint sh backup /backup.sh" "$W/d.log"
 t "…сервисы перезапускаются по очереди: api, worker, web" sh -c "a=\$(grep -n '^compose up -d --no-deps api\$' $W/d.log | cut -d: -f1); w=\$(grep -n '^compose up -d --no-deps worker\$' $W/d.log | cut -d: -f1); x=\$(grep -n '^compose up -d --no-deps web\$' $W/d.log | cut -d: -f1); [ \"\$a\" -lt \"\$w\" ] && [ \"\$w\" -lt \"\$x\" ]"
 t "…имя проекта по умолчанию — procurement (имена томов)" sh -c "grep -q procurement $UR/deploy/update.sh && ! grep -q 'COMPOSE_PROJECT_NAME:-procurement-finance' $UR/deploy/update.sh"
 t "…пишется .deployed-version" test -s "$UR/.deployed-version"

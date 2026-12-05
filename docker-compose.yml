@@ -138,7 +138,7 @@ services:
       - -c
       - |
         while true; do
-          /offsite-sync.sh || echo "OFFSITE FAILED" >&2
+          sh /offsite-sync.sh || echo "OFFSITE FAILED" >&2
           sleep 21600
         done
     environment:
@@ -153,7 +153,8 @@ services:
     networks: [app]
 
   # Резервное копирование: сразу при запуске, затем раз в сутки. Еженедельно (и после первой копии) —
-  # проверка восстановления в отдельную БД. Вручную: docker compose run --rm --entrypoint /backup.sh backup  (или /restore-test.sh)
+  # проверка восстановления в отдельную БД. Вручную: docker compose run --rm --entrypoint sh backup /backup.sh  (или /restore-test.sh).
+  # Сценарии запускаются через «sh»: признак «исполняемый» у файлов может потеряться (Windows, архив GitHub) — работа от него не зависит
   backup:
     <<: *restart
     image: postgres:16-alpine
@@ -162,9 +163,9 @@ services:
       - -c
       - |
         while true; do
-          /backup.sh || echo "BACKUP FAILED" >&2
+          sh /backup.sh || echo "BACKUP FAILED" >&2
           if [ ! -f /backups/last-restore-test.json ] || [ -n "$$(find /backups/last-restore-test.json -mtime +6 2>/dev/null)" ]; then
-            /restore-test.sh || true
+            sh /restore-test.sh || true
           fi
           sleep 86400
         done
