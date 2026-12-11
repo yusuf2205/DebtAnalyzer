@@ -41,4 +41,22 @@ test.describe('Меню по разделам и служебные записк
     await expect(row).toContainText('отменена');
     await m.ctx.close();
   });
+
+  test('на телефоне поиск и фильтры договоров свёрнуты под кнопкой, на компьютере видны', async ({ browser }) => {
+    const m = await loginAs(browser, 'manager');
+    await m.page.goto('/contracts');
+    const search = m.page.getByPlaceholder(/Поиск: номер/);
+    await expect(search).toBeVisible();
+    await m.page.setViewportSize({ width: 390, height: 844 });
+    await expect(search).toBeHidden();
+    // Карточка договора — коротко: без проекта, суммы, оплачено и исполнителя (подробности по нажатию)
+    await expect(m.page.locator('tr.row-link td[data-label="Проект"]').first()).toBeHidden();
+    await expect(m.page.locator('tr.row-link td[data-label="Долг"]').first()).toBeVisible();
+    await m.page.getByRole('button', { name: /Поиск и фильтры/ }).click();
+    await search.fill('MEMO');
+    await m.page.getByRole('button', { name: /Скрыть поиск и фильтры/ }).click();
+    await expect(search).toBeHidden();
+    await expect(m.page.getByRole('button', { name: 'Поиск и фильтры · 1' })).toBeVisible();
+    await m.ctx.close();
+  });
 });

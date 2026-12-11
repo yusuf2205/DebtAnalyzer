@@ -8,7 +8,7 @@ import { useSheetSummary } from '@/lib/sheet-changes';
 import { ColumnChooser, SavedViews, useColumns, type Col } from '@/lib/list-tools';
 import { api, money } from '@/lib/api';
 import { useSession } from '@/lib/session';
-import { CURRENCIES, ExportLink, OriginBadge, PagerBar, qs, usePageSize, StateBadge, Th, TotalsStrip } from '@/lib/ui';
+import { CURRENCIES, ExportLink, MobileFilters, OriginBadge, PagerBar, qs, usePageSize, StateBadge, Th, TotalsStrip } from '@/lib/ui';
 
 const COLS: Col[] = [
   { key: 'number', label: 'Договор', fixed: true }, { key: 'supplier', label: 'Контрагент' }, { key: 'project', label: 'Проект' }, { key: 'currency', label: 'Валюта' },
@@ -69,6 +69,7 @@ function Contracts() {
         </div>
       </div>
       {error && <p role="alert" className="b-err">{error}</p>}
+      <MobileFilters active={[f.q, f.project, f.executor, f.currency, f.origin, f.state, f.supplierId, f.status !== 'ACTIVE' ? 1 : ''].filter(Boolean).length}>
       <div className="flex gap-2 flex-wrap">
         <input className="input" placeholder="Поиск: номер, поставщик, товар, проект…" value={f.q} onChange={(e) => set({ q: e.target.value })} />
         <input className="input" placeholder="Проект" value={f.project} onChange={(e) => set({ project: e.target.value })} />
@@ -84,6 +85,7 @@ function Contracts() {
         <ColumnChooser cols={COLS} state={cols} />
       </div>
       <TotalsStrip totals={data?.totals ?? []} />
+      </MobileFilters>
       {data && <PagerBar page={f.page} pageSize={pageSize} total={data.total} noun="договоров" onPage={(p) => setF({ ...f, page: p })} onPageSize={(n) => { setPageSize(n); setF({ ...f, page: 1 }); }} />}
       {bulkAllowed && data && data.items.length > 0 && (
         <div className="flex items-center gap-3 flex-wrap text-sm" role="toolbar" aria-label="Действия над выбранными договорами">
@@ -123,9 +125,9 @@ function Contracts() {
                 {bulkAllowed && <input type="checkbox" className="mt-1 shrink-0" style={{ accentColor: 'var(--accent)', width: 16, height: 16 }} aria-label={`Выбрать договор ${c.number ?? ''}`} checked={sel.has(c.id)}
                   onChange={(e) => setSel((p) => { const n = new Set(p); if (e.target.checked) n.add(c.id); else n.delete(c.id); return n; })} />}
                 <div className="min-w-0"><Link className="underline" href={`/contracts/${c.id}`} onClick={(e) => { if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return; e.preventDefault(); setPeek(c.id); }}>{c.number ?? '—'}</Link>{c.status === 'ARCHIVED' && <span className="badge b-mute ml-2">архив</span>}{sheet.byContract[c.id] && <span className="badge b-warn ml-2" title={`Изменено в таблице: ${sheet.byContract[c.id]!.fields.join(', ')}`}>из таблицы</span>}</div></div></td>
-              {cols.show('supplier') && <td className="max-w-56"><Link href={`/suppliers/${c.supplier.id}`}>{c.supplier.name}</Link></td>}{cols.show('project') && <td className="max-w-40 truncate" title={c.project ?? ''}>{c.project}</td>}
-              {cols.show('currency') && <td>{c.currency}</td>}{cols.show('origin') && <td><OriginBadge c={c} /></td>}{cols.show('amount') && <td className="num">{money(c.amount)}</td>}{cols.show('paid') && <td className="num b-ok">{money(c.openingPaid)}</td>}{cols.show('debt') && <td className="num b-err">{Number(c.debt) ? money(c.debt) : '—'}</td>}
-              {cols.show('state') && <td><StateBadge state={c.state} /></td>}{cols.show('executor') && <td>{c.executor}</td>}</tr>))}
+              {cols.show('supplier') && <td className="max-w-56"><Link href={`/suppliers/${c.supplier.id}`}>{c.supplier.name}</Link></td>}{cols.show('project') && <td className="max-w-40 truncate m-hide" title={c.project ?? ''}>{c.project}</td>}
+              {cols.show('currency') && <td className="m-hide">{c.currency}</td>}{cols.show('origin') && <td className="m-hide"><OriginBadge c={c} /></td>}{cols.show('amount') && <td className="num m-hide">{money(c.amount)}</td>}{cols.show('paid') && <td className="num b-ok m-hide">{money(c.openingPaid)}</td>}{cols.show('debt') && <td className="num b-err">{Number(c.debt) ? <>{money(c.debt)}<span className="m-only"> {c.currency}</span></> : '—'}</td>}
+              {cols.show('state') && <td><StateBadge state={c.state} /></td>}{cols.show('executor') && <td className="m-hide">{c.executor}</td>}</tr>))}
             {data?.items.length === 0 && <tr><td colSpan={COLS.length} className="muted">Ничего не найдено</td></tr>}</tbody></table>
       </div>
       {data && <PagerBar page={f.page} pageSize={pageSize} total={data.total} noun="договоров" onPage={(p) => setF({ ...f, page: p })} onPageSize={(n) => { setPageSize(n); setF({ ...f, page: 1 }); }} />}

@@ -6,7 +6,7 @@ import { SavedViews } from '@/lib/list-tools';
 import { SupplierPeek } from '@/lib/peeks';
 import { api } from '@/lib/api';
 import { useSession } from '@/lib/session';
-import { CURRENCIES, ExportLink, PagerBar, PerCurrency, qs, usePageSize, Th, TotalsStrip } from '@/lib/ui';
+import { CURRENCIES, ExportLink, MobileFilters, PagerBar, PerCurrency, qs, usePageSize, Th, TotalsStrip } from '@/lib/ui';
 
 export default function SuppliersPage() {
   const { can } = useSession();
@@ -54,6 +54,7 @@ export default function SuppliersPage() {
       </nav>
 
       {tab === 'list' && (<>
+        <MobileFilters active={[f.q, f.currency, f.executor, f.hasDebt, f.status !== 'ACTIVE' ? 1 : ''].filter(Boolean).length}>
         <div className="flex gap-2 flex-wrap">
           <input className="input" placeholder="Поиск: название, написание, ИНН…" value={f.q} onChange={(e) => set({ q: e.target.value })} />
           <select className="input" value={f.status} onChange={(e) => set({ status: e.target.value })}><option value="ACTIVE">Активные</option><option value="ARCHIVED">Объединённые (архив)</option><option value="ALL">Все</option></select>
@@ -64,6 +65,7 @@ export default function SuppliersPage() {
         {f.sort !== 'name' && f.sort !== 'contracts' && <p className="muted text-xs">Сортировка по суммам идёт по выбранной валюте ({f.currency || 'USD'}).</p>}
         <SavedViews storeKey="suppliers" current={f} onApply={(v) => setF(v as typeof f)} />
         <TotalsStrip totals={data?.totals ?? []} />
+        </MobileFilters>
         {data && <PagerBar page={f.page} pageSize={pageSize} total={data.total} noun="контрагентов" onPage={(p) => setF({ ...f, page: p })} onPageSize={(n) => { setPageSize(n); setF({ ...f, page: 1 }); }} />}
         <div className="panel overflow-auto" style={{ maxHeight: '62vh' }}>
           <table className="tbl"><thead><tr>

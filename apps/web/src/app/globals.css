@@ -277,5 +277,20 @@ tr[aria-selected='true'] td { background: var(--accent-soft); }
   main h1 { font-size: 1.25rem; }
 }
 
+/* Карточка списка на телефоне — только главное (m-hide скрывает поле, m-only показывает только на телефоне); подробности — по нажатию */
+.m-only { display: none; }
+@media (max-width: 767px) {
+  .tbl:not(.tbl-keep) td.m-hide { display: none; }
+  .m-only { display: inline; }
+}
+
+/* Поиск и фильтры списков: на телефоне свёрнуты под кнопкой */
+.mf-toggle { display: none; }
+@media (max-width: 767px) {
+  .mf-toggle { display: inline-flex; }
+  .mf-open .mf-toggle { margin-bottom: 12px; }
+  .mf:not(.mf-open) .mf-body { display: none; }
+}
+
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
 @media print { aside { display: none !important; } body { background: #fff; } .panel { box-shadow: none; } }

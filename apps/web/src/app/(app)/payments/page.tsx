@@ -8,7 +8,7 @@ import { SavedViews } from '@/lib/list-tools';
 import { useLiveRefresh } from '@/lib/live';
 import { PeriodPanel } from '@/lib/period';
 import { PaymentPeek } from '@/lib/peeks';
-import { CURRENCIES, ExportLink, PAY_KIND, PAY_STATUS, PayBadge, PagerBar, qs, usePageSize } from '@/lib/ui';
+import { CURRENCIES, ExportLink, MobileFilters, PAY_KIND, PAY_STATUS, PayBadge, PagerBar, qs, usePageSize } from '@/lib/ui';
 
 export default function Page() { return <Suspense fallback={<p className="muted">Загрузка…</p>}><Payments /></Suspense>; }
 
@@ -46,6 +46,7 @@ function Payments() {
         <button className="btn" style={!f.status ? { background: 'var(--border)', fontWeight: 600 } : undefined} onClick={() => set({ status: '' })}>Все</button>
         <button className="btn" style={f.status === 'PENDING' ? { background: 'var(--border)', fontWeight: 600 } : undefined} onClick={() => set({ status: 'PENDING' })}>Ожидают подтверждения{pending ? <span className="badge b-warn ml-2">{pending}</span> : null}</button>
       </nav>
+      <MobileFilters active={[f.q, f.status, f.kind, f.currency, f.from, f.to, f.contractId || f.supplierId].filter(Boolean).length}>
       <div className="flex gap-2 flex-wrap">
         <input className="input" placeholder="Поиск: договор, поставщик, документ, транзакция…" value={f.q} onChange={(e) => set({ q: e.target.value })} />
         <select className="input" value={f.status} onChange={(e) => set({ status: e.target.value })}><option value="">Все статусы</option>{Object.entries(PAY_STATUS).map(([k, v]) => <option key={k} value={k}>{v[0]}</option>)}</select>
@@ -59,6 +60,7 @@ function Payments() {
       {data?.totals?.length > 0 && (
         <div className="panel overflow-x-auto"><table className="tbl"><thead><tr><th>Валюта</th><th className="num">Подтверждено (чистая оплата)</th><th className="num">Ожидает подтверждения</th></tr></thead>
           <tbody>{data.totals.map((t: any) => <tr key={t.currency}><td><b>{t.currency}</b></td><td className="num b-ok">{money(t.approvedNet)}</td><td className="num b-warn">{Number(t.pending) ? money(t.pending) : '—'}</td></tr>)}</tbody></table></div>)}
+      </MobileFilters>
       <div className="panel overflow-auto" style={{ maxHeight: '62vh' }}>
         <table className="tbl"><thead><tr><th>Дата</th><th>Контрагент</th><th>Договор</th><th>Тип</th><th className="num">Сумма</th><th>Вал.</th><th>Статус</th><th>Документ / транзакция</th><th>Файлы</th><th>Создал</th></tr></thead>
           <tbody>{data?.items.map((p: any) => (

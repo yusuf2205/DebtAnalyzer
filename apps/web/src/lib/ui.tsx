@@ -40,6 +40,19 @@ export function PerCurrency({ items, field, tone }: { items: any[]; field: strin
 }
 
 /** «Итого по валюте» можно скрыть; выбор запоминается в браузере и общий для списков. */
+/** Поиск, фильтры, представления и итоги списка. На телефоне свёрнуты под кнопкой (на компьютере — всегда видны). active — число заданных фильтров. */
+export function MobileFilters({ active = 0, children }: { active?: number; children: ReactNode }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className={`mf${open ? ' mf-open' : ''}`}>
+      <button type="button" className="chip mf-toggle" aria-expanded={open} onClick={() => setOpen(!open)}>
+        {open ? '▾ Скрыть поиск и фильтры' : `▸ Поиск и фильтры${active ? ` · ${active}` : ''}`}
+      </button>
+      <div className="mf-body space-y-4">{children}</div>
+    </div>
+  );
+}
+
 export function TotalsStrip({ totals }: { totals: any[] }) {
   const [hidden, setHidden] = useState(false);
   useEffect(() => { try { setHidden(localStorage.getItem('pf-totals-hidden') === '1'); } catch {} }, []);
