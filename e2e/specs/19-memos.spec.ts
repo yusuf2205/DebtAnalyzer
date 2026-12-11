@@ -57,6 +57,47 @@ test.describe('Меню по разделам и служебные записк
     await m.page.getByRole('button', { name: /Скрыть поиск и фильтры/ }).click();
     await expect(search).toBeHidden();
     await expect(m.page.getByRole('button', { name: 'Поиск и фильтры · 1' })).toBeVisible();
+
+    // Меню телефона: категории свёрнуты, раскрыта только категория текущей страницы
+    await m.page.getByRole('button', { name: 'Ещё: полное меню' }).click();
+    const menu = m.page.getByRole('navigation', { name: 'Разделы (меню)' });
+    await expect(menu.getByRole('link', { name: 'Договоры' })).toBeVisible();      // «Учёт» — текущая категория
+    await expect(menu.getByRole('link', { name: 'Заявки на оплату' })).toHaveCount(0);
+    await menu.getByRole('button', { name: /Оплата/ }).click();
+    await expect(menu.getByRole('link', { name: 'Заявки на оплату' })).toBeVisible();
+    await menu.getByRole('button', { name: /Учёт/ }).click();
+    await expect(menu.getByRole('link', { name: 'Договоры' })).toHaveCount(0);
+
+    // Главная: «Фильтры» и переключатель показателей в одном ряду
+    await m.page.goto('/dashboard');
+    const debtTab = m.page.getByRole('group', { name: 'Показатели' }).getByRole('button', { name: 'Долг' });
+    await expect(debtTab).toBeVisible(); // данные загружены — раскладка больше не сдвигается
+    const fb = await m.page.getByRole('button', { name: /^Фильтры/ }).boundingBox();
+    const tb = await debtTab.boundingBox();
+    expect(Math.abs(fb!.y - tb!.y)).toBeLessThan(4);
     await m.ctx.close();
+  });
+
+  test('Роли и права → Меню: SUPER_ADMIN скрывает «Отчёты» для роли «Просмотр» — пользователь их не видит; вернуть', async ({ browser }) => {
+    const a = await loginAs(browser, 'admin');
+    const setReports = async (show: boolean) => {
+      await a.page.goto('/roles');
+      await a.page.getByRole('button', { name: /^Просмотр/ }).click();
+      const box = a.page.getByRole('checkbox', { name: 'Показывать «Отчёты» в меню' });
+      if (show) await box.check(); else await box.uncheck();
+      await a.page.getByRole('button', { name: 'Сохранить изменения' }).click();
+      await expect(a.page.getByRole('status')).toContainText('Сохранено');
+    };
+    await setReports(false);
+    try {
+      const v = await loginAs(browser, 'viewer');
+      const nav = v.page.getByRole('navigation', { name: 'Разделы', exact: true });
+      await expect(nav.getByRole('link', { name: 'Договоры' })).toBeVisible();
+      await expect(nav.getByRole('link', { name: 'Отчёты' })).toHaveCount(0);
+      await v.ctx.close();
+    } finally { await setReports(true); }
+    const v2 = await loginAs(browser, 'viewer');
+    await expect(v2.page.getByRole('navigation', { name: 'Разделы', exact: true }).getByRole('link', { name: 'Отчёты' })).toBeVisible();
+    await v2.ctx.close(); await a.ctx.close();
   });
 });

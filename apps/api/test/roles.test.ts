@@ -316,3 +316,35 @@ describe('местный / зарубежный', () => {
     expect(tag).toBeTruthy();
   });
 });
+
+describe('меню по ролям: показать или скрыть пункты', () => {
+  const put = (s: S, u: string) => s.agent.put(u).set('x-csrf-token', s.csrf);
+  it('SUPER_ADMIN скрывает пункты для встроенной и настраиваемой роли — пользователь сразу видит это в /auth/me; проверки и аудит', async () => {
+    const v = await user(admin, `rl-nav-${uniq()}@example.test`, { role: 'VIEWER' });
+    try {
+      expect((await get(v, '/api/auth/me')).body.user.hiddenNav).toEqual([]);
+      expect((await put(adm, '/api/roles/nav/VIEWER').send({ hidden: ['/reports'] })).status).toBe(403);
+      expect((await put(admin, '/api/roles/nav/SUPER_ADMIN').send({ hidden: ['/reports'] })).status).toBe(400);
+      expect((await put(admin, '/api/roles/nav/NOPE').send({ hidden: [] })).status).toBe(404);
+      expect((await put(admin, '/api/roles/nav/VIEWER').send({ hidden: ['javascript:alert(1)'] })).status).toBe(400);
+
+      const r = await put(admin, '/api/roles/nav/VIEWER').send({ hidden: ['/reports', '/fx', '/reports'] });
+      expect(r.status, JSON.stringify(r.body)).toBe(200);
+      expect((await get(v, '/api/auth/me')).body.user.hiddenNav).toEqual(['/fx', '/reports']);
+      expect((await get(admin, '/api/roles')).body.builtin.find((b: any) => b.key === 'VIEWER').hiddenNav).toEqual(['/fx', '/reports']);
+      expect((await get(v, '/api/fx/rates')).status).not.toBe(403); // это только вид меню: права не меняются
+      expect((await get(admin, '/api/auth/me')).body.user.hiddenNav).toEqual([]); // SUPER_ADMIN видит всё
+
+      const c = await mkRole(admin, `Меню ${uniq()}`, ['dashboard.view', 'contracts.view']);
+      expect((await put(admin, `/api/roles/nav/${c.body.id}`).send({ hidden: ['/dashboard'] })).status).toBe(200);
+      const cu = await user(admin, `rl-navc-${uniq()}@example.test`, { customRoleId: c.body.id });
+      expect((await get(cu, '/api/auth/me')).body.user.hiddenNav).toEqual(['/dashboard']);
+      expect((await put(admin, `/api/roles/nav/${randomUUID()}`).send({ hidden: [] })).status).toBe(404);
+
+      expect((await put(admin, '/api/roles/nav/VIEWER').send({ hidden: [] })).status).toBe(200);
+      expect((await get(v, '/api/auth/me')).body.user.hiddenNav).toEqual([]);
+      const log = await prisma.auditLog.findMany({ where: { action: 'role.nav_update', entityId: 'VIEWER' } });
+      expect(log.length).toBeGreaterThanOrEqual(2);
+    } finally { await prisma.appSetting.deleteMany({ where: { key: 'navHidden' } }); }
+  });
+});

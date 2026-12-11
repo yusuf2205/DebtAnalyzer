@@ -17,7 +17,7 @@ type Suggest = {
   amount: string; paid: string; remaining: string; pending: string; paidCount: number; terms: { percent: number; label?: string | null }[]; options: Option[]; reason: string;
 };
 type Tg = { botConfigured: boolean; aiConfigured: boolean; botUsername: string | null; links: { id: string; username: string | null; createdAt: string }[] };
-type Template = { prefix: string; startNumber: number; addressee: string[]; intro: string; signers: { title: string; name: string }[]; copiesPerPage: 1 | 2 | 3 };
+type Template = { prefix: string; startNumber: number; addressee: string[]; intro: string; signers: { title: string; name: string }[]; copiesPerPage: 1 | 2 | 3; ownInn: string };
 
 const REQ: Record<string, [string, string]> = { REQUESTED: ['на согласовании', 'b-warn'], APPROVED: ['согласована', 'b-ok'], REJECTED: ['отклонена', 'b-err'], PAID: ['оплачена', 'b-ok'], CANCELLED: ['отменена', 'b-mute'] };
 const ruDate = (iso: string) => new Date(`${iso}T00:00:00Z`).toLocaleDateString('ru-RU', { timeZone: 'UTC' });
@@ -106,6 +106,7 @@ function TemplateEditor({ onClose }: { onClose: () => void }) {
         <label className="block space-y-1"><span className="muted text-xs">Начать с номера</span><input className="input w-full" type="number" value={t.startNumber} onChange={(e) => setT({ ...t, startNumber: Number(e.target.value) })} /></label>
         <label className="block space-y-1"><span className="muted text-xs">Копий на листе</span><select className="input w-full" value={t.copiesPerPage} onChange={(e) => setT({ ...t, copiesPerPage: Number(e.target.value) as 1 | 2 | 3 })}>{[1, 2, 3].map((n) => <option key={n}>{n}</option>)}</select></label>
       </div>
+      <label className="block space-y-1"><span className="muted text-xs">ИНН нашей компании (бот не примет его за ИНН поставщика)</span><input className="input w-full" inputMode="numeric" maxLength={9} value={t.ownInn ?? ''} onChange={(e) => setT({ ...t, ownInn: e.target.value.replace(/\D/g, '') })} /></label>
       <label className="block space-y-1"><span className="muted text-xs">Кому (каждая строка — отдельно)</span><textarea className="input w-full" rows={3} value={t.addressee.join('\n')} onChange={(e) => setT({ ...t, addressee: e.target.value.split('\n') })} /></label>
       <label className="block space-y-1"><span className="muted text-xs">Текст просьбы</span><textarea className="input w-full" rows={2} value={t.intro} onChange={(e) => setT({ ...t, intro: e.target.value })} /></label>
       <div className="space-y-1"><span className="muted text-xs">Подписи (должность — фамилия)</span>

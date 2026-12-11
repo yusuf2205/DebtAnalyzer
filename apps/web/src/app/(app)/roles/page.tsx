@@ -2,10 +2,11 @@
 import { useEffect, useMemo, useState } from 'react';
 import { PERMISSIONS, PERMISSION_GROUPS, PERMISSION_REQUIRES, withRequirements, type Permission } from '@pf/shared';
 import { api } from '@/lib/api';
+import { GROUPS, NAV } from '@/lib/nav';
 import { useSession } from '@/lib/session';
 
-type Builtin = { key: string; label: string; permissions: Permission[]; defaults: Permission[]; editable: boolean; customized: boolean; userCount: number };
-type Custom = { id: string; name: string; description: string | null; permissions: Permission[]; userCount: number };
+type Builtin = { key: string; label: string; permissions: Permission[]; defaults: Permission[]; editable: boolean; customized: boolean; userCount: number; hiddenNav: string[] };
+type Custom = { id: string; name: string; description: string | null; permissions: Permission[]; userCount: number; hiddenNav: string[] };
 type Sel = { kind: 'builtin'; key: string } | { kind: 'custom'; id: string } | { kind: 'new' };
 const ASSIGNABLE = PERMISSION_GROUPS.flatMap((g) => g.items.map((i) => i.perm));
 
@@ -16,6 +17,7 @@ export default function RolesPage() {
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [perms, setPerms] = useState<Set<Permission>>(new Set());
+  const [hidden, setHidden] = useState<Set<string>>(new Set()); // пункты меню, скрытые для роли
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false);
@@ -30,10 +32,11 @@ export default function RolesPage() {
     return null;
   }, [data, sel]);
 
-  const select = (s: Sel, from?: { name?: string; description?: string | null; permissions: readonly Permission[] }) => {
+  const select = (s: Sel, from?: { name?: string; description?: string | null; permissions: readonly Permission[]; hiddenNav?: string[] }) => {
     setSel(s); setError(''); setNotice('');
     setName(from?.name ?? ''); setDescription(from?.description ?? '');
     setPerms(new Set(from?.permissions.filter((p) => ASSIGNABLE.includes(p)) ?? []));
+    setHidden(new Set(from?.hiddenNav ?? []));
   };
 
   const isBuiltin = sel.kind === 'builtin';
@@ -54,9 +57,12 @@ export default function RolesPage() {
     setBusy(true); setError(''); setNotice('');
     try {
       const body = { name, description: description || null, permissions: PERMISSIONS.filter((p) => perms.has(p)) };
-      if (sel.kind === 'builtin') { await api('PATCH', `/roles/builtin/${sel.key}`, { permissions: body.permissions }); setNotice('Сохранено. Новые права этой роли действуют сразу у всех её пользователей.'); }
-      else if (sel.kind === 'custom') { await api('PATCH', `/roles/${sel.id}`, body); setNotice('Сохранено. Новые права действуют сразу, повторный вход не нужен.'); }
-      else { const r = await api<Custom>('POST', '/roles', body); setSel({ kind: 'custom', id: r.id }); setNotice('Роль создана. Теперь её можно назначать на странице «Пользователи».'); }
+      const nav = { hidden: [...hidden] };
+      // Встроенная роль: права отправляются, только если их меняли (иначе роль без нужды станет «изменённой»)
+      const permsChanged = sel.kind === 'builtin' && [...(current as Builtin | null)?.permissions ?? []].filter((p) => ASSIGNABLE.includes(p)).sort().join() !== body.permissions.filter((p) => ASSIGNABLE.includes(p)).sort().join();
+      if (sel.kind === 'builtin') { if (permsChanged) await api('PATCH', `/roles/builtin/${sel.key}`, { permissions: body.permissions }); await api('PUT', `/roles/nav/${sel.key}`, nav); setNotice('Сохранено. Новые права этой роли действуют сразу у всех её пользователей.'); }
+      else if (sel.kind === 'custom') { await api('PATCH', `/roles/${sel.id}`, body); await api('PUT', `/roles/nav/${sel.id}`, nav); setNotice('Сохранено. Новые права действуют сразу, повторный вход не нужен.'); }
+      else { const r = await api<Custom>('POST', '/roles', body); if (hidden.size) await api('PUT', `/roles/nav/${r.id}`, nav); setSel({ kind: 'custom', id: r.id }); setNotice('Роль создана. Теперь её можно назначать на странице «Пользователи».'); }
       await load();
     } catch (e) { setError((e as Error).message); } finally { setBusy(false); }
   };
@@ -96,7 +102,7 @@ export default function RolesPage() {
           <div>
             <div className="muted text-xs font-medium uppercase tracking-wide mb-1 px-1">Встроенные</div>
             {data?.builtin.map((r) => (
-              <button key={r.key} onClick={() => select({ kind: 'builtin', key: r.key }, { name: r.label, permissions: r.permissions })} className="nav-link w-full text-left" aria-current={sel.kind === 'builtin' && sel.key === r.key ? 'page' : undefined}>
+              <button key={r.key} onClick={() => select({ kind: 'builtin', key: r.key }, { name: r.label, permissions: r.permissions, hiddenNav: r.hiddenNav })} className="nav-link w-full text-left" aria-current={sel.kind === 'builtin' && sel.key === r.key ? 'page' : undefined}>
                 <span className="truncate flex-1">{r.label}</span><span className="muted text-xs">{r.key === 'SUPER_ADMIN' ? 'все' : r.customized ? `${r.permissions.length} ✎` : r.permissions.length}</span>
               </button>))}
           </div>
@@ -106,7 +112,7 @@ export default function RolesPage() {
           <div className="panel p-4 space-y-3">
             <div className="flex items-start justify-between gap-3 flex-wrap">
               <h2 className="font-semibold">{sel.kind === 'new' ? 'Новая роль' : isBuiltin ? `Встроенная роль: ${current ? (current as Builtin).label : ''}` : 'Редактирование роли'}</h2>
-              {isBuiltin && <button className="btn" onClick={() => select({ kind: 'new' }, { name: `${(current as Builtin).label} (копия)`, permissions: [...perms] })}>Создать роль на основе этой</button>}
+              {isBuiltin && <button className="btn" onClick={() => select({ kind: 'new' }, { name: `${(current as Builtin).label} (копия)`, permissions: [...perms], hiddenNav: [...hidden] })}>Создать роль на основе этой</button>}
             </div>
             <div className="grid sm:grid-cols-2 gap-3">
               <label className="block space-y-1"><span className="muted text-xs font-medium">Название</span>
@@ -138,6 +144,29 @@ export default function RolesPage() {
                 </fieldset>);
             })}
           </div>
+
+          <fieldset className="panel p-4" disabled={readOnly} aria-label="Меню роли">
+            <div className="flex items-start justify-between gap-3 flex-wrap mb-2">
+              <div><h3 className="font-semibold">Меню: какие пункты видят пользователи роли</h3>
+                <p className="muted text-xs">Снимите галочку, чтобы скрыть пункт из меню, вкладок и поиска. Это только вид меню — что можно делать, определяют права выше. Пункт без нужного права не показывается в любом случае.</p></div>
+              {!readOnly && hidden.size > 0 && <button type="button" className="text-xs" style={{ color: 'var(--accent)' }} onClick={() => setHidden(new Set())}>Показать все</button>}
+            </div>
+            <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-x-4 gap-y-3">
+              {GROUPS.map((g) => (
+                <div key={g}>
+                  <div className="muted text-xs font-medium uppercase tracking-wide mb-1">{g}</div>
+                  {NAV.filter((n) => n.group === g).map((n) => {
+                    const allowed = readOnly || perms.has(n.perm);
+                    return (
+                      <label key={n.href} className="flex items-center gap-2.5 cursor-pointer py-0.5" style={allowed ? undefined : { opacity: 0.5 }} title={allowed ? undefined : 'Нет права на этот раздел — пункт не виден'}>
+                        <input type="checkbox" style={{ accentColor: 'var(--accent)', width: 16, height: 16 }} disabled={!allowed} aria-label={`Показывать «${n.label}» в меню`}
+                          checked={allowed && !hidden.has(n.href)} onChange={(e) => { setNotice(''); setHidden((prev) => { const next = new Set(prev); if (e.target.checked) next.delete(n.href); else next.add(n.href); return next; }); }} />
+                        <span>{n.label}{!allowed && <span className="muted text-xs"> · нет права</span>}</span>
+                      </label>);
+                  })}
+                </div>))}
+            </div>
+          </fieldset>
 
           {!readOnly && (
             <div className="flex gap-2 items-center flex-wrap">

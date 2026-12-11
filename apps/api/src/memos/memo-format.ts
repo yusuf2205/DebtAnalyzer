@@ -15,6 +15,8 @@ export interface MemoTemplate {
   intro: string;
   signers: { title: string; name: string }[];
   copiesPerPage: 1 | 2 | 3;
+  /** ИНН нашей компании (покупателя): бот не примет его за ИНН поставщика */
+  ownInn: string;
 }
 
 export const DEFAULT_TEMPLATE: MemoTemplate = {
@@ -28,6 +30,7 @@ export const DEFAULT_TEMPLATE: MemoTemplate = {
     { title: 'Финансовый директор', name: 'Пулатов И.' },
   ],
   copiesPerPage: 3,
+  ownInn: '308824313',
 };
 
 /** 191839900 -> «191 839 900»; дробная часть показывается, только если она есть (через запятую). */

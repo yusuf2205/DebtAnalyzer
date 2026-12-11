@@ -294,3 +294,9 @@ tr[aria-selected='true'] td { background: var(--accent-soft); }
 
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
 @media print { aside { display: none !important; } body { background: #fff; } .panel { box-shadow: none; } }
+
+/* Меню телефона: категории раскрываются по нажатию */
+.nav-group-toggle { display: flex; align-items: center; gap: 8px; width: 100%; padding: 9px 10px; border-radius: 10px; font-size: 12px; font-weight: 650; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); text-align: left; }
+.nav-group-toggle:hover { background: var(--border); }
+.nav-group-toggle[aria-expanded='true'] { color: var(--text, inherit); }
+.nav-chev { width: 12px; text-align: center; }

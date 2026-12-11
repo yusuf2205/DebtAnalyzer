@@ -11,31 +11,7 @@ import { Logo } from '@/lib/logo';
 import { useSheetSummary } from '@/lib/sheet-changes';
 import { useDataQualitySummary } from '@/lib/data-quality';
 import { InstallButton } from '@/lib/install';
-
-// Только реально работающие разделы, сгруппированные по смыслу (порядок групп — порядок в меню).
-const GROUPS = ['Главное', 'Учёт', 'Оплата', 'Контроль', 'Данные', 'Администрирование'] as const;
-type Group = (typeof GROUPS)[number];
-const NAV: { href: string; label: string; perm: Permission; icon: IconName; group: Group }[] = [
-  { href: '/dashboard', label: 'Dashboard', perm: 'dashboard.view', icon: 'dashboard', group: 'Главное' },
-  { href: '/suppliers', label: 'Контрагенты', perm: 'suppliers.view', icon: 'suppliers', group: 'Учёт' },
-  { href: '/contracts', label: 'Договоры', perm: 'contracts.view', icon: 'contracts', group: 'Учёт' },
-  { href: '/payments', label: 'Платежи', perm: 'payments.view', icon: 'payments', group: 'Учёт' },
-  { href: '/payment-requests', label: 'Заявки на оплату', perm: 'payments.view', icon: 'request', group: 'Оплата' },
-  { href: '/memos', label: 'Служебные записки', perm: 'payments.view', icon: 'memo', group: 'Оплата' },
-  { href: '/calendar', label: 'Календарь платежей', perm: 'plans.view', icon: 'calendar', group: 'Оплата' },
-  { href: '/reconciliation', label: 'Сверка', perm: 'reconciliation.view', icon: 'check', group: 'Контроль' },
-  { href: '/bank', label: 'Сверка с банком', perm: 'reconciliation.view', icon: 'bank', group: 'Контроль' },
-  { href: '/reports', label: 'Отчёты', perm: 'reports.view', icon: 'reports', group: 'Контроль' },
-  { href: '/data-quality', label: 'Качество данных', perm: 'import.view', icon: 'check', group: 'Контроль' },
-  { href: '/imports', label: 'Импорт', perm: 'import.view', icon: 'import', group: 'Данные' },
-  { href: '/google', label: 'Google Sheets', perm: 'import.view', icon: 'sheet', group: 'Данные' },
-  { href: '/sheet-changes', label: 'Изменения из Google', perm: 'sheets.changes', icon: 'sheet', group: 'Данные' },
-  { href: '/fx', label: 'Курсы валют', perm: 'fx.view', icon: 'fx', group: 'Данные' },
-  { href: '/users', label: 'Пользователи', perm: 'users.view', icon: 'users', group: 'Администрирование' },
-  { href: '/roles', label: 'Роли и права', perm: 'roles.manage', icon: 'shield', group: 'Администрирование' },
-  { href: '/notifications', label: 'Уведомления', perm: 'settings.manage', icon: 'bell', group: 'Администрирование' },
-  { href: '/system', label: 'Система', perm: 'settings.manage', icon: 'system', group: 'Администрирование' },
-];
+import { GROUPS, NAV as ALL_NAV, type NavEntry } from '@/lib/nav';
 
 const TAB_LEFT = ['/dashboard', '/contracts'], TAB_RIGHT = ['/payments'];
 /** Быстрое создание (кнопка «+» на телефоне): только то, на что у пользователя есть право. */
@@ -63,6 +39,9 @@ export default function AppLayout({ children }: { children: ReactNode }) {
   const path = usePathname();
   const [dark, setDark] = useState(false);
   const [open, setOpen] = useState(false);
+  const [openGroups, setOpenGroups] = useState<Set<string>>(new Set()); // раскрытые категории в меню телефона
+  // При открытии меню раскрыта только категория текущей страницы
+  useEffect(() => { if (open) setOpenGroups(new Set(ALL_NAV.filter((n) => path.startsWith(n.href)).map((n) => n.group))); }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
   const [searching, setSearching] = useState(false);
   const [creating, setCreating] = useState(false);
   const sheet = useSheetSummary();
@@ -122,22 +101,36 @@ export default function AppLayout({ children }: { children: ReactNode }) {
   if (loading) return <div className="min-h-screen grid place-items-center pf-loading"><div className="text-center"><Logo size="clamp(48px, 9vmin, 72px)" variant="loop" title="Загрузка" /><p className="muted mt-3 text-sm">Загрузка…</p></div></div>;
   if (!me) return null;
   const roleName = me.customRole?.name ?? ROLE_LABELS[me.role] ?? me.role;
-  const link = (n: (typeof NAV)[number]) => (
+  // Пункты, скрытые для роли пользователя («Роли и права» → «Меню»), не показываются нигде: меню, вкладки, быстрый поиск
+  const hiddenNav = new Set(me.hiddenNav ?? []);
+  const NAV = ALL_NAV.filter((n) => !hiddenNav.has(n.href));
+  const link = (n: NavEntry) => (
     <Link key={n.href} href={n.href} title={n.label} className="nav-link" aria-current={path.startsWith(n.href) ? 'page' : undefined}>
       <Icon name={n.icon} /><span className="nl-label">{n.label}</span>{n.href === '/sheet-changes' && sheet.unseen > 0 && <span className="badge b-warn ml-auto" style={{ padding: '0 8px' }} aria-label={`новых изменений: ${sheet.unseen}`}>{sheet.unseen}</span>}{n.href === '/data-quality' && !!dq?.blocked && <span className="badge b-err ml-auto" style={{ padding: '0 8px' }} aria-label={`не загружено строк: ${dq.blocked}`}>{dq.blocked}</span>}
     </Link>
   );
   // Группы с заголовками; пустые (нет прав ни на один раздел) не показываются. «Главное» — без заголовка.
-  const navLinks = GROUPS.map((g) => {
+  // collapsible (меню телефона): категория — кнопка, разделы раскрываются по нажатию; категория текущей страницы открыта.
+  const renderNav = (collapsible: boolean) => GROUPS.map((g) => {
     const items = NAV.filter((n) => n.group === g && can(n.perm));
     if (!items.length) return null;
-    return (
+    if (!collapsible || g === 'Главное') return (
       <div key={g} className="nav-group" role="group" aria-label={g}>
         {g !== 'Главное' && <div className="nav-group-title nl-label">{g}</div>}
         {items.map(link)}
       </div>
     );
+    const isOpen = openGroups.has(g);
+    return (
+      <div key={g} className="nav-group" role="group" aria-label={g}>
+        <button type="button" className="nav-group-toggle" aria-expanded={isOpen} onClick={() => setOpenGroups((prev) => { const next = new Set(prev); if (next.has(g)) next.delete(g); else next.add(g); return next; })}>
+          <span>{g}</span><span className="muted text-xs ml-auto">{items.length}</span><span aria-hidden="true" className="nav-chev">{isOpen ? '▾' : '▸'}</span>
+        </button>
+        {isOpen && items.map(link)}
+      </div>
+    );
   });
+  const navLinks = renderNav(false);
   const account = (
     <>
       <div className="flex items-center gap-2.5 px-1">
@@ -166,7 +159,7 @@ export default function AppLayout({ children }: { children: ReactNode }) {
           <div className="absolute inset-0 drawer-backdrop" onClick={() => setOpen(false)} aria-hidden="true" />
           <div className="drawer absolute left-0 top-0 bottom-0 w-[84%] max-w-80 flex flex-col gap-1 p-4 overflow-y-auto" style={{ background: 'var(--panel)', borderRight: '1px solid var(--border)', boxShadow: 'var(--shadow-md)' }}>
             <div className="flex items-center justify-between mb-3"><Brand /><button ref={closeRef} className="btn" style={{ padding: '7px 10px' }} onClick={() => setOpen(false)} aria-label="Закрыть меню"><Icon name="close" size={18} /></button></div>
-            <nav className="flex flex-col gap-0.5 flex-1" aria-label="Разделы (меню)">{navLinks}</nav>
+            <nav className="flex flex-col gap-0.5 flex-1" aria-label="Разделы (меню)">{renderNav(true)}</nav>
             <div className="mt-3 pt-3 border-t flex flex-col gap-2" style={{ borderColor: 'var(--border)' }}>{account}</div>
           </div>
         </div>)}
@@ -180,12 +173,12 @@ export default function AppLayout({ children }: { children: ReactNode }) {
       </aside>
       {/* Телефон: нижняя панель вкладок, как в мобильных приложениях (главные разделы + «Ещё» — полное меню) */}
       <nav className="tabbar md:hidden" aria-label="Главные разделы">
-        {TAB_LEFT.map((h) => NAV.find((n) => n.href === h)!).filter((n) => can(n.perm)).map((n) => (
+        {TAB_LEFT.map((h) => NAV.find((n) => n.href === h)).filter((n): n is NavEntry => !!n && can(n.perm)).map((n) => (
           <Link key={n.href} href={n.href} className="tab" aria-current={path.startsWith(n.href) ? 'page' : undefined}><Icon name={n.icon} size={22} /><span>{TAB_LABEL[n.href] ?? n.label}</span></Link>
         ))}
         {CREATE.some((c) => can(c.perm)) && (
           <button type="button" className="tab tab-create" onClick={() => setCreating(true)} aria-label="Создать" aria-expanded={creating}><span className="tab-create-dot"><Icon name="plus" size={24} /></span></button>)}
-        {TAB_RIGHT.map((h) => NAV.find((n) => n.href === h)!).filter((n) => can(n.perm)).map((n) => (
+        {TAB_RIGHT.map((h) => NAV.find((n) => n.href === h)).filter((n): n is NavEntry => !!n && can(n.perm)).map((n) => (
           <Link key={n.href} href={n.href} className="tab" aria-current={path.startsWith(n.href) ? 'page' : undefined}><Icon name={n.icon} size={22} /><span>{TAB_LABEL[n.href] ?? n.label}</span></Link>
         ))}
         <button type="button" className="tab" onClick={() => setOpen(true)} aria-label="Ещё: полное меню" aria-expanded={open}><Icon name="menu" size={22} /><span>Ещё</span></button>

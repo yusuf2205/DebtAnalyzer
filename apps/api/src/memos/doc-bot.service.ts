@@ -195,7 +195,8 @@ export class DocBotService {
     await this.send(chatId, '📄 Читаю договор…');
     const buf = await this.download(fileId);
     const file = await storeBuffer(buf, name, this.cfg().UPLOAD_DIR);
-    const r = await extractContract(this.cfg(), buf, KINDS[ext]!.kind, file.mime, this.cfg().OWN_INN);
+    const ownInn = this.cfg().OWN_INN || (await this.memos.template()).ownInn || null;
+    const r = await extractContract(this.cfg(), buf, KINDS[ext]!.kind, file.mime, ownInn);
     const ex = r.data;
     const found = [
       ex.contractNumber && `№ ${ex.contractNumber}${ex.contractDate ? ` от ${fmtDateRu(ex.contractDate)}` : ''}`,

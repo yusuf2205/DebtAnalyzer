@@ -24,12 +24,12 @@ export class AuthController {
     const { email, password } = parse(z.object({ email: z.string().email().max(200), password: z.string().min(1).max(200) }), body);
     const r = await this.auth.login(email, password, req.ip ?? null, req.headers['user-agent'] ?? null);
     res.cookie(sessionCookieName(), r.token, sessionCookieOptions(r.expiresAt));
-    return { user: publicUser(r.user) };
+    return { user: { ...publicUser(r.user), hiddenNav: await this.auth.hiddenNav(r.user) } };
   }
 
   @AllowPasswordChangePending()
   @Get('me')
-  me(@CurrentUser() u: AuthUser) { return { user: publicUser(u) }; }
+  async me(@CurrentUser() u: AuthUser) { return { user: { ...publicUser(u), hiddenNav: await this.auth.hiddenNav(u) } }; }
 
   @AllowPasswordChangePending()
   @Post('logout')

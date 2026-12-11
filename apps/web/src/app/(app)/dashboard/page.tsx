@@ -48,6 +48,7 @@ export default function DashboardPage() {
   const [d, setD] = useState<any>(null);
   const [error, setError] = useState('');
   const [tab, setTab] = useState(0);
+  const [filtersOpen, setFiltersOpen] = useState(false);
   const [live, setLive] = useState(0);
   useLiveRefresh(() => setLive((t) => t + 1)); // телефон: какая из четырёх плиток показана
   const query = qs({ ...f, supplierId: supplier?.id });
@@ -81,9 +82,16 @@ export default function DashboardPage() {
       </section>
       {error && <p role="alert" className="b-err">{error}</p>}
 
-      <details>
-        <summary className="chip">Фильтры{activeFilters > 0 && <span className="badge b-ok" style={{ padding: '0 8px' }}>{activeFilters}</span>}</summary>
-        <div className="panel p-3 mt-2 flex gap-2 flex-wrap items-center">
+      {/* Одна строка: «Фильтры» и (на телефоне) переключатель показателей; панель фильтров — под строкой */}
+      <div className="flex gap-1.5 items-center overflow-x-auto">
+        <button type="button" className={`chip shrink-0 ${filtersOpen ? 'chip-on' : ''}`} aria-expanded={filtersOpen} onClick={() => setFiltersOpen((o) => !o)}>Фильтры{activeFilters > 0 && <span className="badge b-ok" style={{ padding: '0 8px' }}>{activeFilters}</span>}</button>
+        {d && (
+          <div className="md:hidden flex gap-1.5" role="group" aria-label="Показатели">
+            {TABS.map((t, i) => <button key={t} type="button" className={`chip shrink-0 ${tab === i ? 'chip-on' : ''}`} aria-pressed={tab === i} onClick={() => setTab(i)}>{t}</button>)}
+          </div>)}
+      </div>
+      {filtersOpen && (
+        <div className="panel p-3 flex gap-2 flex-wrap items-center">
           <select className="input" value={f.currency} onChange={(e) => setF({ ...f, currency: e.target.value })}><option value="">Все валюты</option>{CURRENCIES.map((c) => <option key={c}>{c}</option>)}</select>
           <select className="input" value={f.origin} onChange={(e) => setF({ ...f, origin: e.target.value })} aria-label="Тип договора"><option value="">Любой тип</option><option value="LOCAL">Местные</option><option value="FOREIGN">Зарубежные</option><option value="UNSET">Тип не определён</option></select>
           <SupplierPicker value={supplier} onChange={setSupplier} />
@@ -93,15 +101,11 @@ export default function DashboardPage() {
           <label className="flex items-center gap-1 muted text-xs">период с<input className="input" type="date" value={f.from} onChange={(e) => setF({ ...f, from: e.target.value })} /></label>
           <label className="flex items-center gap-1 muted text-xs">по<input className="input" type="date" value={f.to} onChange={(e) => setF({ ...f, to: e.target.value })} /></label>
           <label className="flex items-center gap-1 muted text-xs">предстоящие, дней<select className="input" value={f.horizon} onChange={(e) => setF({ ...f, horizon: e.target.value })}>{['7', '14', '30', '60', '90', '365'].map((x) => <option key={x}>{x}</option>)}</select></label>
-        </div>
-      </details>
+        </div>)}
 
       {d?.rates.uzsNote && <div className="panel p-3" style={{ borderColor: 'var(--pending)' }}><b className="b-warn">Итоги в UZS неполные.</b> {d.rates.uzsNote} <Link className="underline" href="/fx">Курсы валют →</Link></div>}
 
       {!d ? <p className="muted">Загрузка…</p> : (<>
-        <div className="md:hidden flex gap-1.5 overflow-x-auto" role="group" aria-label="Показатели">
-          {TABS.map((t, i) => <button key={t} type="button" className={`chip ${tab === i ? 'chip-on' : ''}`} aria-pressed={tab === i} onClick={() => setTab(i)}>{t}</button>)}
-        </div>
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
           <StatTile active={tab === 0} tone="t-rose" title="Текущая задолженность" icon="payments"><Big complete={d.rates.uzsComplete} usd={d.kpi.totalUzs.debt} rows={rows(d.kpi.byCurrency, 'debt')} /><span className="text-xs muted">Сколько ещё нужно оплатить</span></StatTile>
           <StatTile active={tab === 1} tone="t-green" title="Оплачено" icon="check" hint="остаток из файла + подтверждённые платежи"><Big complete={d.rates.uzsComplete} usd={d.kpi.totalUzs.paid} rows={rows(d.kpi.byCurrency, 'paid')} />

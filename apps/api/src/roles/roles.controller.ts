@@ -1,8 +1,9 @@
-import { BadRequestException, Body, ConflictException, Controller, Delete, Get, NotFoundException, Param, ParseUUIDPipe, Patch, Post } from '@nestjs/common';
+import { BadRequestException, Body, ConflictException, Controller, Delete, Get, NotFoundException, Param, ParseUUIDPipe, Patch, Post, Put } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PERMISSIONS, ROLES, ROLE_LABELS, ROLE_PERMISSIONS, validateRolePermissions, type Role } from '@pf/shared';
 import { z } from 'zod';
 import { AuditService } from '../audit/audit.service';
+import { NAV_HIDDEN_KEY, navRoleKey } from '../auth/auth.service';
 import { ClientIp, CurrentUser, RequirePermission } from '../auth/decorators';
 import { parse } from '../common/zod';
 import type { AuthUser } from '../common/types';
@@ -14,6 +15,8 @@ const bodySchema = z.object({
   description: z.string().trim().max(200).optional().nullable(),
   permissions: z.array(z.string().max(60)).max(PERMISSIONS.length + 5),
 });
+
+const navSchema = z.object({ hidden: z.array(z.string().regex(/^\/[a-z-]{1,40}$/, 'Неверный пункт меню')).max(60) });
 
 const diff = (before: string[], after: string[]) => ({ added: after.filter((p) => !before.includes(p)), removed: before.filter((p) => !after.includes(p)) });
 
@@ -28,17 +31,42 @@ export class RolesController {
     const custom = await this.prisma.customRole.findMany({ orderBy: { name: 'asc' }, include: { _count: { select: { users: true } } } });
     const overrides = new Map((await this.prisma.roleOverride.findMany()).map((o) => [o.role, o]));
     const counts = await this.prisma.user.groupBy({ by: ['role'], where: { customRoleId: null }, _count: true });
+    const nav = await this.navMap();
     return {
       builtin: ROLES.map((key) => {
         const o = key === 'SUPER_ADMIN' ? undefined : overrides.get(key);
         return {
           key, label: ROLE_LABELS[key], editable: key !== 'SUPER_ADMIN', customized: !!o,
           permissions: o ? PERMISSIONS.filter((p) => o.permissions.includes(p)) : ROLE_PERMISSIONS[key],
-          defaults: ROLE_PERMISSIONS[key], userCount: counts.find((c) => c.role === key)?._count ?? 0,
+          defaults: ROLE_PERMISSIONS[key], userCount: counts.find((c) => c.role === key)?._count ?? 0, hiddenNav: key === 'SUPER_ADMIN' ? [] : nav[key] ?? [],
         };
       }),
-      custom: custom.map(({ _count, ...r }) => ({ ...r, userCount: _count.users })),
+      custom: custom.map(({ _count, ...r }) => ({ ...r, userCount: _count.users, hiddenNav: nav[navRoleKey('', r.id)] ?? [] })),
     };
+  }
+
+  private async navMap(): Promise<Record<string, string[]>> {
+    const row = await this.prisma.appSetting.findUnique({ where: { key: NAV_HIDDEN_KEY } });
+    return (row?.value ?? {}) as Record<string, string[]>;
+  }
+
+  /** Какие пункты меню скрыть для роли (key — встроенная роль или id настраиваемой). Это только вид меню: доступ к разделам определяют права. */
+  @Put('nav/:key')
+  @RequirePermission('roles.manage')
+  async setNav(@CurrentUser() actor: AuthUser, @Param('key') key: string, @Body() body: unknown, @ClientIp() ip: string | null) {
+    let mapKey: string;
+    if ((ROLES as readonly string[]).includes(key)) mapKey = this.builtinKey(key);
+    else {
+      if (!/^[0-9a-f-]{36}$/i.test(key) || !(await this.prisma.customRole.findUnique({ where: { id: key } }))) throw new NotFoundException('Роль не найдена');
+      mapKey = navRoleKey('', key);
+    }
+    const hidden = [...new Set(parse(navSchema, body).hidden)].sort();
+    const map = await this.navMap();
+    const before = map[mapKey] ?? [];
+    if (hidden.length) map[mapKey] = hidden; else delete map[mapKey];
+    await this.prisma.appSetting.upsert({ where: { key: NAV_HIDDEN_KEY }, create: { key: NAV_HIDDEN_KEY, value: map, updatedById: actor.id }, update: { value: map, updatedById: actor.id } });
+    await this.audit.log({ userId: actor.id, userEmail: actor.email, action: 'role.nav_update', entity: 'AppSetting', entityId: mapKey, before: { hidden: before }, after: { hidden }, ip });
+    return { key, hiddenNav: hidden };
   }
 
   private validate(body: unknown) {
@@ -129,6 +157,8 @@ export class RolesController {
     if (!r) throw new NotFoundException('Роль не найдена');
     if (r._count.users > 0) throw new ConflictException(`Роль назначена пользователям (${r._count.users}). Сначала назначьте им другую роль`);
     await this.prisma.customRole.delete({ where: { id } });
+    const nav = await this.navMap();
+    if (nav[navRoleKey('', id)]) { delete nav[navRoleKey('', id)]; await this.prisma.appSetting.update({ where: { key: NAV_HIDDEN_KEY }, data: { value: nav } }); }
     await this.audit.log({ userId: actor.id, userEmail: actor.email, action: 'role.delete', entity: 'CustomRole', entityId: id, before: { name: r.name, permissions: r.permissions }, ip });
     return { ok: true };
   }

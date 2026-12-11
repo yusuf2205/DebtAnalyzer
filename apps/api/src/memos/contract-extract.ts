@@ -68,7 +68,8 @@ export function parseContractText(raw: string, ownInn?: string | null): Extracte
   // Организации с формой собственности в кавычках; наша компания (покупатель) исключается
   const orgs = [...text.matchAll(/(?:СП\s+)?(?:ООО|ОАО|АО|ЧП|ИП|МЧЖ|ХК|OOO|LLC|JV)\s*[«"“]([^»"”\n]{2,80})[»"”]/g)].map((m) => m[0]!.trim()).filter((o) => !/NURA/i.test(o));
   if (orgs[0]) out.supplierName = orgs[0].replace(/[«“]/g, '"').replace(/[»”]/g, '"');
-  const inns = [...new Set([...text.matchAll(/ИНН[:\s№]*(\d{9})\b/gi)].map((m) => m[1]!))].filter((x) => x !== ownInn);
+  // ИНН бывает записан группами: «ИНН: 308 824 313»
+  const inns = [...new Set([...text.matchAll(/ИНН[:\s№]*(\d{3} ?\d{3} ?\d{3})(?!\d)/gi)].map((m) => m[1]!.replace(/ /g, '')))].filter((x) => x !== ownInn);
   out.supplierInns = inns;
   if (inns.length === 1) out.supplierInn = inns[0]!;
   const sum = /(?:общая\s+)?сумма\s+(?:настоящего\s+)?(?:договора|контракта)[^0-9]{0,120}?(\d[\d ]{2,}(?:[.,]\d{1,2})?)/i.exec(text);
@@ -113,7 +114,7 @@ export async function extractContract(cfg: Config, buf: Buffer, kind: FileKind, 
       if (kind === 'pdf') content.push({ type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: buf.toString('base64') } });
       else if (kind === 'image') content.push({ type: 'image', source: { type: 'base64', media_type: mime === 'image/png' ? 'image/png' : 'image/jpeg', data: buf.toString('base64') } });
       else content.push({ type: 'text', text: `Текст договора:\n\n${text.slice(0, 150_000)}` });
-      content.push({ type: 'text', text: PROMPT });
+      content.push({ type: 'text', text: ownInn ? `${PROMPT}\nИНН нашей компании (покупателя): ${ownInn} — это НЕ ИНН поставщика.` : PROMPT });
       const r = await client.messages.parse({
         model: cfg.ANTHROPIC_MODEL, max_tokens: 16000,
         messages: [{ role: 'user', content }],

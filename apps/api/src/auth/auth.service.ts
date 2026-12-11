@@ -7,6 +7,10 @@ import type { AuthUser } from '../common/types';
 import { loadConfig } from '../config';
 import { PrismaService } from '../prisma/prisma.service';
 
+/** Скрытые пункты меню по ролям — AppSetting navHidden: { "MANAGER": ["/bank", …], "custom:<id>": […] }. */
+export const NAV_HIDDEN_KEY = 'navHidden';
+export const navRoleKey = (role: string, customRoleId: string | null) => (customRoleId ? `custom:${customRoleId}` : role);
+
 const MAX_FAILED = 5;
 const LOCK_MINUTES = 15;
 // Страница входа открыта в интернет (без Cloudflare Access): пароль — главная защита. От подбора дополнительно:
@@ -102,6 +106,15 @@ export class AuthService implements OnApplicationBootstrap {
     if (role === 'SUPER_ADMIN') return ROLE_PERMISSIONS.SUPER_ADMIN;
     const o = await this.prisma.roleOverride.findUnique({ where: { role } });
     return o ? PERMISSIONS.filter((p) => o.permissions.includes(p) && !NON_ASSIGNABLE_PERMISSIONS.includes(p)) : ROLE_PERMISSIONS[role];
+  }
+
+  /** Пункты меню, скрытые для роли пользователя (только вид меню; доступ определяют права). SUPER_ADMIN видит всё. */
+  async hiddenNav(u: { role: string; customRole: { id: string } | null }): Promise<string[]> {
+    if (!u.customRole && u.role === 'SUPER_ADMIN') return [];
+    const row = await this.prisma.appSetting.findUnique({ where: { key: NAV_HIDDEN_KEY } });
+    const map = (row?.value ?? {}) as Record<string, unknown>;
+    const v = map[navRoleKey(u.role, u.customRole?.id ?? null)];
+    return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [];
   }
 
   /** Действующий пользователь и его права (для входа не через браузер, например из Telegram-бота). null — нет или отключён. */

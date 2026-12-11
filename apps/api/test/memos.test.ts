@@ -6,7 +6,7 @@ import { createServer, type Server } from 'node:http';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { parseContractText } from '../src/memos/contract-extract';
-import { fmtAmount, memoNote, normContractNo, parseCustom, shortName, suggest } from '../src/memos/memo-format';
+import { DEFAULT_TEMPLATE, fmtAmount, memoNote, normContractNo, parseCustom, shortName, suggest } from '../src/memos/memo-format';
 
 process.env.LOGIN_RATE_LIMIT = '1000';
 process.env.TRUST_PROXY_HOPS = '0';
@@ -57,6 +57,11 @@ describe('служебная записка: расчёт суммы', () => {
     const d = parseContractText(t, '200000001');
     expect(d).toMatchObject({ contractNumber: '1241Ш', contractDate: '2026-11-19', supplierInn: '311692313', amount: '249210000.00', currency: 'UZS' });
     expect(d.paymentTerms).toEqual([{ percent: 30, label: 'предоплата' }, { percent: 70, label: 'после поставки' }]);
+  });
+  it('ИНН группами цифр («308 824 313») читается; ИНН нашей компании не принимается за поставщика', () => {
+    const t = 'Покупатель: СП ООО «NURA-HIGH-TECHNOLOGIES» ИНН: 308 824 313\nПоставщик: ООО "ALFA STEEL" ИНН 305 111 222';
+    expect(parseContractText(t, '308824313')).toMatchObject({ supplierInn: '305111222', supplierInns: ['305111222'] });
+    expect(DEFAULT_TEMPLATE.ownInn).toBe('308824313');
   });
 });
 

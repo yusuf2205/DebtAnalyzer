@@ -23,6 +23,8 @@ test.describe('Выдвижное меню на телефоне', () => {
     await expect(menu).toHaveCount(0);
 
     await burger.click();
+    await expect(menu.getByRole('link', { name: 'Договоры' })).toHaveCount(0); // категории свёрнуты: раскрывается по нажатию
+    await menu.getByRole('button', { name: /Учёт/ }).click();
     await menu.getByRole('link', { name: 'Договоры' }).click();
     await expect(page).toHaveURL(/\/contracts/);
     await expect(menu).toHaveCount(0); // закрылось само

@@ -19,6 +19,7 @@ export const TemplateSchema = z.object({
   intro: z.string().trim().min(1).max(1000),
   signers: z.array(z.object({ title: z.string().trim().min(1).max(120), name: z.string().trim().min(1).max(120) })).max(6),
   copiesPerPage: z.union([z.literal(1), z.literal(2), z.literal(3)]),
+  ownInn: z.string().trim().regex(/^(\d{9})?$/, 'ИНН — 9 цифр').default(''),
 }).strict();
 
 const AMOUNT_TITLE: Record<string, string> = { UZS: 'Сумма оплаты в сумах', USD: 'Сумма оплаты в долларах США', EUR: 'Сумма оплаты в евро', RUB: 'Сумма оплаты в рублях' };
