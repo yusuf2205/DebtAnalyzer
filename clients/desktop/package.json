@@ -4,8 +4,10 @@
   "version": "1.0.0",
   "description": "Procurement Finance — контроль договоров, оплат и задолженности перед поставщиками",
   "author": "NURA-HIGH-TECHNOLOGIES",
+  "homepage": "https://finance.toppro.uz",
   "private": true,
   "main": "main.js",
+  "desktopName": "procurement-finance.desktop",
   "scripts": {
     "start": "electron .",
     "dist:win": "electron-builder --win --publish never",
@@ -60,7 +62,8 @@
       "icon": "build/icon.png",
       "category": "Office",
       "maintainer": "NURA-HIGH-TECHNOLOGIES <noreply@toppro.uz>",
-      "artifactName": "ProcurementFinance.${ext}"
+      "artifactName": "ProcurementFinance.${ext}",
+      "syncDesktopName": true
     }
   },
   "devDependencies": {
