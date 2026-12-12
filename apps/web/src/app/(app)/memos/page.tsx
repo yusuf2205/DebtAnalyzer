@@ -1,6 +1,6 @@
 'use client';
 import Link from 'next/link';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, money } from '@/lib/api';
 import { useLiveRefresh } from '@/lib/live';
 import { useSession } from '@/lib/session';
@@ -15,6 +15,12 @@ type Option = { key: 'term' | 'rest'; label: string; percent: string; amount: st
 type Suggest = {
   contract: { id: string; number: string | null; contractDate: string | null; currency: string; project: string | null; supplier: { name: string; taxId: string | null } };
   amount: string; paid: string; remaining: string; pending: string; paidCount: number; terms: { percent: number; label?: string | null }[]; options: Option[]; reason: string;
+  documents: { id: string; filename: string }[];
+};
+type Extracted = { contractNumber: string | null; contractDate: string | null; supplierName: string | null; supplierInn: string | null; amount: string | null; currency: string | null; goods: string | null; paymentTerms: { percent: number; label: string | null }[] };
+type ReadResult = {
+  extracted: Extracted; method: 'ai' | 'text' | 'none'; warning: string | null; contract: PickedContract | null; documentId: string | null; mismatch: string[];
+  token: string | null; candidates: (PickedContract & { amount: string })[]; canCreate?: boolean;
 };
 type Tg = { botConfigured: boolean; aiConfigured: boolean; botUsername: string | null; links: { id: string; username: string | null; createdAt: string }[] };
 type Template = { prefix: string; startNumber: number; addressee: string[]; intro: string; signers: { title: string; name: string }[]; copiesPerPage: 1 | 2 | 3; ownInn: string };
@@ -23,26 +29,87 @@ const REQ: Record<string, [string, string]> = { REQUESTED: ['на согласо
 const ruDate = (iso: string) => new Date(`${iso}T00:00:00Z`).toLocaleDateString('ru-RU', { timeZone: 'UTC' });
 const pct = (p: string | number) => String(Number(p));
 
-function NewMemo({ onDone, onClose }: { onDone: (m: { number: string; viewUrl: string }) => void; onClose: () => void }) {
-  const [c, setC] = useState<PickedContract | null>(null);
+const extractedLines = (x: Extracted) => [
+  x.contractNumber && `№ ${x.contractNumber}${x.contractDate ? ` от ${ruDate(x.contractDate)}` : ''}`,
+  x.supplierName && `${x.supplierName}${x.supplierInn ? `, ИНН ${x.supplierInn}` : ''}`,
+  x.amount && `сумма ${money(x.amount, x.currency ?? undefined)}`,
+  x.goods && `товар: ${x.goods}`,
+  x.paymentTerms.length > 0 && `график: ${x.paymentTerms.map((t) => `${pct(t.percent)} %${t.label ? ` ${t.label}` : ''}`).join(' → ')}`,
+].filter(Boolean) as string[];
+
+/**
+ * Новая записка. Можно выбрать договор поиском или загрузить файл договора: система прочитает его, найдёт договор
+ * в реестре, прикрепит файл к «Документам» этого договора и возьмёт из него график оплаты для расчёта суммы.
+ */
+function NewMemo({ onDone, onClose, initial }: { onDone: (m: { number: string; viewUrl: string }) => void; onClose: () => void; initial?: PickedContract | null }) {
+  const [c, setC] = useState<PickedContract | null>(initial ?? null);
   const [s, setS] = useState<Suggest | null>(null);
   const [custom, setCustom] = useState('');
   const [orderNo, setOrderNo] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [reading, setReading] = useState('');
+  const [file, setFile] = useState<ReadResult | null>(null);
+  const [documentId, setDocumentId] = useState<string | null>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
+  const loadSuggest = useCallback((id: string) => api<Suggest>('GET', `/memos/suggest?contractId=${id}`).then((r) => { setS(r); setOrderNo((o) => o || r.contract.project || ''); }).catch((e) => setError(e.message)), []);
   useEffect(() => {
     setS(null); setError('');
-    if (!c) return;
-    api<Suggest>('GET', `/memos/suggest?contractId=${c.id}`).then((r) => { setS(r); setOrderNo(r.contract.project ?? ''); }).catch((e) => setError(e.message));
-  }, [c]);
+    if (c) loadSuggest(c.id);
+  }, [c, loadSuggest]);
+
+  const readFile = async (f: File) => {
+    setError(''); setReading(`Читаю «${f.name}»…`); setFile(null);
+    const fd = new FormData(); fd.append('file', f);
+    if (c) fd.append('contractId', c.id);
+    try {
+      const r = await api<ReadResult>('POST', '/memos/read-file', fd);
+      setFile(r);
+      if (r.contract) { setDocumentId(r.documentId); if (r.contract.id === c?.id) loadSuggest(r.contract.id); else setC(r.contract); }
+    } catch (e) { setError((e as Error).message); } finally { setReading(''); }
+  };
+  const attach = async (body: { contractId: string } | { create: true }) => {
+    setError(''); setBusy(true);
+    try {
+      const r = await api<{ contract: PickedContract; documentId: string; mismatch: string[] }>('POST', '/memos/attach-file', { token: file!.token, ...body });
+      setFile({ ...file!, token: null, candidates: [], contract: r.contract, documentId: r.documentId, mismatch: r.mismatch });
+      setDocumentId(r.documentId); setC(r.contract);
+    } catch (e) { setError((e as Error).message); } finally { setBusy(false); }
+  };
+  const readDoc = async (id: string) => {
+    setError(''); setReading('Читаю документ договора…');
+    try { const r = await api<{ extracted: Extracted; warning: string | null }>('POST', '/memos/read-document', { documentId: id }); setDocumentId(id); setFile({ extracted: r.extracted, method: 'text', warning: r.warning, contract: c, documentId: id, mismatch: [], token: null, candidates: [] }); if (c) await loadSuggest(c.id); }
+    catch (e) { setError((e as Error).message); } finally { setReading(''); }
+  };
   const create = async (body: { option: string } | { custom: string }) => {
     setBusy(true); setError('');
-    try { const m = await api<{ number: string; viewUrl: string }>('POST', '/memos', { contractId: c!.id, ...body, ...(orderNo.trim() ? { orderNo: orderNo.trim() } : {}) }); onDone(m); onClose(); }
+    try { const m = await api<{ number: string; viewUrl: string }>('POST', '/memos', { contractId: c!.id, ...body, ...(orderNo.trim() ? { orderNo: orderNo.trim() } : {}), ...(documentId ? { documentId } : {}) }); onDone(m); onClose(); }
     catch (e) { setError((e as Error).message); } finally { setBusy(false); }
   };
+  const lines = file ? extractedLines(file.extracted) : [];
   return (
     <Modal title="Новая служебная записка" onClose={onClose}>
-      <label className="block space-y-1"><span className="muted text-xs">Договор</span><ContractPicker value={c} onChange={setC} autoFocus /></label>
+      <div className="panel p-3 space-y-2 text-sm" style={{ borderStyle: 'dashed' }}
+        onDragOver={(e) => e.preventDefault()} onDrop={(e) => { e.preventDefault(); const f = e.dataTransfer.files?.[0]; if (f) readFile(f); }}>
+        <input ref={fileRef} type="file" hidden accept=".pdf,.docx,.jpg,.jpeg,.png" aria-label="Файл договора" onChange={(e) => { const f = e.target.files?.[0]; if (f) readFile(f); e.target.value = ''; }} />
+        <div className="flex items-center gap-2 flex-wrap">
+          <button className="btn" disabled={!!reading || busy} onClick={() => fileRef.current?.click()}>📄 Загрузить договор</button>
+          <span className="muted text-xs">PDF, Word или фото — данные для записки возьмутся из файла, а файл прикрепится к договору</span>
+        </div>
+        {reading && <p className="muted" role="status">{reading}</p>}
+        {file && (<>
+          {file.warning && <p className="b-warn">⚠ {file.warning}</p>}
+          {lines.length > 0 ? <div><span className="muted">Из файла:</span><ul className="list-disc pl-5">{lines.map((l) => <li key={l}>{l}</li>)}</ul></div> : <p className="muted">Из файла ничего не прочитано — выберите договор поиском.</p>}
+          {file.contract && file.documentId && <p className="b-ok">📎 Файл прикреплён к договору №{file.contract.number ?? '—'} ({file.contract.supplier})</p>}
+          {file.mismatch.map((m) => <p key={m} className="b-warn">⚠ {m}</p>)}
+          {file.token && file.candidates.length > 0 && (<div className="space-y-1"><p>Нашлось несколько договоров — выберите нужный:</p>
+            {file.candidates.map((k) => <button key={k.id} className="btn w-full justify-between" disabled={busy} onClick={() => attach({ contractId: k.id })}><span>№{k.number} · {k.supplier}</span><span className="tabular-nums">{money(k.amount, k.currency)}</span></button>)}</div>)}
+          {file.token && !file.candidates.length && (<div className="space-y-1">
+            <p className="b-warn">Договор{file.extracted.contractNumber ? ` №${file.extracted.contractNumber}` : ''} не найден в реестре. Выберите его поиском ниже{file.canCreate ? ' или создайте по данным файла' : ''}.</p>
+            {file.canCreate && <button className="btn" disabled={busy} onClick={() => attach({ create: true })}>➕ Создать договор из файла</button>}</div>)}
+        </>)}
+      </div>
+      <label className="block space-y-1"><span className="muted text-xs">Договор</span><ContractPicker value={c} onChange={(v) => { if (file?.token && v) { attach({ contractId: v.id }); return; } setC(v); setDocumentId(null); }} autoFocus={!initial} /></label>
       {s && (
         <div className="space-y-2 text-sm">
           <div className="panel p-3 space-y-0.5">
@@ -51,6 +118,8 @@ function NewMemo({ onDone, onClose }: { onDone: (m: { number: string; viewUrl: s
             {Number(s.pending) > 0 && <div>Уже в заявках: <span className="tabular-nums">{money(s.pending, s.contract.currency)}</span></div>}
             <div>Остаток к оплате: <b className="tabular-nums">{money(s.remaining, s.contract.currency)}</b></div>
             {s.terms.length > 0 && <div className="muted">График: {s.terms.map((t) => `${pct(t.percent)} %${t.label ? ` ${t.label}` : ''}`).join(' → ')}</div>}
+            {!s.terms.length && !file && s.documents.length > 0 && <div className="flex gap-2 items-center flex-wrap pt-1"><span className="muted">Графика оплаты нет.</span>
+              <button className="btn" style={{ padding: '2px 10px' }} disabled={!!reading} onClick={() => readDoc(s.documents[0]!.id)}>Взять из «{s.documents[0]!.filename}»</button></div>}
           </div>
           <p className="muted">{s.reason}</p>
           <label className="block space-y-1"><span className="muted text-xs">№ заказа/проект</span><input className="input w-full" value={orderNo} onChange={(e) => setOrderNo(e.target.value)} /></label>
@@ -128,12 +197,19 @@ export default function MemosPage() {
   const { can } = useSession();
   const [items, setItems] = useState<Memo[] | null>(null);
   const [adding, setAdding] = useState(false);
+  const [initial, setInitial] = useState<PickedContract | null>(null);
   const [editing, setEditing] = useState(false);
   const [created, setCreated] = useState<{ number: string; viewUrl: string } | null>(null);
   const [error, setError] = useState('');
   const load = useCallback(() => { api<{ items: Memo[] }>('GET', '/memos').then((r) => { setItems(r.items); setError(''); }).catch((e) => setError(e.message)); }, []);
   useEffect(() => { load(); }, [load]);
   useLiveRefresh(load);
+  // /memos?contract=<id> — со страницы договора: окно записки открывается сразу с этим договором
+  useEffect(() => {
+    const id = new URLSearchParams(window.location.search).get('contract');
+    if (!id || !/^[0-9a-f-]{36}$/i.test(id)) return;
+    api('GET', `/contracts/${id}`).then((c) => { setInitial({ id: c.id, number: c.number, supplier: c.supplier.name, currency: c.currency }); setAdding(true); }).catch(() => undefined);
+  }, []);
   if (!can('payments.view')) return <p role="alert" className="b-err">Недостаточно прав.</p>;
   const cancel = async (m: Memo) => {
     if (!window.confirm(`Отменить записку ${m.number}? Заявка на оплату по ней тоже будет отменена.`)) return;
@@ -177,7 +253,7 @@ export default function MemosPage() {
             })}</tbody>
           </table>)}
       </section>
-      {adding && <NewMemo onDone={(m) => { setCreated(m); load(); }} onClose={() => setAdding(false)} />}
+      {adding && <NewMemo initial={initial} onDone={(m) => { setCreated(m); load(); }} onClose={() => { setAdding(false); setInitial(null); }} />}
       {editing && <TemplateEditor onClose={() => setEditing(false)} />}
     </div>
   );

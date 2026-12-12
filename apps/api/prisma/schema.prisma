@@ -127,6 +127,8 @@ model Supplier {
   id           String          @id @default(uuid())
   name         String
   taxId        String?
+  /// Что продаёт (вручную, через запятую): «краска, грунтовка». Поиск идёт и по нему, и по «Товару» договоров.
+  products     String?
   status       EntityStatus    @default(ACTIVE)
   mergedIntoId String?
   mergedInto   Supplier?       @relation("SupplierMerge", fields: [mergedIntoId], references: [id])

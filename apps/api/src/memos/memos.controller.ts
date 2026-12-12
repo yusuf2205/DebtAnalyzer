@@ -1,4 +1,6 @@
-import { Body, Controller, Delete, Get, HttpCode, NotFoundException, Param, ParseUUIDPipe, Post, Put, Query, Res, StreamableFile } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Delete, ForbiddenException, Get, HttpCode, NotFoundException, Param, ParseUUIDPipe, Post, Put, Query, Res, StreamableFile, UploadedFile, UseInterceptors } from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
+import { readFile } from 'node:fs/promises';
 import type { Response } from 'express';
 import { randomInt } from 'node:crypto';
 import { z } from 'zod';
@@ -9,8 +11,9 @@ import { parse } from '../common/zod';
 import { loadConfig } from '../config';
 import { PrismaService } from '../prisma/prisma.service';
 import { DocBotService } from './doc-bot.service';
-import { STAGES, type Stage } from './memo-format';
-import { MemosService, TemplateSchema } from './memos.service';
+import type { Extracted } from './contract-extract';
+import { normContractNo, STAGES, type Stage } from './memo-format';
+import { CONTRACT_FILE_KINDS, MemosService, TemplateSchema } from './memos.service';
 
 const pdfHeaders = (res: Response, filename: string, inline: boolean) => {
   res.setHeader('Content-Type', 'application/pdf');
@@ -57,7 +60,76 @@ export class MemosController {
     return {
       contract: { id: c.id, number: c.number, contractDate: c.contractDate?.toISOString().slice(0, 10) ?? null, currency: c.currency, project: c.project, status: c.status, supplier: c.supplier },
       pending: s.pending, ...s.suggestion,
+      // Прикреплённые файлы, из которых можно прочитать график оплаты
+      documents: (await this.prisma.contractDocument.findMany({ where: { contractId, deletedAt: null }, orderBy: { createdAt: 'desc' }, select: { id: true, filename: true } }))
+        .filter((d) => CONTRACT_FILE_KINDS[d.filename.split('.').pop()?.toLowerCase() ?? '']),
     };
+  }
+
+  /**
+   * Файл договора → данные для записки. Файл читается (номер, поставщик, сумма, график), договор ищется в реестре,
+   * и файл прикрепляется к «Документам» именно этого договора. Если договор указан (contractId) — к нему.
+   * Если договор не найден однозначно — файл ждёт выбора (token → POST /memos/attach-file).
+   */
+  @Post('read-file')
+  @RequirePermission('payments.create')
+  @UseInterceptors(FileInterceptor('file', { limits: { fileSize: 20 * 1024 * 1024, files: 1 } }))
+  async readContractFile(@CurrentUser() u: AuthUser, @UploadedFile() file: Express.Multer.File, @Body() body: unknown, @ClientIp() ip: string | null) {
+    if (!file) throw new BadRequestException('Файл не передан');
+    const { contractId } = parse(z.object({ contractId: z.string().uuid().optional() }), body ?? {});
+    const name = Buffer.from(file.originalname, 'latin1').toString('utf8');
+    const r = await this.memos.readContractFile(file.buffer, name);
+    const ex = r.data;
+    const common = { extracted: ex, method: r.method, warning: r.warning ?? null };
+    let target: string | null = contractId ?? null;
+    let candidates: Awaited<ReturnType<MemosService['findContracts']>> = [];
+    if (!target) {
+      candidates = await this.memos.findContracts({ number: ex.contractNumber, inn: ex.supplierInn, inns: ex.supplierInns, supplierName: ex.supplierName });
+      if (candidates.length === 1) target = candidates[0]!.id;
+    }
+    if (target) return { ...common, ...(await this.attach(u, target, r.file, ex, ip)), token: null, candidates: [] };
+    return {
+      ...common, contract: null, documentId: null, mismatch: [],
+      token: this.memos.stashFile({ file: r.file, extracted: ex, userId: u.id }),
+      candidates: candidates.map((c) => ({ id: c.id, number: c.number, supplier: c.supplier.name, currency: c.currency, amount: c.amount.toFixed(2) })),
+      canCreate: u.permissions.includes('contracts.manage') && !!(ex.contractNumber && ex.supplierName && ex.amount && ex.currency),
+    };
+  }
+
+  /** Прикрепить отложенный файл к выбранному договору или создать договор по данным файла. */
+  @Post('attach-file')
+  @RequirePermission('payments.create')
+  async attachFile(@CurrentUser() u: AuthUser, @Body() body: unknown, @ClientIp() ip: string | null) {
+    const d = parse(z.object({ token: z.string().min(10).max(64), contractId: z.string().uuid().optional(), create: z.literal(true).optional() }).strict()
+      .refine((x) => !!x.contractId !== !!x.create, 'Выберите договор или создание нового'), body);
+    if (d.create && !u.permissions.includes('contracts.manage')) throw new ForbiddenException('Нет права создавать договоры');
+    const p = this.memos.takeFile(d.token, u.id);
+    const contractId = d.create ? (await this.memos.createContractFromExtract(p.extracted, u.id, u.email)).id : d.contractId!;
+    return this.attach(u, contractId, p.file, p.extracted, ip);
+  }
+
+  /** Прочитать уже прикреплённый к договору документ (например, чтобы взять из него график оплаты). */
+  @Post('read-document')
+  @RequirePermission('payments.create')
+  async readDocument(@Body() body: unknown) {
+    const { documentId } = parse(z.object({ documentId: z.string().uuid() }), body);
+    const doc = await this.prisma.contractDocument.findFirst({ where: { id: documentId, deletedAt: null } });
+    if (!doc) throw new NotFoundException('Документ не найден');
+    if (!CONTRACT_FILE_KINDS[doc.filename.split('.').pop()?.toLowerCase() ?? '']) throw new BadRequestException('Этот файл не читается как договор (нужен PDF, Word или фото)');
+    const r = await this.memos.readContractFile(await readFile(doc.path), doc.filename);
+    await this.memos.attachDocument(doc.contractId, r.file, r.data, doc.uploadedById, '', 'web');   // тот же файл — дубль не создаётся, переносится только график
+    return { extracted: r.data, method: r.method, warning: r.warning ?? null };
+  }
+
+  private async attach(u: AuthUser, contractId: string, file: Parameters<MemosService['attachDocument']>[1], ex: Extracted, ip: string | null) {
+    const c = await this.prisma.contract.findUnique({ where: { id: contractId }, include: { supplier: { select: { name: true } } } });
+    if (!c) throw new NotFoundException('Договор не найден');
+    const doc = await this.memos.attachDocument(c.id, file, ex, u.id, u.email, 'web', ip);
+    const mismatch: string[] = [];
+    if (ex.contractNumber && c.number && normContractNo(ex.contractNumber) !== normContractNo(c.number)) mismatch.push(`В файле договор №${ex.contractNumber}, а выбран №${c.number}.`);
+    if (ex.amount && !c.amount.equals(ex.amount)) mismatch.push(`В файле сумма ${ex.amount}, в реестре ${c.amount.toFixed(2)}.`);
+    if (ex.currency && ex.currency !== c.currency) mismatch.push(`В файле валюта ${ex.currency}, в реестре ${c.currency}.`);
+    return { contract: { id: c.id, number: c.number, supplier: c.supplier.name, currency: c.currency }, documentId: doc.id, mismatch };
   }
 
   @Post()
@@ -65,8 +137,10 @@ export class MemosController {
   async create(@CurrentUser() u: AuthUser, @Body() body: unknown, @ClientIp() ip: string | null) {
     const d = parse(z.object({
       contractId: z.string().uuid(), option: z.enum(['term', 'rest']).optional(), custom: z.string().trim().min(1).max(50).optional(), orderNo: z.string().trim().max(100).optional(),
+      documentId: z.string().uuid().optional(),
     }).strict().refine((x) => !!x.option !== !!x.custom, 'Укажите вариант или свою сумму/процент'), body);
-    const m = await this.memos.create({ contractId: d.contractId, choice: d.option ? { option: d.option } : { custom: d.custom! }, userId: u.id, userName: u.name, userEmail: u.email, source: 'WEB', orderNo: d.orderNo, ip });
+    if (d.documentId && !(await this.prisma.contractDocument.findFirst({ where: { id: d.documentId, contractId: d.contractId, deletedAt: null }, select: { id: true } }))) throw new BadRequestException('Документ не относится к этому договору');
+    const m = await this.memos.create({ contractId: d.contractId, choice: d.option ? { option: d.option } : { custom: d.custom! }, userId: u.id, userName: u.name, userEmail: u.email, source: 'WEB', orderNo: d.orderNo, documentId: d.documentId, ip });
     return { id: m.id, number: m.number, viewUrl: this.memos.publicUrl(m.viewToken) };
   }
 

@@ -2,37 +2,69 @@
 import { useEffect, useRef } from 'react';
 import { api } from './api';
 
-/** Границы частоты проверки: 5 с, пока человек работает с экраном; до 15 с, если экран открыт, но им не пользуются. */
+/** Границы частоты запасного опроса: 5 с, пока человек работает с экраном; до 15 с, если экраном не пользуются. */
 export const LIVE_MIN_MS = 5000;
 export const LIVE_MAX_MS = 15000;
 const ACTIVE_WINDOW_MS = 60_000;   // «работает» = мышь, клавиатура, касание или прокрутка за последнюю минуту
+const STREAM_SAFETY_MS = 60_000;   // при живом потоке опрос — лишь страховка раз в минуту
+
+// ---- Один поток событий на вкладку (Server-Sent Events), общий для всех экранов ----
+type Sub = (v: string) => void;
+const subs = new Set<Sub>();
+let es: EventSource | null = null;
+let streamOpen = false;
+let lastStreamV: string | null = null;
+
+function ensureStream() {
+  if (es || typeof EventSource === 'undefined') return;
+  es = new EventSource('/api/sheet-sync/stream');
+  es.onopen = () => { streamOpen = true; };
+  es.onerror = () => { streamOpen = false; };   // браузер переподключится сам (retry: 3 с), пока работает запасной опрос
+  es.onmessage = (e) => {
+    streamOpen = true;
+    const v = String(e.data);
+    if (v === lastStreamV) return;
+    lastStreamV = v;
+    subs.forEach((f) => f(v));
+  };
+}
+function dropStream() {
+  if (subs.size || !es) return;
+  es.close(); es = null; streamOpen = false; lastStreamV = null;
+}
 
 /**
- * «Мгновенное» обновление экрана: время от времени спрашивает у сервера версию данных (номер последней записи журнала —
- * она меняется при ЛЮБОЙ правке: в приложении, у другого пользователя или из Google Sheets) и, если версия изменилась, вызывает onChange.
- * Частота адаптивная: 5 с при активной работе и сразу после изменения, при бездействии плавно растёт до 15 с.
+ * Обновление экрана без перезагрузки. Сервер сообщает новую версию данных (номер последней записи журнала — она меняется
+ * при ЛЮБОЙ правке: в приложении, у другого пользователя, из Google Sheets или банка) — экран перечитывает данные за ~1 с.
+ * Запасной путь — опрос версии: 5 с при активной работе, до 15 с при бездействии; при живом потоке — раз в минуту.
  * Пока вкладка скрыта, опрос не идёт; при возвращении на вкладку проверка делается сразу.
  */
 export function useLiveRefresh(onChange: () => void, minMs = LIVE_MIN_MS, maxMs = LIVE_MAX_MS) {
   const cb = useRef(onChange);
   cb.current = onChange;
   useEffect(() => {
-    let last: string | null = null, stopped = false, busy = false;
+    // Исходная версия — последняя известная потоку: данные экрана читаются уже после неё, поэтому любая следующая версия —
+    // повод перечитать. Иначе экран, подписавшийся позже первого сообщения, принял бы первую новую версию за исходную.
+    let last: string | null = lastStreamV, stopped = false, busy = false;
     let delay = minMs, lastActive = Date.now();
     let timer: ReturnType<typeof setTimeout> | undefined;
 
-    const schedule = () => { clearTimeout(timer); if (!stopped) timer = setTimeout(tick, delay); };
+    // Новая версия (из потока или опроса): первая — только запоминается, следующие — перечитать экран
+    const seen = (v: string) => {
+      const changed = last !== null && v !== last;
+      last = v;
+      if (changed) cb.current();
+      return changed;
+    };
+
+    const schedule = () => { clearTimeout(timer); if (!stopped) timer = setTimeout(tick, streamOpen ? STREAM_SAFETY_MS : delay); };
     const tick = async () => {
       if (stopped) return;
       if (document.hidden || busy) return schedule();
       busy = true;
       let changed = false;
-      try {
-        const r = await api<{ v: string }>('GET', '/sheet-sync/version');
-        changed = last !== null && r.v !== last;
-        if (changed) cb.current();
-        last = r.v;
-      } catch { /* сеть или сессия — повторим на следующем такте */ } finally { busy = false; }
+      try { changed = seen((await api<{ v: string }>('GET', '/sheet-sync/version')).v); }
+      catch { /* сеть или сессия — повторим на следующем такте */ } finally { busy = false; }
       const active = Date.now() - lastActive < ACTIVE_WINDOW_MS;
       delay = changed || active ? minMs : Math.min(maxMs, Math.round(delay * 1.5));
       schedule();
@@ -40,16 +72,21 @@ export function useLiveRefresh(onChange: () => void, minMs = LIVE_MIN_MS, maxMs 
     const onActivity = () => {
       const wasSlow = delay > minMs;
       lastActive = Date.now();
-      if (wasSlow) { delay = minMs; schedule(); }   // человек вернулся к экрану — снова часто
+      if (wasSlow && !streamOpen) { delay = minMs; schedule(); }   // человек вернулся к экрану — снова часто
     };
     const vis = () => { if (!document.hidden) { lastActive = Date.now(); delay = minMs; tick(); } };
     const evs = ['pointerdown', 'pointermove', 'keydown', 'wheel', 'touchstart'] as const;
+    const sub: Sub = (v) => { if (!document.hidden) seen(v); };
 
+    subs.add(sub);
+    ensureStream();
     tick();
     evs.forEach((e) => window.addEventListener(e, onActivity, { passive: true }));
     document.addEventListener('visibilitychange', vis);
     return () => {
       stopped = true; clearTimeout(timer);
+      subs.delete(sub);
+      setTimeout(dropStream, 2000);   // при переходе между экранами поток не рвём: новый экран подпишется сразу
       evs.forEach((e) => window.removeEventListener(e, onActivity));
       document.removeEventListener('visibilitychange', vis);
     };

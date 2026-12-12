@@ -1,4 +1,5 @@
-import { Body, ConflictException, Controller, Delete, Get, HttpCode, Logger, NotFoundException, Param, ParseUUIDPipe, Post, Query } from '@nestjs/common';
+import { Body, ConflictException, Controller, Delete, Get, HttpCode, Logger, NotFoundException, Param, ParseUUIDPipe, Post, Query, Res } from '@nestjs/common';
+import type { Response } from 'express';
 import { Throttle } from '@nestjs/throttler';
 import { createHash, randomBytes } from 'node:crypto';
 import { z } from 'zod';
@@ -28,6 +29,46 @@ export class SheetSyncController {
   async version() {
     const last = await this.prisma.auditLog.findFirst({ orderBy: { id: 'desc' }, select: { id: true } });
     return { v: last ? last.id.toString() : '0' };
+  }
+
+  /**
+   * Мгновенные обновления (Server-Sent Events): сервер сам сообщает открытым экранам новую версию данных, как только
+   * она меняется. Одна проверка версии в секунду на весь сервер (не на каждого пользователя) — изменения из воркера,
+   * Google Sheets и банка видны так же, как правки в приложении. Если поток недоступен, экраны продолжают опрос version.
+   */
+  @Get('stream')
+  stream(@Res() res: Response) {
+    res.status(200).set({
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-cache, no-transform',   // no-transform: прокси не сжимает и не копит поток
+      'X-Accel-Buffering': 'no',
+      Connection: 'keep-alive',
+    });
+    res.flushHeaders();
+    res.write('retry: 3000\n\n');
+    const send = (v: string) => res.write(`data: ${v}\n\n`);
+    if (SheetSyncController.liveVersion !== null) send(SheetSyncController.liveVersion);
+    SheetSyncController.liveClients.add(send);
+    this.ensureLivePoll();
+    const ping = setInterval(() => res.write(': ping\n\n'), 25_000);   // Cloudflare закрывает молчащее соединение через 100 с
+    // Именно res: у входящего запроса «close» наступает сразу после чтения (у GET — тут же), а не при обрыве соединения
+    res.on('close', () => { clearInterval(ping); SheetSyncController.liveClients.delete(send); });
+  }
+
+  private static liveClients = new Set<(v: string) => void>();
+  private static liveVersion: string | null = null;
+  private static liveTimer: NodeJS.Timeout | null = null;
+  private ensureLivePoll() {
+    if (SheetSyncController.liveTimer) return;
+    const tick = async () => {
+      if (!SheetSyncController.liveClients.size) { SheetSyncController.liveTimer = null; return; }
+      try {
+        const { v } = await this.version();
+        if (v !== SheetSyncController.liveVersion) { SheetSyncController.liveVersion = v; SheetSyncController.liveClients.forEach((f) => f(v)); }
+      } catch { /* БД недоступна — следующая попытка через секунду */ }
+      SheetSyncController.liveTimer = setTimeout(tick, 1000);
+    };
+    SheetSyncController.liveTimer = setTimeout(tick, 0);
   }
 
   // ---- изменения из Google Sheets: только тем, у кого есть право sheets.changes ----

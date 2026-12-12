@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'" />
+  <title>Procurement Finance — нет связи</title>
+  <style>
+    body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #f7f5ef; color: #2b2b2b; font: 15px/1.5 system-ui, "Segoe UI", sans-serif; }
+    .card { max-width: 420px; text-align: center; padding: 32px; }
+    h1 { font-size: 20px; margin: 0 0 8px; }
+    p { color: #6b6b6b; margin: 0 0 20px; }
+    button { background: #4f7a55; color: #fff; border: 0; border-radius: 12px; padding: 10px 22px; font-size: 15px; cursor: pointer; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>Нет связи с сервером</h1>
+    <p>Проверьте интернет. Приложение откроется, как только связь появится.</p>
+    <button id="retry">Повторить</button>
+  </div>
+  <script>
+    var target = new URLSearchParams(location.search).get('retry') || 'https://finance.toppro.uz/dashboard';
+    function go() { location.href = target; }
+    document.getElementById('retry').onclick = go;
+    window.addEventListener('online', go);
+    setTimeout(go, 15000);
+  </script>
+</body>
+</html>

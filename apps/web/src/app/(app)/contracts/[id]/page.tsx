@@ -45,7 +45,8 @@ export default function ContractPage() {
           <h1 className="text-xl font-semibold">{c.number ?? 'Без номера'} {archived && <span className="badge b-mute">архив</span>}</h1>
           <p className="muted"><Link className="underline" href={`/suppliers/${c.supplier.id}`}>{c.supplier.name}</Link>{c.project && <> · {c.project}</>}{c.contractDate && <> · от {new Date(c.contractDate).toLocaleDateString('ru-RU')}</>}</p>
         </div>
-        <div className="flex gap-2">
+        <div className="flex gap-2 flex-wrap">
+          {can('payments.create') && !archived && <Link className="btn btn-primary" href={`/memos?contract=${id}`}>Служебная записка</Link>}
           {manage && !edit && <button className="btn" onClick={startEdit}>Редактировать</button>}
           {can('contracts.archive') && (archived
             ? <button className="btn" onClick={() => act(() => api('POST', `/contracts/${id}/restore`))}>Восстановить</button>
@@ -120,7 +121,7 @@ export default function ContractPage() {
         <ul className="text-sm space-y-1">{c.documents.map((d: any) => (
           <li key={d.id} className="flex gap-2 items-center"><a className="underline" href={`/api/contracts/${id}/documents/${d.id}`} download>{d.filename}</a><span className="muted text-xs">{(d.size / 1024).toFixed(0)} КБ · {new Date(d.createdAt).toLocaleDateString('ru-RU')}</span>
             {manage && <button className="btn" onClick={() => confirm('Удалить документ из договора? Запись сохранится в журнале.') && act(() => api('DELETE', `/contracts/${id}/documents/${d.id}`))}>Удалить</button>}</li>))}
-          {!c.documents.length && <li className="muted">Документов нет. Допустимо: PDF, PNG, JPG, DOCX, XLSX до 20 МБ.</li>}</ul>
+          {!c.documents.length && <li className="muted">Документов нет. Допустимо: PDF, PNG, JPG, DOCX, XLSX до 20 МБ. Договор, загруженный в служебную записку или в Telegram-бот, прикрепляется сюда сам.</li>}</ul>
       </section>
 
       <section className="panel p-4 space-y-2">

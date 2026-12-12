@@ -2,6 +2,7 @@
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useEffect, useRef, useState } from 'react';
+import { useLiveRefresh } from '@/lib/live';
 import { api } from '@/lib/api';
 import { useSession } from '@/lib/session';
 
@@ -19,6 +20,7 @@ export default function ImportsPage() {
 
   const load = () => api<any[]>('GET', '/imports').then(setItems).catch((e) => setError(e.message));
   useEffect(() => { load(); }, []);
+  useLiveRefresh(load);
 
   async function remove(b: any) {
     if (!window.confirm(`Удалить черновик «${b.filename}» от ${new Date(b.createdAt).toLocaleString('ru-RU')}? Он не сохранён и на данные не влиял.`)) return;

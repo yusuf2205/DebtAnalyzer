@@ -1,6 +1,7 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { randomBytes } from 'node:crypto';
+import { unlink } from 'node:fs/promises';
 import { z } from 'zod';
 import { dec, money, supplierExactKey, supplierMatchKey } from '@pf/shared';
 import { todayIso } from '../analytics/analytics.service';
@@ -8,7 +9,8 @@ import { AuditService } from '../audit/audit.service';
 import { contractDebt, netPaidMap } from '../common/metrics';
 import { loadConfig } from '../config';
 import { PrismaService } from '../prisma/prisma.service';
-import type { Extracted } from './contract-extract';
+import { storeBuffer } from '../common/documents';
+import { extractContract, type Extracted, type ExtractResult, type FileKind } from './contract-extract';
 import { DEFAULT_TEMPLATE, fmtAmount, fmtDateRu, memoNote, normContractNo, parseCustom, shortName, STAGES, suggest, type MemoTemplate, type PaymentTerm, type Stage, type Suggestion } from './memo-format';
 import { renderMemoPdf } from './memo-pdf';
 
@@ -26,6 +28,12 @@ const AMOUNT_TITLE: Record<string, string> = { UZS: 'Сумма оплаты в 
 const contractInclude = { supplier: { select: { id: true, name: true, taxId: true } } } satisfies Prisma.ContractInclude;
 type ContractFull = Prisma.ContractGetPayload<{ include: typeof contractInclude }>;
 export type MemoChoice = { option: 'term' | 'rest' } | { custom: string };
+export type StoredFile = { filename: string; mime: string; size: number; sha256: string; path: string };
+/** Какие файлы читаются как договор (текст PDF, Word, фото/скан через ИИ). */
+export const CONTRACT_FILE_KINDS: Record<string, FileKind> = { pdf: 'pdf', docx: 'docx', jpg: 'image', jpeg: 'image', png: 'image' };
+/** Прочитанный, но ещё не прикреплённый файл (договор не найден однозначно): ждёт выбора пользователя. */
+interface PendingFile { file: StoredFile; extracted: Extracted; userId: string; at: number }
+const PENDING_TTL_MS = 60 * 60 * 1000;
 
 export interface ContractState {
   contract: ContractFull;
@@ -41,6 +49,47 @@ export interface ContractState {
 @Injectable()
 export class MemosService {
   constructor(private prisma: PrismaService, private audit: AuditService) {}
+
+  /** Сохраняет файл договора и читает из него номер, поставщика, сумму и график оплаты. */
+  async readContractFile(buf: Buffer, name: string): Promise<ExtractResult & { file: StoredFile }> {
+    const kind = CONTRACT_FILE_KINDS[name.split('.').pop()?.toLowerCase() ?? ''];
+    if (!kind) throw new BadRequestException('Нужен файл договора: PDF, Word (.docx) или фото (JPG, PNG)');
+    const cfg = loadConfig();
+    const file = await storeBuffer(buf, name, cfg.UPLOAD_DIR);
+    const ownInn = cfg.OWN_INN || (await this.template()).ownInn || null;
+    return { file, ...(await extractContract(cfg, buf, kind, file.mime, ownInn)) };
+  }
+
+  /**
+   * Прикрепляет файл к «Документам» договора (тот же файл повторно не добавляется) и переносит из него в договор то,
+   * чего там ещё нет: график оплаты и «что поставляется».
+   */
+  async attachDocument(contractId: string, file: StoredFile, ex: Extracted | null, userId: string, userEmail: string, via: 'web' | 'doc-bot', ip: string | null = null) {
+    let doc = await this.prisma.contractDocument.findFirst({ where: { contractId, sha256: file.sha256, deletedAt: null } });
+    if (doc) await unlink(file.path).catch(() => undefined);
+    else {
+      doc = await this.prisma.contractDocument.create({ data: { contractId, ...file, uploadedById: userId } });
+      await this.audit.log({ userId, userEmail, action: 'contract.document_add', entity: 'Contract', entityId: contractId, after: { documentId: doc.id, filename: doc.filename, size: doc.size, sha256: doc.sha256 }, meta: { via }, ip });
+    }
+    if (ex?.paymentTerms?.length) await this.rememberTerms(contractId, ex.paymentTerms);
+    if (ex?.goods?.trim()) await this.prisma.contract.updateMany({ where: { id: contractId, OR: [{ goods: null }, { goods: '' }] }, data: { goods: ex.goods.trim().slice(0, 500) } });
+    return doc;
+  }
+
+  private pending = new Map<string, PendingFile>();
+  stashFile(p: Omit<PendingFile, 'at'>) {
+    const now = Date.now();
+    for (const [k, v] of this.pending) if (now - v.at > PENDING_TTL_MS) { this.pending.delete(k); unlink(v.file.path).catch(() => undefined); }
+    const token = randomBytes(18).toString('base64url');
+    this.pending.set(token, { ...p, at: now });
+    return token;
+  }
+  takeFile(token: string, userId: string) {
+    const p = this.pending.get(token);
+    if (!p || p.userId !== userId || Date.now() - p.at > PENDING_TTL_MS) throw new BadRequestException('Файл устарел — загрузите договор ещё раз');
+    this.pending.delete(token);
+    return p;
+  }
 
   async template(): Promise<MemoTemplate> {
     const s = await this.prisma.appSetting.findUnique({ where: { key: 'memoTemplate' } });

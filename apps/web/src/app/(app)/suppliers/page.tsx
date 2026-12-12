@@ -56,7 +56,7 @@ export default function SuppliersPage() {
       {tab === 'list' && (<>
         <MobileFilters active={[f.q, f.currency, f.executor, f.hasDebt, f.status !== 'ACTIVE' ? 1 : ''].filter(Boolean).length}>
         <div className="flex gap-2 flex-wrap">
-          <input className="input" placeholder="Поиск: название, написание, ИНН…" value={f.q} onChange={(e) => set({ q: e.target.value })} />
+          <input className="input" placeholder="Поиск: название, ИНН или товар (например, краска)…" value={f.q} onChange={(e) => set({ q: e.target.value })} />
           <select className="input" value={f.status} onChange={(e) => set({ status: e.target.value })}><option value="ACTIVE">Активные</option><option value="ARCHIVED">Объединённые (архив)</option><option value="ALL">Все</option></select>
           <select className="input" value={f.currency} onChange={(e) => set({ currency: e.target.value })}><option value="">Все валюты</option>{CURRENCIES.map((c) => <option key={c}>{c}</option>)}</select>
           <input className="input" placeholder="Исполнитель" value={f.executor} onChange={(e) => set({ executor: e.target.value })} />
@@ -74,7 +74,8 @@ export default function SuppliersPage() {
             <Th label="Долг" field="debt" sort={f.sort} dir={f.dir} onSort={onSort} className="num" /><Th label="План" field="planned" sort={f.sort} dir={f.dir} onSort={onSort} className="num" /><th>Исполнители</th></tr></thead>
             <tbody>{data?.items.map((s: any) => (
               <tr key={s.id} className="row-link" aria-selected={peek === s.id} onClick={(e) => { if (!(e.target as HTMLElement).closest('a,button,input,select')) setPeek(s.id); }}>
-                <td className="max-w-80"><Link className="underline" href={`/suppliers/${s.id}`} onClick={(e) => { if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return; e.preventDefault(); setPeek(s.id); }}>{s.name}</Link>{s.status === 'ARCHIVED' && <span className="badge b-mute ml-2">объединён</span>}{s.aliasCount > 1 && <span className="muted text-xs ml-2">{s.aliasCount} написаний</span>}</td>
+                <td className="max-w-80"><Link className="underline" href={`/suppliers/${s.id}`} onClick={(e) => { if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return; e.preventDefault(); setPeek(s.id); }}>{s.name}</Link>{s.status === 'ARCHIVED' && <span className="badge b-mute ml-2">объединён</span>}{s.aliasCount > 1 && <span className="muted text-xs ml-2">{s.aliasCount} написаний</span>}
+                  {s.goods?.length > 0 && <div className="muted text-xs mt-0.5 line-clamp-2" title={s.goods.join(' · ')}>{s.goods.join(' · ')}</div>}</td>
                 <td className="num">{s.contracts}</td>
                 <td><PerCurrency items={s.byCurrency} field="amount" /></td><td><PerCurrency items={s.byCurrency} field="paid" tone="b-ok" /></td>
                 <td><PerCurrency items={s.byCurrency} field="debt" tone="b-err" /></td><td><PerCurrency items={s.byCurrency} field="planned" tone="b-info" /></td>

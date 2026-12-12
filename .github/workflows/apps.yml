@@ -1,0 +1,71 @@
+# Приложения для компьютера (Windows .exe, Linux AppImage и .deb): сборка и публикация в GitHub Release «apps».
+# Страница «Установить приложение» ссылается на файлы этого релиза (постоянные имена, всегда последняя версия).
+# Приложения — окно с сайтом finance.toppro.uz, поэтому пересобирать их нужно только при изменениях в clients/desktop.
+# Android-приложение (clients/android) подписывается ключом, который не хранится в репозитории, и собирается локально
+# (см. clients/README.md); готовый APK лежит в apps/web/public/downloads.
+name: Apps
+on:
+  push:
+    branches: [main]
+    paths: ['clients/desktop/**', '.github/workflows/apps.yml']
+  workflow_dispatch:
+
+concurrency:
+  group: apps
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            script: dist:win
+            files: clients/desktop/dist/ProcurementFinance-Setup.exe
+          - os: ubuntu-latest
+            script: dist:linux
+            files: |
+              clients/desktop/dist/ProcurementFinance.AppImage
+              clients/desktop/dist/ProcurementFinance.deb
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: clients/desktop
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: clients/desktop/package-lock.json
+      - run: npm ci
+      - run: npm run ${{ matrix.script }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-${{ matrix.os }}
+          path: ${{ matrix.files }}
+          if-no-files-found: error
+
+  release:
+    needs: desktop
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          merge-multiple: true
+      - name: Публикация в релиз «apps» (файлы заменяются новыми)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          ls -la out
+          gh release view apps >/dev/null 2>&1 || gh release create apps --title "Procurement Finance — приложения" --notes "Приложения для Windows и Linux. Открывают https://finance.toppro.uz; обновлять при изменениях сайта не нужно." --target "${{ github.sha }}"
+          gh release upload apps out/* --clobber

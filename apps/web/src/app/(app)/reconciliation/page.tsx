@@ -1,6 +1,7 @@
 'use client';
 import Link from 'next/link';
 import { useCallback, useEffect, useState } from 'react';
+import { useLiveRefresh } from '@/lib/live';
 import { api, ApiError, money } from '@/lib/api';
 import { useSession } from '@/lib/session';
 import { PAY_KIND } from '@/lib/ui';
@@ -21,6 +22,7 @@ export default function ReconciliationPage() {
     else api('GET', `/reconciliation?open=${tab === 'open'}&pageSize=100`).then((r) => setItems(r.items)).catch((e) => setError(e.message));
   }, [tab]);
   useEffect(() => { setItems(null); load(); }, [load]);
+  useLiveRefresh(load);
 
   const open = (stats?.byStatus?.PENDING ?? 0) + (stats?.byStatus?.MATCHED ?? 0);
   const Tab = ({ k, label }: { k: typeof tab; label: string }) => <button className="btn" style={tab === k ? { background: 'var(--border)', fontWeight: 600 } : undefined} onClick={() => setTab(k)}>{label}</button>;

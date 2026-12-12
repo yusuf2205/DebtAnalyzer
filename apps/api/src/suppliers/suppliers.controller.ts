@@ -27,6 +27,28 @@ const listQuery = z.object({
 interface SupplierRow {
   id: string; name: string; taxId: string | null; status: string; aliasCount: number; contracts: number;
   byCurrency: CurrencyTotals[]; executors: string[];
+  /** Что продаёт: ручной список и «Товар» из договоров, без повторов; совпавшие с поиском — первыми */
+  products: string | null; goods: string[];
+}
+
+/**
+ * Слова поиска с отброшенным окончанием: «краска», «краски», «краской» → «краск» — находит любую форму слова.
+ * Короткие слова и числа (ИНН) не меняются.
+ */
+export function searchStems(q: string): string[] {
+  return q.toLowerCase().split(/[\s,;]+/).filter(Boolean).slice(0, 5).map((w) => (/^[а-яё]{5,}$/.test(w) ? w.replace(/(ами|ями|ов|ев|ой|ей|ом|ем|ам|ям|ах|ях|ую|юю|ая|яя|ые|ие|ый|ий|ое|ее|[аяыиоеуюьй])$/, '') : w));
+}
+
+export function goodsList(products: string | null, goods: (string | null)[], q?: string): string[] {
+  const seen = new Map<string, string>();
+  for (const g of [...(products ?? '').split(/[,;\n]+/), ...goods]) {
+    const t = (g ?? '').replace(/\s+/g, ' ').trim();
+    if (t && !seen.has(t.toLowerCase())) seen.set(t.toLowerCase(), t);
+  }
+  const all = [...seen.values()];
+  const stems = q ? searchStems(q) : [];
+  const score = (t: string) => stems.filter((w) => t.toLowerCase().includes(w)).length;
+  return all.map((t, i) => ({ t, i, k: score(t) })).sort((a, b) => b.k - a.k || a.i - b.i).map((x) => x.t).slice(0, 8);
 }
 
 @Controller('suppliers')
@@ -37,11 +59,21 @@ export class SuppliersController {
   private async build(q: z.infer<typeof listQuery>): Promise<{ rows: SupplierRow[]; totals: CurrencyTotals[] }> {
     const where: Prisma.SupplierWhereInput = {
       ...(q.status !== 'ALL' ? { status: q.status } : {}),
-      ...(q.q ? { OR: [{ name: { contains: q.q, mode: 'insensitive' } }, { taxId: { contains: q.q } }, { aliases: { some: { alias: { contains: q.q, mode: 'insensitive' } } } }] } : {}),
     };
-    const suppliers = await this.prisma.supplier.findMany({ where, include: { _count: { select: { aliases: true } } } });
+    let suppliers = await this.prisma.supplier.findMany({ where, include: { _count: { select: { aliases: true } }, aliases: { select: { alias: true } } } });
+    if (q.q) {
+      // Поиск по названию, написаниям, ИНН, «что продаёт» и «Товару» договоров. Сравнение — здесь, а не в БД:
+      // регистр кириллицы в БД зависит от её локали, а слово ищется в любой форме («краской» → «краск»).
+      const stems = searchStems(q.q);
+      const goods = new Map<string, string[]>();
+      for (const c of await this.prisma.contract.findMany({ where: { supplierId: { in: suppliers.map((s) => s.id) }, goods: { not: null } }, select: { supplierId: true, goods: true } })) goods.set(c.supplierId, [...(goods.get(c.supplierId) ?? []), c.goods!]);
+      suppliers = suppliers.filter((s) => {
+        const hay = [s.name, s.taxId, s.products, ...s.aliases.map((a) => a.alias), ...(goods.get(s.id) ?? [])].filter(Boolean).join('\n').toLowerCase();
+        return stems.every((w) => hay.includes(w));
+      });
+    }
     const ids = suppliers.map((s) => s.id);
-    const contracts = await this.prisma.contract.findMany({ where: { supplierId: { in: ids }, status: 'ACTIVE' }, select: { id: true, supplierId: true, currency: true, amount: true, openingPaid: true, executor: true } });
+    const contracts = await this.prisma.contract.findMany({ where: { supplierId: { in: ids }, status: 'ACTIVE' }, select: { id: true, supplierId: true, currency: true, amount: true, openingPaid: true, executor: true, goods: true } });
     const plans = await this.prisma.planEntry.groupBy({ by: ['contractId'], where: { contract: { supplierId: { in: ids }, status: 'ACTIVE' } }, _sum: { amount: true } });
     const planBy = new Map(plans.map((p) => [p.contractId, p._sum.amount]));
     const net = await netPaidMap(this.prisma, contracts.map((c) => c.id));
@@ -53,6 +85,7 @@ export class SuppliersController {
       const scoped = q.currency ? cs.filter((c) => c.currency === q.currency) : cs;
       return {
         id: s.id, name: s.name, taxId: s.taxId, status: s.status, aliasCount: s._count.aliases, contracts: scoped.length,
+        products: s.products, goods: goodsList(s.products, cs.map((c) => c.goods), q.q),
         byCurrency: summarize(scoped.map((c) => ({ ...c, planned: planBy.get(c.id) ?? null, newPaid: net.get(c.id) ?? null }))),
         executors: uniqueExecutors(scoped.map((c) => c.executor)),
       };
@@ -145,13 +178,13 @@ export class SuppliersController {
     });
     const active = contracts.filter((c) => c.status === 'ACTIVE').map((c) => ({ ...c, planned: c.plans.reduce((a, p) => a.plus(p.amount), new Prisma.Decimal(0)), newPaid: net.get(c.id) ?? null }));
     const history = await this.prisma.auditLog.findMany({ where: { entity: 'Supplier', entityId: id }, orderBy: { id: 'desc' }, take: 50 });
-    return { ...s, totals: summarize(active), contracts: items, history: history.map((h) => ({ ...h, id: h.id.toString() })) };
+    return { ...s, goods: goodsList(null, contracts.map((c) => c.goods)), totals: summarize(active), contracts: items, history: history.map((h) => ({ ...h, id: h.id.toString() })) };
   }
 
   @Patch(':id')
   @RequirePermission('suppliers.manage')
   async update(@CurrentUser() u: AuthUser, @Param('id', ParseUUIDPipe) id: string, @Body() body: unknown, @ClientIp() ip: string | null) {
-    const d = parse(z.object({ name: z.string().trim().min(2).max(300).optional(), taxId: z.string().trim().regex(/^\d{9,14}$/).nullable().optional() }), body);
+    const d = parse(z.object({ name: z.string().trim().min(2).max(300).optional(), taxId: z.string().trim().regex(/^\d{9,14}$/).nullable().optional(), products: z.string().trim().max(1000).nullable().optional() }), body);
     const before = await this.prisma.supplier.findUnique({ where: { id } });
     if (!before) throw new NotFoundException('Поставщик не найден');
     if (before.status === 'ARCHIVED') throw new BadRequestException('Поставщик архивирован (объединён) — изменения невозможны');
@@ -163,7 +196,7 @@ export class SuppliersController {
         if (clash && clash.supplierId !== id) throw new ConflictException('Это написание принадлежит другому поставщику — используйте объединение');
         if (!clash) await tx.supplierAlias.create({ data: { supplierId: id, alias: name, exactKey: key, source: 'MANUAL' } });
       }
-      return tx.supplier.update({ where: { id }, data: { name, taxId: d.taxId } });
+      return tx.supplier.update({ where: { id }, data: { name, taxId: d.taxId, products: d.products === undefined ? undefined : d.products || null } });
     });
     await this.audit.log({ userId: u.id, userEmail: u.email, action: 'supplier.update', entity: 'Supplier', entityId: id, before, after, ip });
     return after;

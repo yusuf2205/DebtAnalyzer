@@ -1,6 +1,7 @@
 'use client';
 import { useEffect, useState } from 'react';
 import { Icon } from './icons';
+import { detectOs, INSTALLER, startDownload } from './platform';
 import { Modal } from './ui';
 
 type PromptEvent = Event & { prompt: () => Promise<void>; userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }> };
@@ -13,7 +14,8 @@ if (typeof window !== 'undefined') {
   window.addEventListener('appinstalled', () => { deferred = null; listeners.forEach((f) => f()); });
 }
 
-const standalone = () => typeof window !== 'undefined' && (window.matchMedia?.('(display-mode: standalone)').matches || (navigator as { standalone?: boolean }).standalone === true);
+// Уже в приложении: установленное PWA, iPhone с экрана «Домой» или приложение для компьютера (Electron)
+const standalone = () => typeof window !== 'undefined' && (window.matchMedia?.('(display-mode: standalone)').matches || (navigator as { standalone?: boolean }).standalone === true || /Electron\//.test(navigator.userAgent));
 const isIos = () => typeof navigator !== 'undefined' && /iphone|ipad|ipod/i.test(navigator.userAgent) || (typeof navigator !== 'undefined' && navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 
 /**
@@ -32,7 +34,11 @@ export function InstallButton() {
     return () => { listeners.delete(f); };
   }, []);
   if (installed) return null;
+  // Сама выбирает, что подходит устройству: Android — APK, Windows — установщик, Linux — AppImage (скачивание начинается сразу);
+  // iPhone — инструкция «На экран „Домой“»; Mac и прочие — системная установка браузера, если она доступна.
   const click = async () => {
+    const os = detectOs();
+    if (INSTALLER[os]) { startDownload(INSTALLER[os]!.url); setHelp(true); return; }
     if (deferred) {
       const e = deferred; deferred = null;
       await e.prompt();
@@ -41,12 +47,17 @@ export function InstallButton() {
       force((x) => x + 1);
     } else setHelp(true);
   };
+  const inst = INSTALLER[detectOs()];
   return (
     <>
       <button className="btn whitespace-nowrap" title="Установить приложение" onClick={click}><Icon name="download" size={16} /><span className="nl-label">Установить приложение</span></button>
       {help && (
         <Modal title="Установить приложение" onClose={() => setHelp(false)}>
-          {isIos() ? (
+          {inst ? (<>
+            <p className="text-sm b-ok">Скачивание приложения для {inst.label} началось. Дальше:</p>
+            <ol className="list-decimal pl-5 space-y-1 text-sm">{inst.steps.map((x) => <li key={x}>{x}</li>)}</ol>
+            <p className="text-sm">Не началось? <a className="underline" href={inst.url}>Скачать вручную</a></p>
+          </>) : isIos() ? (
             <ol className="list-decimal pl-5 space-y-1 text-sm">
               <li>Откройте сайт в <b>Safari</b>.</li>
               <li>Нажмите <b>«Поделиться»</b> (квадрат со стрелкой вверх) внизу экрана.</li>
@@ -59,6 +70,7 @@ export function InstallButton() {
               <li><b>Firefox</b> установку не поддерживает — откройте сайт в Chrome или Edge.</li>
             </ol>
           )}
+          <p className="text-sm mt-3"><a className="underline" href="/install">Приложения для Android, Windows и Linux →</a></p>
           <p className="text-xs muted mt-3">После установки приложение открывается со своего значка, без адресной строки, и помнит вход так же, как браузер.</p>
         </Modal>)}
     </>

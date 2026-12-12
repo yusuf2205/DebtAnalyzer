@@ -15,7 +15,7 @@ export default function SupplierPage() {
   const [payments, setPayments] = useState<any>(null);
   const [error, setError] = useState('');
   const [alias, setAlias] = useState('');
-  const [edit, setEdit] = useState<{ name: string; taxId: string } | null>(null);
+  const [edit, setEdit] = useState<{ name: string; taxId: string; products: string } | null>(null);
   const load = useCallback(() => api('GET', `/suppliers/${id}`).then(setS).catch((e) => setError(e.message)), [id]);
   useEffect(() => { load(); api('GET', `/payments?supplierId=${id}&pageSize=100`).then(setPayments).catch(() => {}); }, [load, id]);
   useLiveRefresh(load);
@@ -30,17 +30,19 @@ export default function SupplierPage() {
           <Link href="/suppliers" className="muted text-sm">← Контрагенты</Link>
           <h1 className="text-xl font-semibold">{s.name} {s.status === 'ARCHIVED' && <span className="badge b-mute">объединён</span>}</h1>
           <p className="muted">{s.taxId ? `ИНН ${s.taxId}` : 'ИНН не указан'}{s.mergedInto && <> · объединён в <Link className="underline" href={`/suppliers/${s.mergedInto.id}`}>{s.mergedInto.name}</Link></>}</p>
+          {(s.products || s.goods?.length > 0) && <p className="text-sm mt-1" aria-label="Что продаёт"><span className="muted">Продаёт: </span>{[s.products, ...(s.goods ?? [])].filter(Boolean).join(' · ')}</p>}
         </div>
         <div className="flex gap-2 flex-wrap">
         {can('reports.view') && <Link className="btn" href={`/reports?report=supplier-statement&supplierId=${id}&supplierName=${encodeURIComponent(s.name)}`}>Акт сверки</Link>}
-        {manage && !edit && <button className="btn" onClick={() => setEdit({ name: s.name, taxId: s.taxId ?? '' })}>Изменить</button>}
+        {manage && !edit && <button className="btn" onClick={() => setEdit({ name: s.name, taxId: s.taxId ?? '', products: s.products ?? '' })}>Изменить</button>}
         </div>
       </div>
       {error && <p role="alert" className="b-err">{error}</p>}
       {edit && (
-        <form className="panel p-3 flex gap-2 flex-wrap items-end" onSubmit={(e) => { e.preventDefault(); act(async () => { await api('PATCH', `/suppliers/${id}`, { name: edit.name, taxId: edit.taxId || null }); setEdit(null); }); }}>
+        <form className="panel p-3 flex gap-2 flex-wrap items-end" onSubmit={(e) => { e.preventDefault(); act(async () => { await api('PATCH', `/suppliers/${id}`, { name: edit.name, taxId: edit.taxId || null, products: edit.products.trim() || null }); setEdit(null); }); }}>
           <label className="block space-y-1"><span className="muted text-xs">Название</span><input className="input w-96 block" value={edit.name} onChange={(e) => setEdit({ ...edit, name: e.target.value })} /></label>
           <label className="block space-y-1"><span className="muted text-xs">ИНН (9–14 цифр)</span><input className="input block" value={edit.taxId} pattern="\d{9,14}|" onChange={(e) => setEdit({ ...edit, taxId: e.target.value })} /></label>
+          <label className="block space-y-1 w-full"><span className="muted text-xs">Что продаёт (через запятую — по этим словам контрагента найдут в поиске)</span><input className="input w-full block" placeholder="краска, грунтовка, растворитель" value={edit.products} onChange={(e) => setEdit({ ...edit, products: e.target.value })} /></label>
           <button className="btn btn-primary">Сохранить</button><button type="button" className="btn" onClick={() => setEdit(null)}>Отмена</button>
         </form>)}
 

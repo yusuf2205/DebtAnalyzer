@@ -1,0 +1,10 @@
+[
+  {
+    "relation": ["delegate_permission/common.handle_all_urls"],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "uz.toppro.finance",
+      "sha256_cert_fingerprints": ["C3:98:BC:17:A9:19:6D:D6:DA:D1:15:23:F0:E2:87:FB:78:6F:EE:3F:CC:A1:63:56:09:F0:8F:2B:A6:1C:46:4B"]
+    }
+  }
+]

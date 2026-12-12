@@ -78,6 +78,7 @@ async function login(email: string, password: string): Promise<S & { status: num
 const post = (s: S, u: string) => s.agent.post(u).set('x-csrf-token', s.csrf);
 const put = (s: S, u: string) => s.agent.put(u).set('x-csrf-token', s.csrf);
 const get = (s: S, u: string) => s.agent.get(u);
+const s_patch = (s: S, u: string) => s.agent.patch(u).set('x-csrf-token', s.csrf);
 async function user(admin: S, email: string, who: { role?: string }, name?: string) {
   const c = await post(admin, '/api/users').send({ email, name: name ?? email.split('@')[0], ...who, password: PW });
   expect(c.status, JSON.stringify(c.body)).toBe(201);
@@ -289,5 +290,107 @@ describe('бот документов', () => {
     expect(c.supplier).toMatchObject({ taxId: '399000111' });
     expect(c.amount.toFixed(2)).toBe('100000000.00');
     expect(texts().at(-1)).toMatch(/Сколько оплачиваем/);
+  });
+});
+
+async function contractDocx(number: string, inn = '399000222') {
+  const zip = new JSZip();
+  zip.file('word/document.xml', `<w:document><w:body><w:p><w:r><w:t>ДОГОВОР ПОСТАВКИ № ${number}</w:t></w:r></w:p><w:p><w:r><w:t>от 01.12.2026 ООО "WEB SUPPLIER" ИНН ${inn}</w:t></w:r></w:p>` +
+    `<w:p><w:r><w:t>Общая сумма договора составляет 100 000 000 сум.</w:t></w:r></w:p><w:p><w:r><w:t>Порядок оплаты: 30% предоплата, оставшиеся 70% оплаты после поставки.</w:t></w:r></w:p></w:body></w:document>`);
+  return zip.generateAsync({ type: 'nodebuffer' });
+}
+
+describe('договор из файла на сайте', () => {
+  it('файл находит договор, прикрепляется к его «Документам» (без дублей), график — из файла; записка ссылается на файл', async () => {
+    const num = `WB-${uniq()}`;
+    const id = await contract(num, '100000000', '0');
+    const file = await contractDocx(num);
+    expect((await post(viewer, '/api/memos/read-file').attach('file', file, 'договор.docx')).status).toBe(403);
+    const r = await post(mgr, '/api/memos/read-file').attach('file', file, 'договор.docx');
+    expect(r.status, JSON.stringify(r.body)).toBe(201);
+    expect(r.body).toMatchObject({ contract: { id, number: num }, token: null, mismatch: [] });
+    expect(r.body.extracted.paymentTerms).toHaveLength(2);
+    const docs = await prisma.contractDocument.findMany({ where: { contractId: id, deletedAt: null } });
+    expect(docs).toEqual([expect.objectContaining({ id: r.body.documentId, filename: 'договор.docx' })]);
+    expect((await get(admin, `/api/contracts/${id}`)).body.documents).toHaveLength(1);
+    const s = (await get(mgr, `/api/memos/suggest?contractId=${id}`)).body;
+    expect(s.terms.map((t: any) => t.percent)).toEqual([30, 70]);
+    expect(s.documents).toEqual([{ id: r.body.documentId, filename: 'договор.docx' }]);
+    expect(s.options[0]).toMatchObject({ key: 'term', percent: '30' });
+
+    // Тот же файл ещё раз — второй копии в документах нет
+    const again = await post(mgr, '/api/memos/read-file').attach('file', file, 'договор (1).docx');
+    expect(again.body.documentId).toBe(r.body.documentId);
+    expect(await prisma.contractDocument.count({ where: { contractId: id, deletedAt: null } })).toBe(1);
+
+    // Записка: документ должен быть от этого договора
+    const other = await contract(`WB-${uniq()}`, '5000', '0');
+    expect((await post(mgr, '/api/memos').send({ contractId: other, option: 'rest', documentId: r.body.documentId })).status).toBe(400);
+    const m = await post(mgr, '/api/memos').send({ contractId: id, option: 'term', documentId: r.body.documentId });
+    expect(m.status, JSON.stringify(m.body)).toBe(201);
+    expect((await prisma.paymentMemo.findUniqueOrThrow({ where: { id: m.body.id } })).documentId).toBe(r.body.documentId);
+
+    // Файл к выбранному вручную договору с другим номером — предупреждение
+    const w = await post(mgr, '/api/memos/read-file').field('contractId', other).attach('file', file, 'x.docx');
+    expect(w.body.contract.id).toBe(other);
+    expect(w.body.mismatch.join(' ')).toMatch(new RegExp(`№${num}`));
+  });
+
+  it('договор не найден: файл ждёт выбора и прикрепляется к выбранному; чужой или повторный токен не работает', async () => {
+    const r = await post(mgr, '/api/memos/read-file').attach('file', await contractDocx(`NF-${uniq()}`), 'n.docx');
+    expect(r.status).toBe(201);
+    expect(r.body).toMatchObject({ contract: null, documentId: null, candidates: [] });
+    expect(r.body.token).toBeTruthy();
+    const id = await contract(`NF-${uniq()}`, '100000000', '0');
+    expect((await post(admin, '/api/memos/attach-file').send({ token: r.body.token, contractId: id })).status).toBe(400);   // чужой
+    const a = await post(mgr, '/api/memos/attach-file').send({ token: r.body.token, contractId: id });
+    expect(a.status, JSON.stringify(a.body)).toBe(201);
+    expect(a.body.contract.id).toBe(id);
+    expect(a.body.mismatch.join(' ')).toMatch(/№NF-/);
+    expect(await prisma.contractDocument.count({ where: { contractId: id, deletedAt: null } })).toBe(1);
+    expect((await post(mgr, '/api/memos/attach-file').send({ token: r.body.token, contractId: id })).status).toBe(400);   // повторно
+    expect((await post(mgr, '/api/memos/read-file').attach('file', Buffer.from('PK'), 'x.xlsx')).status).toBe(400);
+  });
+});
+
+describe('контрагенты: что продаёт', () => {
+  it('поиск по товару в любой форме слова: «краской» находит «краска» и «Товар» договоров', async () => {
+    const tag = uniq();
+    const sup = await post(admin, '/api/suppliers').send({ name: `ООО "PAINT ${tag}"` });
+    expect((await s_patch(admin, `/api/suppliers/${sup.body.id}`).send({ products: `краска ${tag}, грунтовка` })).status).toBe(200);
+    const c = await post(admin, '/api/contracts').send({ supplierId: sup.body.id, number: `P-${tag}`, goods: `Эмаль ПФ-115 ${tag}`, amount: '10', currency: 'UZS', openingPaid: '0' });
+    expect(c.status).toBe(201);
+    const find = async (q: string) => (await get(admin, `/api/suppliers?q=${encodeURIComponent(q)}`)).body.items.map((x: any) => x.id);
+    expect(await find(`краской ${tag}`)).toEqual([sup.body.id]);
+    expect(await find(`эмали ${tag}`)).toEqual([sup.body.id]);
+    expect(await find(`грунтовки ${tag}`)).toEqual([sup.body.id]);
+    expect(await find(`кирпич ${tag}`)).toEqual([]);
+    const row = (await get(admin, `/api/suppliers?q=${encodeURIComponent(`эмаль ${tag}`)}`)).body.items[0];
+    expect(row.goods[0]).toBe(`Эмаль ПФ-115 ${tag}`);
+    expect(row.goods).toContain('грунтовка');
+    expect((await get(admin, `/api/suppliers/${sup.body.id}`)).body).toMatchObject({ products: `краска ${tag}, грунтовка`, goods: [`Эмаль ПФ-115 ${tag}`] });
+  });
+});
+
+describe('мгновенные обновления', () => {
+  it('поток событий сообщает версию данных и присылает новую после изменения', async () => {
+    const got: string[] = [];
+    let req: any;
+    const done = new Promise<void>((resolve, reject) => {
+      req = admin.agent.get('/api/sheet-sync/stream').buffer(false).parse((res, cb) => {
+        expect(res.headers['content-type']).toMatch(/text\/event-stream/);
+        res.on('data', (ch: Buffer) => {
+          for (const m of ch.toString().matchAll(/data: (\d+)/g)) got.push(m[1]!);
+          if (got.length === 1) prisma.auditLog.create({ data: { action: 'test.live', entity: 'Test' } }).then(() => undefined, reject);   // любое изменение пишет в журнал
+          if (got.length >= 2) { resolve(); (res as any).destroy(); }
+        });
+        res.on('error', () => undefined); res.on('close', () => cb(null, null));
+      });
+      req.end(() => undefined);
+      setTimeout(() => reject(new Error(`нет событий: ${got.join(',')}`)), 8000);
+    });
+    await done;
+    expect(Number(got[1])).toBeGreaterThan(Number(got[0]));
+    expect((await request(app.getHttpServer()).get('/api/sheet-sync/stream').timeout(3000)).status).toBe(401);
   });
 });

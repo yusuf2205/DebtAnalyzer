@@ -1,6 +1,7 @@
 'use client';
 import Link from 'next/link';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { useLiveRefresh } from '@/lib/live';
 import { api, money } from '@/lib/api';
 import { useSession } from '@/lib/session';
 import { ContractPicker, CURRENCIES, type PickedContract } from '@/lib/ui';
@@ -70,6 +71,7 @@ function Statement({ id, onChanged }: { id: string; onChanged: () => void }) {
   const [filter, setFilter] = useState('UNMATCHED');
   const load = useCallback(() => api<Detail>('GET', `/bank/statements/${id}`).then(setX), [id]);
   useEffect(() => { load(); }, [load]);
+  useLiveRefresh(load);
   if (!x) return <p className="muted">Загрузка…</p>;
   const done = () => { load(); onChanged(); };
   const shown = x.lines.filter((l) => !filter || l.status === filter);
@@ -105,6 +107,7 @@ export default function BankPage() {
   const fileRef = useRef<HTMLInputElement>(null);
   const load = useCallback(() => api<{ items: St[] }>('GET', '/bank/statements').then((r) => { setItems(r.items); setOpen((o) => o ?? r.items[0]?.id ?? null); }).catch((e) => setError(e.message)), []);
   useEffect(() => { load(); }, [load]);
+  useLiveRefresh(load);
   const upload = async (file: File) => {
     setBusy(true); setError(''); setMsg('');
     try {

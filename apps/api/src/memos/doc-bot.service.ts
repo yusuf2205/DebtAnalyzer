@@ -240,8 +240,8 @@ export class DocBotService {
     // Документ — к договору; график — в договор, если его там ещё нет
     let documentId = st.documentId ?? null;
     if (st.file && !documentId) {
-      const doc = await this.prisma.contractDocument.create({ data: { contractId: c.id, ...st.file, uploadedById: userId } });
-      documentId = doc.id;
+      const u = await this.prisma.user.findUnique({ where: { id: userId }, select: { email: true } });
+      documentId = (await this.memos.attachDocument(c.id, st.file, st.extracted ?? null, userId, u?.email ?? '', 'doc-bot')).id;
     }
     if (st.extracted?.paymentTerms?.length) { await this.memos.rememberTerms(c.id, st.extracted.paymentTerms); }
     const fresh = st.extracted?.paymentTerms?.length && !g.terms.length ? await this.memos.contractState(c.id) : s;

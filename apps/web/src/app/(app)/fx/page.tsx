@@ -1,5 +1,6 @@
 'use client';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useLiveRefresh } from '@/lib/live';
 import { api, money } from '@/lib/api';
 import { useSession } from '@/lib/session';
 
@@ -16,6 +17,7 @@ export default function FxPage() {
   const formRef = useRef<HTMLFormElement>(null);
   const load = () => api<any[]>('GET', '/fx/rates').then(setRates).catch((e) => setError(e.message));
   useEffect(() => { load(); }, []);
+  useLiveRefresh(load);
   const act = async (fn: () => Promise<any>, ok?: string) => { setError(''); setNotice(''); try { await fn(); await load(); if (ok) setNotice(ok); } catch (e) { setError((e as Error).message); } };
   const askDate = (r: any) => (r.effectiveDate ? undefined : (prompt('У курса нет даты. Укажите дату действия (ГГГГ-ММ-ДД):') ?? null));
   const manage = can('fx.manage');

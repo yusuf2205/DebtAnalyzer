@@ -5,6 +5,8 @@ import { createContext, useCallback, useContext, useEffect, useState, type React
 import { api, ApiError, setCsrf, type Me } from './api';
 
 interface Ctx { me: Me | null; loading: boolean; can: (p: Permission) => boolean; logout: () => Promise<void>; refresh: () => Promise<void> }
+/** Страницы без входа: вход и «Установить приложение» (ссылку можно переслать сотруднику до первого входа). */
+const PUBLIC_PATHS = ['/login', '/install'];
 const SessionCtx = createContext<Ctx>(null as unknown as Ctx);
 export const useSession = () => useContext(SessionCtx);
 
@@ -25,7 +27,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     } finally { setLoading(false); }
   }, [path, router]);
 
-  useEffect(() => { if (path === '/login') { setLoading(false); return; } refresh(); }, [refresh, path]);
+  useEffect(() => { if (PUBLIC_PATHS.includes(path)) { setLoading(false); return; } refresh(); }, [refresh, path]);
 
   const logout = useCallback(async () => { try { await api('POST', '/auth/logout'); } catch {} setMe(null); router.replace('/login'); }, [router]);
   const value: Ctx = { me, loading, can: (p) => !!me && me.permissions.includes(p), logout, refresh };

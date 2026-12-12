@@ -2,6 +2,7 @@
 import Link from 'next/link';
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { ROLE_LABELS, type Role } from '@pf/shared';
+import { useLiveRefresh } from '@/lib/live';
 import { api } from '@/lib/api';
 import { useSession } from '@/lib/session';
 
@@ -19,6 +20,7 @@ export default function UsersPage() {
   const [f, setF] = useState({ email: '', name: '', role: 'VIEWER', password: '' });
   const load = () => Promise.all([api<any[]>('GET', '/users'), api<RolesList>('GET', '/roles')]).then(([u, r]) => { setUsers(u); setRolesList(r); }).catch((e) => setError(e.message));
   useEffect(() => { load(); }, []);
+  useLiveRefresh(load);
   const act = async (fn: () => Promise<any>) => { setError(''); try { await fn(); await load(); } catch (e) { setError((e as Error).message); } };
   const manage = can('users.manage');
   const isSuper = me?.role === 'SUPER_ADMIN';

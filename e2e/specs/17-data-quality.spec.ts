@@ -43,8 +43,12 @@ test.describe('Качество данных, установка приложе�
     await expect(page.getByRole('button', { name: 'Разобрано' })).toHaveCount(0);
     const install = page.getByRole('complementary').getByRole('button', { name: 'Установить приложение' });
     await expect(install).toBeVisible();
+    // Windows: сама выбирает установщик для Windows, скачивает его в новой вкладке и показывает шаги; система остаётся открытой
+    const tab = ctx.waitForEvent('page');
     await install.click();
-    await expect(page.getByRole('dialog', { name: 'Установить приложение' })).toContainText(/Chrome|Safari/);
+    expect((await tab).url()).toContain('ProcurementFinance-Setup.exe');
+    await expect(page.getByRole('dialog', { name: 'Установить приложение' })).toContainText(/Скачивание приложения для Windows началось/);
+    await expect(page).toHaveURL(/\/data-quality/);
     await ctx.close();
   });
 
