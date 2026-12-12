@@ -54,4 +54,23 @@ test.describe('Форма договора, фильтр «оплачено/до
     await expect(row).toContainText('654 667 200');
     await m.ctx.close();
   });
+
+  test('технические настройки скрыты от сотрудников: нет «Google Sheets» в меню и названий ключей сервера', async ({ browser }) => {
+    const m = await loginAs(browser, 'manager');
+    await m.page.goto('/memos');
+    await expect(m.page.getByRole('heading', { name: 'Telegram-бот документов' })).toBeVisible();
+    await expect(m.page.getByText(/DOC_BOT_TOKEN|ANTHROPIC_API_KEY|RUNBOOK/)).toHaveCount(0);
+    await expect(m.page.getByRole('navigation', { name: 'Разделы' }).getByRole('link', { name: 'Google Sheets' })).toHaveCount(0);
+    await m.page.goto('/google');
+    await expect(m.page.getByText('Подключение таблиц и Google Drive настраивает администратор.')).toBeVisible();
+    await expect(m.page.getByRole('button', { name: 'Проверить доступ' })).toHaveCount(0);
+    await m.ctx.close();
+
+    const a = await loginAs(browser, 'admin');
+    await a.page.goto('/google');
+    await expect(a.page.getByRole('heading', { name: /Google-аккаунт/ })).toBeVisible();
+    await expect(a.page.getByRole('heading', { name: '2. Добавить таблицу' })).toBeVisible();
+    await expect(a.page.getByRole('navigation', { name: 'Разделы' }).getByRole('link', { name: 'Google Sheets' })).toBeVisible();
+    await a.ctx.close();
+  });
 });

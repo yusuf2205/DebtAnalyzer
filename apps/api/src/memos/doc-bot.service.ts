@@ -6,6 +6,7 @@ import { storeBuffer } from '../common/documents';
 import { loadConfig, type Config } from '../config';
 import { PrismaService } from '../prisma/prisma.service';
 import { extractContract, type Extracted, type FileKind } from './contract-extract';
+import { DEFAULT_WEEK_BOUNDS, validateBounds, weekOfDate, weekRange, type Week, type WeekBounds } from '@pf/shared';
 import { fmtAmount, fmtDateRu, fmtPercent, shownContractNo } from './memo-format';
 import { MEMO_MAX_LINES, MemosService, type MemoChoice } from './memos.service';
 
@@ -37,7 +38,33 @@ interface ChatState {
 const KINDS: Record<string, { kind: FileKind; name: string }> = {
   pdf: { kind: 'pdf', name: 'pdf' }, docx: { kind: 'docx', name: 'docx' }, jpg: { kind: 'image', name: 'jpg' }, jpeg: { kind: 'image', name: 'jpg' }, png: { kind: 'image', name: 'png' },
 };
-const HELP = 'Пришлите договор (PDF, Word .docx или фото/скан) — я найду его в реестре, посчитаю, сколько платить, и подготовлю служебную записку на оплату.\nМожно просто написать номер договора, например: 1241Ш\n/me — мои ФИО, телефон и номер записок';
+const HELP = [
+  'Пришлите договор (PDF, Word .docx или фото/скан) — я найду его в реестре, посчитаю, сколько платить, и подготовлю служебную записку на оплату.',
+  'Можно просто написать номер договора, например: 1241Ш',
+  '',
+  'Команды:',
+  '/find текст — найти договор по номеру, поставщику, ИНН или товару',
+  '/debt поставщик — долг поставщику по валютам (без названия — общий долг)',
+  '/week — что запланировано к оплате на эту неделю (/week next — на следующую)',
+  '/memos — мои последние служебные записки и их статус',
+  '/me — мои ФИО, телефон и номер записок',
+  '/cancel — отменить текущее действие',
+].join('\n');
+
+/** Меню команд в Telegram (кнопка «Меню» рядом с полем ввода). */
+export const BOT_COMMANDS = [
+  { command: 'find', description: 'Найти договор: номер, поставщик, ИНН, товар' },
+  { command: 'debt', description: 'Долг поставщику (без названия — общий)' },
+  { command: 'week', description: 'Платежи по плану на эту неделю' },
+  { command: 'memos', description: 'Мои служебные записки' },
+  { command: 'me', description: 'Мои ФИО, телефон, номер записок' },
+  { command: 'cancel', description: 'Отменить текущее действие' },
+  { command: 'help', description: 'Что умеет бот' },
+];
+const MONTHS_GEN = ['января', 'февраля', 'марта', 'апреля', 'мая', 'июня', 'июля', 'августа', 'сентября', 'октября', 'ноября', 'декабря'];
+const MEMO_STATUS: Record<string, string> = { ACTIVE: 'действует', CANCELLED: 'отменена' };
+const tashkentToday = () => new Intl.DateTimeFormat('en-CA', { timeZone: process.env.APP_TZ || 'Asia/Tashkent', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+type BotUser = { id: string; email: string; name: string; permissions: readonly string[] };
 
 /**
  * Бот документов (отдельный Telegram-бот, DOC_BOT_TOKEN): сотрудник присылает договор — бот читает его, находит договор
@@ -109,6 +136,7 @@ export class DocBotService {
     if (!this.configured()) return;
     this.log.log('бот документов запущен');
     try { await this.api('deleteWebhook', { drop_pending_updates: false }); } catch (e) { this.log.warn((e as Error).message); }
+    try { await this.api('setMyCommands', { commands: BOT_COMMANDS }); } catch (e) { this.log.warn((e as Error).message); }
     while (!this.stopped) {
       try { await this.pollOnce(25); }
       catch (e) { this.log.warn((e as Error).message); await new Promise((r) => setTimeout(r, 5000)); }
@@ -170,6 +198,8 @@ export class DocBotService {
       if (u.message?.document || u.message?.photo) return await this.onFile(chatId, user, u.message);
       if (text === '/start' || text === '/help') return await this.send(chatId, `Здравствуйте, ${user.name}!\n${HELP}`);
       if (text === '/cancel') { await this.setState(chatId, { step: 'idle' }); return await this.send(chatId, 'Отменено.'); }
+      const cmd = /^\/(find|debt|week|memos)(?:@\w+)?(?:\s+([\s\S]*))?$/i.exec(text);
+      if (cmd) return await this.command(chatId, user, cmd[1]!.toLowerCase(), (cmd[2] ?? '').trim());
       if (text) return await this.onText(chatId, user, text);
     } catch (e) {
       const m = e instanceof HttpException ? (typeof e.getResponse() === 'object' ? (e.getResponse() as { message?: string }).message ?? e.message : e.message) : 'Внутренняя ошибка — попробуйте ещё раз.';
@@ -316,6 +346,11 @@ export class DocBotService {
       await this.send(chatId, `Договор №${shownContractNo(c.number)} создан в реестре (проверьте его в приложении).`);
       return this.choose(chatId, { ...st, contractId: c.id }, user.id);
     }
+    if (data.startsWith('memo:')) {
+      const id = data.slice(5);
+      if (!/^[0-9a-f-]{36}$/i.test(id)) return;
+      return this.choose(chatId, { step: 'idle', contractId: id }, user.id);
+    }
     if (data.startsWith('add:')) {
       const memoId = data.slice(4);
       const m = /^[0-9a-f-]{36}$/i.test(memoId) ? await this.prisma.paymentMemo.findUnique({ where: { id: memoId }, select: { id: true, number: true, status: true, createdById: true, _count: { select: { lines: true } } } }) : null;
@@ -335,6 +370,77 @@ export class DocBotService {
       return this.createMemo(chatId, user, st, { option: key });
     }
     return this.send(chatId, 'Эта кнопка уже не действует — пришлите договор ещё раз.');
+  }
+
+  // ───────── Команды: поиск, долг, неделя, мои записки ─────────
+
+  private async command(chatId: number, user: BotUser, cmd: string, arg: string) {
+    const deny = (perm: string) => !user.permissions.includes(perm);
+    if (cmd === 'find') {
+      if (deny('contracts.view')) return this.send(chatId, 'У вашей роли нет права смотреть договоры.');
+      if (arg.length < 2) return this.send(chatId, 'Напишите, что искать: /find 1241Ш или /find Sharif или /find арматура');
+      const all = (await this.memos.botSearch(arg)).sort((a, b) => Number(Number(b.debt) > 0) - Number(Number(a.debt) > 0));
+      if (!all.length) return this.send(chatId, `По «${arg}» ничего не нашлось.`);
+      const shown = all.slice(0, 8);
+      const lines = [`🔎 «${arg}»: найдено ${all.length}${all.length > shown.length ? `, показаны ${shown.length} (сначала с долгом)` : ''}`];
+      shown.forEach((c, i) => {
+        lines.push('', `${i + 1}) №${shownContractNo(c.number) || '—'}${c.contractDate ? ` от ${fmtDateRu(c.contractDate.toISOString().slice(0, 10))}` : ''} · ${c.supplier.name}`);
+        if (c.goods) lines.push(`   ${c.goods.slice(0, 80)}`);
+        lines.push(`   Сумма ${fmtAmount(c.amount)} · оплачено ${fmtAmount(c.paid)} · ${Number(c.debt) > 0 ? `долг ${fmtAmount(c.debt)}` : 'оплачен полностью'} ${c.currency}`);
+        const url = this.memos.appUrl(`/contracts/${c.id}`);
+        if (url) lines.push(`   🔗 ${url}`);
+      });
+      const buttons: Button[][] = shown.filter((c) => Number(c.debt) > 0).map((c) => [{ text: `📝 Записка: №${shownContractNo(c.number).slice(0, 20)} · ${c.supplier.name.slice(0, 25)}`, callback_data: `memo:${c.id}` }]);
+      return this.send(chatId, lines.join('\n'), buttons.length ? buttons : undefined);
+    }
+    if (cmd === 'debt') {
+      if (deny('contracts.view')) return this.send(chatId, 'У вашей роли нет права смотреть договоры.');
+      if (arg && arg.length < 2) return this.send(chatId, 'Напишите название поставщика: /debt Sharif');
+      const list = (await this.memos.botSearch(arg || null)).filter((c) => Number(c.debt) > 0);
+      if (!list.length) return this.send(chatId, arg ? `По «${arg}» долга нет (или поставщик не найден).` : 'Долгов нет.');
+      const byCur = new Map<string, number>();
+      for (const c of list) byCur.set(c.currency, (byCur.get(c.currency) ?? 0) + Number(c.debt));
+      const sups = new Map<string, { name: string; n: number; cur: Map<string, number> }>();
+      for (const c of list) {
+        const s = sups.get(c.supplier.id) ?? { name: c.supplier.name, n: 0, cur: new Map() };
+        s.n++; s.cur.set(c.currency, (s.cur.get(c.currency) ?? 0) + Number(c.debt)); sups.set(c.supplier.id, s);
+      }
+      const fmtCur = (m: Map<string, number>) => [...m].map(([k, v]) => `${fmtAmount(v.toFixed(2))} ${k}`).join(' + ');
+      const top = [...sups.values()].sort((a, b) => b.n - a.n).slice(0, arg ? 10 : 0);
+      const lines = [arg ? `💰 Долг по «${arg}»: ${fmtCur(byCur)}` : `💰 Общий долг: ${fmtCur(byCur)}`, `Договоров с долгом: ${list.length}${arg ? '' : `, поставщиков: ${sups.size}`}`];
+      for (const s of top) lines.push('', `${s.name} — ${fmtCur(s.cur)} (договоров: ${s.n})`);
+      if (arg) lines.push('', `Подробно по договорам: /find ${arg}`);
+      return this.send(chatId, lines.join('\n'));
+    }
+    if (cmd === 'week') {
+      if (deny('plans.view')) return this.send(chatId, 'У вашей роли нет права смотреть календарь платежей.');
+      const raw = (await this.prisma.appSetting.findUnique({ where: { key: 'weekBounds' } }))?.value as WeekBounds | undefined;
+      const b = raw && !validateBounds(raw) ? raw : DEFAULT_WEEK_BOUNDS;
+      let w = weekOfDate(tashkentToday(), b);
+      if (/^(next|след)/i.test(arg)) w = w.week < 4 ? { ...w, week: (w.week + 1) as Week } : w.month < 12 ? { year: w.year, month: w.month + 1, week: 1 } : { year: w.year + 1, month: 1, week: 1 };
+      const r = weekRange(w.year, w.month, w.week, b);
+      const head = `📅 W${w.week} ${MONTHS_GEN[w.month - 1]} ${w.year} (${r.from}–${r.to})`;
+      const plans = await this.memos.botWeek(w.year, w.month, w.week);
+      if (!plans.length) return this.send(chatId, `${head}: платежей по плану нет.`);
+      const byCur = new Map<string, number>();
+      for (const p of plans) byCur.set(p.currency, (byCur.get(p.currency) ?? 0) + Number(p.amount));
+      const lines = [`${head}: платежей ${plans.length}`, `Итого: ${[...byCur].map(([k, v]) => `${fmtAmount(v.toFixed(2))} ${k}`).join(' + ')}`, ''];
+      plans.slice(0, 25).forEach((p, i) => lines.push(`${i + 1}) ${p.supplier} · №${shownContractNo(p.number) || '—'} — ${fmtAmount(p.amount)} ${p.currency}${p.note ? ` (${p.note.slice(0, 40)})` : ''}`));
+      if (plans.length > 25) lines.push(`… и ещё ${plans.length - 25} — в «Календаре платежей»`);
+      const url = this.memos.appUrl('/calendar');
+      if (url) lines.push('', `🔗 ${url}`);
+      return this.send(chatId, lines.join('\n'));
+    }
+    // memos
+    const ms = await this.memos.botMyMemos(user.id);
+    if (!ms.length) return this.send(chatId, 'У вас ещё нет служебных записок. Пришлите договор — подготовлю первую.');
+    const lines = ['🗂 Ваши последние записки:'];
+    for (const m of ms) {
+      lines.push('', `${m.status === 'CANCELLED' ? '✖' : m.requestStatus === 'PAID' ? '✅' : '🕓'} ${m.number} от ${fmtDateRu(m.memoDate.toISOString().slice(0, 10))} — ${m.totals.map((t) => `${fmtAmount(t.amount)} ${t.currency}`).join(' + ')}`);
+      lines.push(`   ${m.supplier} · №${shownContractNo(m.contractNo) || '—'}${m.lines > 1 ? ` и ещё договоров: ${m.lines - 1}` : ''}`);
+      lines.push(`   ${m.status === 'ACTIVE' ? `заявка: ${REQ_STATUS[m.requestStatus ?? ''] ?? '—'}` : MEMO_STATUS[m.status] ?? m.status} · 🖨 ${m.url}`);
+    }
+    return this.send(chatId, lines.join('\n'));
   }
 
   // ───────── Данные сотрудника: спрашиваются один раз, перед первой запиской ─────────

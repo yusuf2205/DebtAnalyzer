@@ -70,6 +70,10 @@ export class SheetPushService {
       return { total: list.reduce((a, p) => a.plus(p.signedAmount?.toString() ?? 0), dec(c.openingPaid.toString())), ids: list.map((p) => p.id) };
     };
 
+    // Таблиц может быть несколько: новый договор из приложения добавляется строкой только в одну — основную
+    // (первую подключённую с записью), иначе он появился бы в каждой таблице.
+    const primary = await this.prisma.googleSource.findFirst({ where: { writeBack: true }, orderBy: { createdAt: 'asc' }, select: { id: true } });
+    const mayAppend = primary?.id === src.id;
     const writes: Write[] = [];
     const used = new Set<ParsedRow>();
     const append: (typeof contracts) = [];
@@ -81,7 +85,7 @@ export class SheetPushService {
         const keys = new Set(c.supplier.aliases.map((a) => a.exactKey));
         row = res.rows.find((r) => !used.has(r) && r.supplierExactKey && keys.has(r.supplierExactKey) && r.contractNoRaw === c.number && sameMoney(r.amount, c.amount.toString()) && r.currency === c.currency);
       }
-      if (!row) { if (c.sourceBatchId === null && src.writeBackAt && c.createdAt >= src.writeBackAt) append.push(c); continue; }   // только созданные ПОСЛЕ включения записи
+      if (!row) { if (mayAppend && c.sourceBatchId === null && src.writeBackAt && c.createdAt >= src.writeBackAt) append.push(c); continue; }   // только созданные ПОСЛЕ включения записи и только в основную таблицу
       used.add(row);
       const w = (key: keyof NonNullable<LayoutMapping['fields']>, label: string, value: string | number | null, extra?: Partial<Write>) => {
         const col = layout.fields[key];

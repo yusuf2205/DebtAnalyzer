@@ -20,7 +20,7 @@ export const NAV: NavEntry[] = [
   { href: '/reports', label: 'Отчёты', perm: 'reports.view', icon: 'reports', group: 'Контроль' },
   { href: '/data-quality', label: 'Качество данных', perm: 'import.view', icon: 'check', group: 'Контроль' },
   { href: '/imports', label: 'Импорт', perm: 'import.view', icon: 'import', group: 'Данные' },
-  { href: '/google', label: 'Google Sheets', perm: 'import.view', icon: 'sheet', group: 'Данные' },
+  { href: '/google', label: 'Google Sheets', perm: 'integrations.manage', icon: 'sheet', group: 'Данные' },
   { href: '/sheet-changes', label: 'Изменения из Google', perm: 'sheets.changes', icon: 'sheet', group: 'Данные' },
   { href: '/fx', label: 'Курсы валют', perm: 'fx.view', icon: 'fx', group: 'Данные' },
   { href: '/users', label: 'Пользователи', perm: 'users.view', icon: 'users', group: 'Администрирование' },

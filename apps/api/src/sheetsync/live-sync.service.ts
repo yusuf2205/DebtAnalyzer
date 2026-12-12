@@ -74,11 +74,16 @@ export class LiveSyncService {
       const supByKey = new Map(aliases.map((a) => [a.exactKey, a.supplierId]));
       const usedIds = new Set([...matched.values()].map((c) => c.id));
       const candidates = await this.prisma.contract.findMany({ where: { status: 'ACTIVE', id: { notIn: [...usedIds] }, supplierId: { in: [...new Set(supByKey.values())] } }, include: { supplier: { select: { name: true } } } });
+      // «Та же строка» имеет смысл только внутри одной таблицы: договор из другой подключённой таблицы с тем же номером строки не трогаем
+      const batchIds = [...new Set(candidates.map((c) => c.sourceBatchId).filter(Boolean) as string[])];
+      const batchSrc = new Map((await this.prisma.importBatch.findMany({ where: { id: { in: batchIds } }, select: { id: true, sourceId: true } })).map((b) => [b.id, b.sourceId]));
+      const single = (await this.prisma.googleSource.count()) <= 1;
+      const sameTable = (bid: string) => { if (single) return true; const sid = batchSrc.get(bid); return sid === src.id || (sid === null && bid === base?.id); };
       for (const r of [...unmatched]) {
         const sup = supByKey.get(r.supplierExactKey!);
         if (!sup) continue;
         const hit = candidates.find((c) => !usedIds.has(c.id) && c.supplierId === sup && (
-          (c.sourceBatchId !== null && c.sourceRow === r.rowNumber) ||                                                         // строку переименовали (номер/товар): прежний ключ договора среди строк таблицы уже не найден
+          (c.sourceBatchId !== null && c.sourceRow === r.rowNumber && sameTable(c.sourceBatchId)) ||                                                         // строку переименовали (номер/товар): прежний ключ договора среди строк таблицы уже не найден
           (c.sourceBatchId === null && c.number === r.contractNoRaw && sameMoney(c.amount.toString(), r.amount) && c.currency === r.currency)  // договор создан в приложении и записан в таблицу
         ));
         if (!hit) continue;

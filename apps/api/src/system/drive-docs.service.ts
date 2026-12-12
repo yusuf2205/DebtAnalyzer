@@ -25,6 +25,18 @@ export class DriveDocsService {
 
   static url(fileId: string) { return `https://drive.google.com/file/d/${fileId}/view`; }
 
+  static folderUrl(id: string) { return `https://drive.google.com/drive/folders/${id}`; }
+
+  /** Для страницы «Google Sheets»: где лежат копии договоров и сколько ещё не отправлено. */
+  async overview() {
+    const st = await this.state();
+    const [sent, pending] = await Promise.all([
+      this.prisma.contractDocument.count({ where: { deletedAt: null, driveFileId: { not: null } } }),
+      this.prisma.contractDocument.count({ where: { deletedAt: null, driveFileId: null } }),
+    ]);
+    return { folderUrl: st.rootId ? DriveDocsService.folderUrl(st.rootId) : null, owner: st.owner ?? null, sent, pending };
+  }
+
   /** Подключён ли Google с доступом к Drive (то же подключение, что для резервных копий). */
   async connected() { return !!(await this.backup.credential()); }
 

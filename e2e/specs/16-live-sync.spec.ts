@@ -45,7 +45,7 @@ test.describe('Живая синхронизация: обновление эк�
   test('страница Google Sheets: режимы синхронизации и запись описаны, права записи не требуются для чтения', async ({ browser }) => {
     const a = await loginAs(browser, 'admin');
     await a.page.goto('/google');
-    await expect(a.page.getByText(/По умолчанию таблица не изменяется/)).toBeVisible();
+    await expect(a.page.getByText(/Три шага: подключить Google-аккаунт/)).toBeVisible();
     await a.ctx.close();
   });
 });

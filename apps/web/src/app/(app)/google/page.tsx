@@ -63,27 +63,51 @@ function GooglePage() {
     if (r.status === 'CHANGES' && r.batchId) location.href = `/imports/${r.batchId}`; else setNotice('Таблица не изменилась с прошлой синхронизации');
   });
 
+  const enableWrite = (id: string) => run(`ew-${id}`, async () => {
+    await api('POST', `/google/sources/${id}/enable-write`); load();
+    setNotice('Запись в таблицу включена: правки приложения и новые договоры будут появляться в таблице в течение минуты');
+  });
+  const setBackup = (enabled: boolean) => run('backup', async () => { await api('PUT', '/system/drive', { enabled, keepDays: 60 }); load(); setNotice(enabled ? 'Резервные копии в Google Drive включены (раз в сутки)' : 'Резервные копии в Google Drive выключены'); });
+
+  if (!manage) return <div className="space-y-2 max-w-3xl"><h1 className="text-xl font-semibold">Google Sheets</h1><p className="muted">Подключение таблиц и Google Drive настраивает администратор. Данные из таблицы приходят в приложение сами.</p></div>;
+
+  const conn = status?.connection;
+  const ready = !!(status?.oauthConfigured && conn?.canWrite && conn?.canDrive);
+  const drive = status?.drive;
   return (
     <div className="space-y-4 max-w-5xl">
-      <div><h1 className="text-xl font-semibold">Google Sheets</h1>
-        <p className="muted">Вставьте ссылку на таблицу — система будет читать из неё данные. По умолчанию таблица не изменяется: запись в неё включается отдельно, и только если вы дали на это разрешение. Новые данные сначала показываются как предпросмотр изменений и применяются только после вашего подтверждения.</p></div>
+      <div><h1 className="text-xl font-semibold">Google Sheets и Google Drive</h1>
+        <p className="muted">Три шага: подключить Google-аккаунт → добавить таблицы ссылкой → всё остальное приложение делает само: читает таблицы, пишет в них правки, хранит копии договоров в Google Drive.</p></div>
       {error && <p role="alert" className="b-err">{error}</p>}
       {notice && <p className="b-ok">{notice}</p>}
 
+      <section className="panel p-4 space-y-2">
+        <h2 className="font-semibold">{ready ? '✅' : '1.'} Google-аккаунт</h2>
+        {!status ? <p className="muted text-sm">Загрузка…</p>
+          : !status.oauthConfigured ? <OauthSetup redirectUri={status.redirectUri ?? null} />
+          : conn
+            ? <div className="flex gap-3 items-center flex-wrap"><span>Подключён: <b>{conn.email ?? 'аккаунт Google'}</b> <span className="muted text-xs">({conn.canWrite ? 'чтение и запись таблиц' : 'только чтение таблиц'}{conn.canDrive ? ', копии в Google Drive' : ''})</span></span>
+                {(!conn.canWrite || !conn.canDrive) && <button className="btn btn-primary" onClick={() => connect(true)}>Разрешить запись в таблицы и копии в Drive</button>}
+                <button className="btn" onClick={() => confirm('Отключить Google-аккаунт?') && run('disc', async () => { await api('POST', '/google/oauth/disconnect'); load(); })}>Отключить</button></div>
+            : <div className="space-y-1"><button className="btn btn-primary" onClick={() => connect(true)}>Подключить Google</button>
+                <p className="muted text-xs">Войдите аккаунтом, у которого есть доступ к таблицам. Приложение получит право читать и записывать таблицы и хранить свои файлы в своей папке на Google Drive (к остальному Диску доступа нет).</p></div>}
+      </section>
+
       {manage && (
         <section className="panel p-4 space-y-3">
-          <h2 className="font-semibold">Подключить таблицу</h2>
+          <h2 className="font-semibold">2. Добавить таблицу</h2>
+          <p className="muted text-sm">Вставьте ссылку на Google Таблицу. Таблиц может быть несколько — каждая добавляется так же. Новые договоры, созданные в приложении, записываются в первую таблицу с включённой записью.</p>
           <div className="flex gap-2 flex-wrap">
             <input className="input flex-1 min-w-72" placeholder="https://docs.google.com/spreadsheets/d/…" value={url} onChange={(e) => { setUrl(e.target.value); setInsp(null); }} />
             <button className="btn btn-primary" disabled={busy === 'inspect' || url.trim().length < 10} onClick={inspect}>{busy === 'inspect' ? 'Проверка…' : 'Проверить доступ'}</button>
           </div>
-          <p className="muted text-xs">Доступ: если у таблицы включено «Все, у кого есть ссылка → Читатель», ключи не нужны. Закрытую таблицу можно читать через подключённый Google-аккаунт (только чтение).</p>
+          <p className="muted text-xs">Подойдёт любая таблица, к которой есть доступ у подключённого аккаунта, или открытая по ссылке.</p>
 
           {needAuth && (
             <div className="panel p-3" style={{ borderColor: 'var(--pending)' }}>
               {status?.oauthConfigured
                 ? <><b className="b-warn">Таблица закрыта</b><p className="text-sm">Подключите Google-аккаунт, у которого есть доступ к этой таблице, и повторите проверку.</p><button className="btn mt-2" onClick={() => connect(false)}>Подключить Google-аккаунт</button></>
-                : <><b className="b-warn">Таблица закрыта, а вход через Google на сервере не настроен</b><p className="text-sm">Либо откройте таблицу по ссылке («Все, у кого есть ссылка → Читатель»), либо администратор должен задать GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET / GOOGLE_REDIRECT_URI / TOKEN_ENCRYPTION_KEY (см. docs/RUNBOOK.md).</p></>}
+                : <><b className="b-warn">Таблица закрыта, а Google-аккаунт ещё не подключён</b><p className="text-sm">Выполните шаг 1 или откройте таблицу по ссылке («Все, у кого есть ссылка → Читатель»).</p></>}
             </div>)}
 
           {insp && (
@@ -117,7 +141,9 @@ function GooglePage() {
                 <td>{dt(s.lastSyncAt)}</td><td>{s.autoSync ? dt(s.nextSyncAt) : <span className="muted">вручную</span>}</td>
                 <td className="text-xs">{c ? <>+{c.added} новых · {c.changed} изм.{c.paidChanged ? <b className="b-warn"> ({c.paidChanged} по «Оплачено»)</b> : null} · −{c.removed}{c.blocked ? <span className="b-err"> · {c.blocked} заблокировано</span> : null}</> : '—'}
                   {s.lastBatchId && s.lastBatchStatus === 'ANALYZED' && <div><Link className="underline b-warn" href={`/imports/${s.lastBatchId}`}>Проверить и применить →</Link></div>}</td>
-                <td className="whitespace-nowrap">{can('import.run') && <button className="btn" disabled={!!busy || s.syncing} onClick={() => syncNow(s.id)}>{busy === `sync-${s.id}` ? '…' : 'Синхронизировать'}</button>}{' '}
+                <td className="whitespace-nowrap">{s.writeBack ? <span className="badge b-ok" title="Правки приложения записываются в таблицу">запись в таблицу ✓</span>
+                    : conn?.canWrite ? <button className="btn btn-primary" disabled={!!busy} onClick={() => enableWrite(s.id)}>{busy === `ew-${s.id}` ? '…' : 'Включить запись в таблицу'}</button> : null}{' '}
+                  {can('import.run') && <button className="btn" disabled={!!busy || s.syncing} onClick={() => syncNow(s.id)}>{busy === `sync-${s.id}` ? '…' : 'Синхронизировать'}</button>}{' '}
                   {manage && <>
                     <button className="btn" onClick={() => run('auto', async () => { await api('PATCH', `/google/sources/${s.id}`, { autoSync: !s.autoSync }); load(); })}>{s.autoSync ? 'Выкл. авто' : 'Вкл. авто'}</button>{' '}
                     <button className="btn" onClick={() => confirm('Удалить источник? Уже сохранённые договоры останутся.') && run('del', async () => { await api('DELETE', `/google/sources/${s.id}`); load(); })}>Удалить</button></>}</td>
@@ -126,9 +152,11 @@ function GooglePage() {
         </div>
       </section>
 
+      <DriveBlock drive={drive} conn={conn} busy={busy} onBackup={setBackup} />
+
       {manage && sources && sources.length > 0 && (
-        <section className="space-y-3">
-          <h2 className="font-semibold">Синхронизация в обе стороны</h2>
+        <details className="space-y-3">
+          <summary className="font-semibold cursor-pointer">Дополнительные настройки синхронизации</summary>
           {sources.map((s) => {
             const lp = s.lastPush;
             return (
@@ -157,21 +185,32 @@ function GooglePage() {
                 {lp?.skipped?.length > 0 && <details><summary className="text-sm cursor-pointer">Что пропущено ({lp.skipped.length})</summary><ul className="text-xs list-disc pl-5">{lp.skipped.slice(0, 20).map((x: any, i: number) => <li key={i}>{x.contract ?? '—'}: {x.field} — {x.reason}</li>)}</ul></details>}
               </div>);
           })}
-        </section>)}
-
-      {manage && (
-        <section className="panel p-4 space-y-2">
-          <h2 className="font-semibold">Google-аккаунт: запись в таблицу и копии в Google Drive</h2>
-          <p className="muted text-sm">Одно подключение даёт: запись правок приложения в таблицу, чтение закрытых таблиц и резервные копии вне NAS в папку приложения на вашем Google Drive (доступ только к этой папке, не ко всему Диску).</p>
-          {!status?.oauthConfigured
-            ? <OauthSetup redirectUri={status?.redirectUri ?? null} />
-            : status.connection
-              ? <div className="flex gap-3 items-center flex-wrap"><span>Подключён: <b>{status.connection.email ?? 'аккаунт Google'}</b> <span className="muted text-xs">(права: {status.connection.canWrite ? 'чтение и запись таблиц' : 'только чтение таблиц'}{status.connection.canDrive ? ', копии в Google Drive' : ''})</span></span>
-                  {(!status.connection.canWrite || !status.connection.canDrive) && <button className="btn btn-primary" onClick={() => connect(true)}>Разрешить запись в таблицы и копии в Drive</button>}
-                  <button className="btn" onClick={() => run('disc', async () => { await api('POST', '/google/oauth/disconnect'); load(); })}>Отключить</button></div>
-              : <div className="flex gap-2 flex-wrap"><button className="btn" onClick={() => connect(false)}>Подключить (только чтение)</button><button className="btn btn-primary" onClick={() => connect(true)}>Подключить: запись в таблицы и копии в Drive</button></div>}
-        </section>)}
+        </details>)}
     </div>
+  );
+}
+
+/** Шаг 3: Google Drive — копии файлов договоров и резервные копии базы. Папки создаёт приложение; их можно переместить куда угодно на Диске. */
+function DriveBlock({ drive, conn, busy, onBackup }: { drive: any; conn: any; busy: string; onBackup: (on: boolean) => void }) {
+  if (!drive) return null;
+  return (
+    <section className="panel p-4 space-y-2">
+      <h2 className="font-semibold">{drive.available && drive.backup.enabled ? '✅' : '3.'} Google Drive</h2>
+      {!drive.available ? <p className="muted text-sm">Станет доступно после шага 1 (с разрешением на копии в Drive). Ссылку на папку давать не нужно — приложение само создаст свои папки на Диске подключённого аккаунта.</p> : (<>
+        <div className="text-sm space-y-1">
+          <p><b>Файлы договоров</b> (всё, что прикреплено в «Документы», в том числе через бота): хранятся на сервере и копируются на Google Drive в папку «Procurement Finance — договоры», внутри — по поставщикам.{' '}
+            {drive.docs.folderUrl ? <a className="underline" href={drive.docs.folderUrl} target="_blank" rel="noreferrer">Открыть папку</a> : <span className="muted">Папка появится с первым файлом.</span>}</p>
+          <p className="muted text-xs">Скопировано файлов: {drive.docs.sent}{drive.docs.pending ? ` · ждут отправки: ${drive.docs.pending} (отправляются автоматически каждые 5 минут)` : ''}</p>
+        </div>
+        <div className="text-sm flex gap-2 items-center flex-wrap">
+          <span><b>Резервные копии базы</b> (раз в сутки, хранятся 60 дней): {drive.backup.enabled ? <span className="badge b-ok">включены</span> : <span className="badge b-mute">выключены</span>}</span>
+          {drive.backup.folderUrl && <a className="underline" href={drive.backup.folderUrl} target="_blank" rel="noreferrer">Открыть папку</a>}
+          <button className={`btn ${drive.backup.enabled ? '' : 'btn-primary'}`} disabled={!!busy} onClick={() => onBackup(!drive.backup.enabled)}>{drive.backup.enabled ? 'Выключить' : 'Включить'}</button>
+          {drive.backup.lastAt && <span className={`text-xs ${drive.backup.lastOk ? 'muted' : 'b-err'}`}>последняя: {new Date(drive.backup.lastAt).toLocaleString('ru-RU')}{drive.backup.lastOk === false ? ' — ошибка, подробности в «Системе»' : ''}</span>}
+        </div>
+        <p className="muted text-xs">Папки можно перемещать на Диске куда удобно — приложение продолжит класть файлы туда же. Аккаунт: {drive.email ?? conn?.email ?? '—'}.</p>
+      </>)}
+    </section>
   );
 }
 
@@ -247,7 +286,7 @@ function OauthSetup({ redirectUri }: { redirectUri: string | null }) {
         <li><b>OAuth consent screen</b>: тип <b>External</b>, название приложения, ваша почта; в <b>Test users</b> добавьте свой адрес Google (или опубликуйте приложение — тогда доступ не истекает через 7 дней).</li>
         <li><b>Credentials → Create credentials → OAuth client ID</b>, тип <b>Web application</b>; в <b>Authorized redirect URIs</b> вставьте: <code className="break-all">{uri}</code></li>
         <li>Впишите <b>Client ID</b> и <b>Client secret</b> в <code>.env</code> на NAS (или передайте тому, кто обслуживает сервер): <code>GOOGLE_CLIENT_ID</code>, <code>GOOGLE_CLIENT_SECRET</code>, <code>GOOGLE_REDIRECT_URI={uri}</code> — и перезапустите приложение.</li>
-        <li>Вернитесь сюда и нажмите «Подключить»; затем у источника — «Перевести на аккаунт» и включите «Приложение → таблица»; в «Системе» включите копии в Google Drive.</li>
+        <li>Вернитесь сюда и нажмите «Подключить Google»; затем у таблицы — «Включить запись в таблицу», а в блоке Google Drive — резервные копии.</li>
       </ol>
       <p className="muted text-xs mt-1">Если приложение в Google в режиме «Testing», доступ истекает через 7 дней — опубликуйте его (Publish app): для своих аккаунтов проверка Google не нужна.</p>
     </details>

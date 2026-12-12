@@ -433,12 +433,40 @@ describe('документы договоров в Google Drive, строка в
     if (!src) src = await prisma.googleSource.create({ data: { name: 'T', url: 'https://docs.google.com/spreadsheets/d/TESTSHEETID0123456789', spreadsheetId: 'TESTSHEETID0123456789', mode: 'PUBLIC', sheetName, planYear: 2026, createdById: rootUser.id } });
     sheetName = src.sheetName;
     await prisma.googleSource.update({ where: { id: src.id }, data: { sheetGid: null } });
-    await prisma.contract.update({ where: { id }, data: { sourceRow: 714 } });
+    const batch = await prisma.importBatch.create({ data: { status: 'COMMITTED', committedAt: new Date(), sheetName, filename: 'gs', fileSha256: uniq(), filePath: '', createdById: rootUser.id, sourceId: src.id } });
+    await prisma.contract.update({ where: { id }, data: { sourceRow: 714, sourceBatchId: batch.id } });
     const c1 = (await get(admin, `/api/contracts/${id}`)).body;
     expect(c1.driveConnected).toBe(true);
     expect(c1.documents.every((d: any) => /^https:\/\/drive\.google\.com\/file\/d\/FILE\d+\/view$/.test(d.driveUrl))).toBe(true);
     expect(c1.sheet).toEqual({ row: 714, sheet: sheetName, url: `https://docs.google.com/spreadsheets/d/${src.spreadsheetId}/edit#gid=1647756487&range=A714` });
     expect((await prisma.googleSource.findUniqueOrThrow({ where: { id: src.id } })).sheetGid).toBe('1647756487');
+  });
+
+  it('несколько таблиц: ссылка ведёт в ту таблицу, из которой договор; на странице Google — папки Drive; «Включить запись» одной кнопкой', async () => {
+    const rootUser = await prisma.user.findFirstOrThrow({ where: { email: 'root@example.test' } });
+    const cred = await prisma.googleCredential.findUniqueOrThrow({ where: { userId: rootUser.id } });
+    const sid = `SECOND${uniq()}SHEET0123456789`;
+    const second = await prisma.googleSource.create({ data: { name: 'Вторая', url: `https://docs.google.com/spreadsheets/d/${sid}`, spreadsheetId: sid, mode: 'OAUTH', credentialId: cred.id, sheetName: 'Склад', sheetGid: '42', planYear: 2026, createdById: rootUser.id } });
+    try {
+      const batch = await prisma.importBatch.create({ data: { status: 'COMMITTED', committedAt: new Date(), sheetName: 'Склад', filename: 'gs2', fileSha256: uniq(), filePath: '', createdById: rootUser.id, sourceId: second.id } });
+      const id = await contract(`T2-${uniq()}`, '500', '0');
+      await prisma.contract.update({ where: { id }, data: { sourceRow: 9, sourceBatchId: batch.id } });
+      expect((await get(admin, `/api/contracts/${id}`)).body.sheet).toEqual({ row: 9, sheet: 'Склад', url: `https://docs.google.com/spreadsheets/d/${sid}/edit#gid=42&range=A9` });
+
+      // Статус для администратора: где лежат копии договоров, резервные копии; менеджеру — без папок
+      const st = (await get(admin, '/api/google/status')).body;
+      expect(st.drive).toMatchObject({ available: true, email: 'docs-owner@gmail.test', docs: { folderUrl: expect.stringMatching(/^https:\/\/drive\.google\.com\/drive\/folders\/FOLDER\d+$/) }, backup: { enabled: false } });
+      expect(st.drive.docs.sent).toBeGreaterThanOrEqual(2);
+      expect((await get(mgr, '/api/google/status')).body.drive).toBeNull();
+
+      // Включить запись в таблицу одной кнопкой (аккаунт с правом записи уже подключён у этого администратора)
+      expect((await post(mgr, `/api/google/sources/${second.id}/enable-write`)).status).toBe(403);
+      const ew = await post(admin, `/api/google/sources/${second.id}/enable-write`);
+      expect(ew.status, JSON.stringify(ew.body)).toBe(200);
+      expect(ew.body).toMatchObject({ liveSync: true, writeBack: true, autoSync: true, mode: 'OAUTH' });
+    } finally {
+      await prisma.googleSource.delete({ where: { id: second.id } });
+    }
   });
 });
 
@@ -612,6 +640,57 @@ describe('бот документов', () => {
     expect(c.supplier).toMatchObject({ taxId: '399000111' });
     expect(c.amount.toFixed(2)).toBe('100000000.00');
     expect(texts().at(-1)).toMatch(/Сколько оплачиваем/);
+  });
+  it('команды: /find, /debt, /week, /memos и кнопка «📝 Записка» из поиска; меню команд в Telegram', async () => {
+    const { DocBotService, BOT_COMMANDS } = await import('../src/memos/doc-bot.service');
+    const bot = app.get(DocBotService);
+    const tag = uniq().toUpperCase();
+    const a = await contract(`FIND-${tag}-1`, '1000', '400', '301000111');
+    const b = await contract(`FIND-${tag}-2`, '2000', '2000');
+    await prisma.contract.update({ where: { id: a }, data: { goods: `Арматура ${tag}` } });
+    expect(BOT_COMMANDS.map((c) => c.command)).toEqual(['find', 'debt', 'week', 'memos', 'me', 'cancel', 'help']);
+
+    calls.length = 0;
+    await bot.handle(msg({ text: `/find FIND-${tag}` }));
+    const found = calls.filter((c) => c.method === 'sendMessage').at(-1)!.body;
+    expect(found.text).toMatch(new RegExp(`найдено 2`));
+    expect(found.text).toMatch(/Сумма 1 000 · оплачено 400 · долг 600 UZS/);
+    expect(found.text).toMatch(/оплачен полностью UZS/);
+    expect(found.text.indexOf(`FIND-${tag}-1`)).toBeLessThan(found.text.indexOf(`FIND-${tag}-2`));   // с долгом — первым
+    expect(found.text).toContain(`https://pf.example.test/contracts/${a}`);
+    const kb = found.reply_markup.inline_keyboard.flat();
+    expect(kb).toEqual([expect.objectContaining({ callback_data: `memo:${a}` })]);   // записка — только по договору с долгом
+    await bot.handle(msg({ text: `/find арматура ${tag}` }));
+    expect(texts().at(-1)).toMatch(/найдено 1/);
+    await bot.handle(msg({ text: '/find' }));
+    expect(texts().at(-1)).toMatch(/Напишите, что искать/);
+
+    // Кнопка из поиска открывает расчёт записки
+    await bot.handle({ update_id: Math.floor(Math.random() * 1e9), callback_query: { id: 'q', from: { id: chat }, data: `memo:${a}`, message: { message_id: 9, chat: { id: chat, type: 'private' } } } });
+    expect(texts().at(-1)).toMatch(/Остаток к оплате: 600 UZS[\s\S]*Сколько оплачиваем\?/);
+
+    // Долг поставщику
+    const sup = (await prisma.contract.findUniqueOrThrow({ where: { id: a }, include: { supplier: true } })).supplier.name;
+    await bot.handle(msg({ text: `/debt ${sup}` }));
+    expect(texts().at(-1)).toMatch(new RegExp(`💰 Долг по «.*»: .*UZS`));
+    await bot.handle(msg({ text: '/debt' }));
+    expect(texts().at(-1)).toMatch(/💰 Общий долг: .*\nДоговоров с долгом: \d+, поставщиков: \d+/);
+
+    // План на неделю (Ташкент)
+    const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Tashkent', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+    const { weekOfDate } = await import('@pf/shared');
+    const w = weekOfDate(today);
+    await prisma.planEntry.create({ data: { contractId: a, year: w.year, month: w.month, week: w.week, amount: '600', currency: 'UZS', source: 'MANUAL', note: 'остаток' } });
+    await bot.handle(msg({ text: '/week' }));
+    expect(texts().at(-1)).toMatch(new RegExp(`📅 W${w.week} .* ${w.year} \\(\\d+–\\d+\\): платежей \\d+`));
+    expect(texts().at(-1)).toMatch(new RegExp(`№FIND-${tag}-1 — 600 UZS \\(остаток\\)`));
+    await bot.handle(msg({ text: '/week next' }));
+    expect(texts().at(-1)).not.toMatch(new RegExp(`FIND-${tag}-1`));
+
+    // Мои записки
+    await bot.handle(msg({ text: '/memos' }));
+    expect(texts().at(-1)).toMatch(/🗂 Ваши последние записки:[\s\S]*🖨 https:\/\/pf\.example\.test\/api\/memos\/p\//);
+    void b;
   });
 });
 

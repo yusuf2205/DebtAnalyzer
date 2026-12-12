@@ -190,6 +190,8 @@ function NewMemo({ onDone, onClose, initial, appendTo }: { onDone: (m: Created) 
 }
 
 function TelegramPanel() {
+  const { can } = useSession();
+  const admin = can('settings.manage');
   const [tg, setTg] = useState<Tg | null>(null);
   const [code, setCode] = useState<{ code: string; deepLink: string | null; botUsername: string | null } | null>(null);
   const [error, setError] = useState('');
@@ -201,8 +203,8 @@ function TelegramPanel() {
   return (
     <section className="panel p-4 space-y-2 text-sm">
       <h2 className="font-semibold">Telegram-бот документов</h2>
-      {!tg.botConfigured ? <p className="muted">Бот не настроен на сервере (нужен DOC_BOT_TOKEN — см. docs/RUNBOOK.md). Записки можно создавать здесь.</p> : (<>
-        <p className="muted">Пришлите боту договор (PDF, Word или фото) — он найдёт договор, посчитает сумму и пришлёт готовую записку со ссылкой для печати.{!tg.aiConfigured && ' Сканы и фото читаются только при подключённом ИИ (ANTHROPIC_API_KEY); без него — PDF с текстом и Word.'}</p>
+      {!tg.botConfigured ? <p className="muted">{admin ? 'Бот не настроен на сервере (нужен DOC_BOT_TOKEN — см. docs/RUNBOOK.md). ' : 'Бот пока не подключён. '}Записки можно создавать здесь.</p> : (<>
+        <p className="muted">Пришлите боту договор (PDF, Word или фото) — он найдёт договор, посчитает сумму и пришлёт готовую записку со ссылкой для печати.{!tg.aiConfigured && (admin ? ' Сканы и фото читаются только при подключённом ИИ (ANTHROPIC_API_KEY); без него — PDF с текстом и Word.' : ' Лучше присылать PDF или Word: сканы и фото пока не читаются.')}</p>
         {tg.links.length > 0 && <ul>{tg.links.map((l) => <li key={l.id} className="flex items-center gap-2">✅ Привязан{l.username ? ` @${l.username}` : ''} <button className="btn" style={{ padding: '1px 8px' }} onClick={() => unlink(l.id)}>Отвязать</button></li>)}</ul>}
         {code ? (
           <p>{code.deepLink ? <>Откройте ссылку в Telegram: <a href={code.deepLink} target="_blank" rel="noreferrer">{code.deepLink}</a> и нажмите «Start».</> : <>Отправьте боту команду: <code>/start {code.code}</code></>} <span className="muted">Код действует 15 минут.</span></p>

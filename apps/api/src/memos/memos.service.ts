@@ -155,6 +155,44 @@ export class MemosService {
     return { contract: c, suggestion: { ...s, paid: money(d.totalPaid.toString()).toFixed(2) }, pending: pending.toFixed(2) };
   }
 
+  // ───────── Для команд бота ─────────
+
+  /** Договоры по номеру, поставщику, ИНН или товару — с остатком долга (для /find и /debt). */
+  async botSearch(text: string | null) {
+    const q = (text ?? '').trim().slice(0, 100);
+    if (text !== null && q.length < 2) return [];
+    // Регистр кириллицы в базе не сравнивается — ищем здесь: каждое слово должно встретиться в номере, товаре, проекте, поставщике или ИНН
+    const words = q.toLowerCase().split(/\s+/).filter(Boolean);
+    const all = await this.prisma.contract.findMany({ where: { status: 'ACTIVE' }, include: { supplier: { select: { id: true, name: true, taxId: true, aliases: { select: { alias: true } } } } }, orderBy: { createdAt: 'desc' } });
+    const list = words.length ? all.filter((c) => {
+      const hay = [c.number, c.goods, c.project, c.supplier.name, c.supplier.taxId, ...c.supplier.aliases.map((a) => a.alias)].filter(Boolean).join(' ').toLowerCase();
+      return words.every((w) => hay.includes(w));
+    }) : all;
+    const net = await netPaidMap(this.prisma, list.map((c) => c.id));
+    return list.map((c) => {
+      const d = contractDebt({ ...c, newPaid: net.get(c.id) ?? null });
+      return { id: c.id, number: c.number, contractDate: c.contractDate, supplier: c.supplier, goods: c.goods, currency: c.currency, amount: c.amount.toFixed(2), paid: money(d.totalPaid.toString()).toFixed(2), debt: d.debt.toFixed(2) };
+    });
+  }
+
+  /** Плановые платежи на неделю (по календарю платежей), крупные сначала. */
+  async botWeek(year: number, month: number, week: number) {
+    const plans = await this.prisma.planEntry.findMany({ where: { year, month, week, contract: { status: 'ACTIVE' } }, include: { contract: { include: contractInclude } }, orderBy: { amount: 'desc' } });
+    return plans.map((p) => ({ contractId: p.contractId, number: p.contract.number, supplier: p.contract.supplier.name, amount: p.amount.toFixed(2), currency: p.currency, note: p.note }));
+  }
+
+  /** Последние записки сотрудника. */
+  async botMyMemos(userId: string, take = 5) {
+    const ms = await this.prisma.paymentMemo.findMany({ where: { createdById: userId }, orderBy: { createdAt: 'desc' }, take, include: { contract: { include: contractInclude }, lines: { select: { amount: true, currency: true } } } });
+    const reqs = await this.prisma.paymentRequest.findMany({ where: { id: { in: ms.map((m) => m.requestId).filter(Boolean) as string[] } }, select: { id: true, status: true } });
+    const st = new Map(reqs.map((r) => [r.id, r.status]));
+    return ms.map((m) => {
+      const sums = new Map<string, Prisma.Decimal>();
+      for (const x of [{ amount: m.amount, currency: m.currency }, ...m.lines]) sums.set(x.currency, (sums.get(x.currency) ?? new Prisma.Decimal(0)).plus(x.amount));
+      return { id: m.id, number: m.number, memoDate: m.memoDate, status: m.status, requestStatus: (m.requestId && st.get(m.requestId)) || null, supplier: m.contract.supplier.name, contractNo: m.contract.number, lines: 1 + m.lines.length, totals: [...sums].map(([currency, a]) => ({ currency, amount: a.toFixed(2) })), url: this.publicUrl(m.viewToken) };
+    });
+  }
+
   /** Поиск договоров по номеру (и, если указан, по ИНН или названию поставщика). Только действующие. */
   async findContracts(q: { number?: string | null; inn?: string | null; inns?: string[]; supplierName?: string | null }) {
     const key = normContractNo(q.number);
@@ -409,10 +447,22 @@ export class MemosService {
    * Строка договора в Google Таблице: ссылка прямо на строку (лист и диапазон), если договор есть в таблице.
    * gid листа узнаётся один раз (из таблицы по ссылке или через Sheets API) и запоминается.
    */
+  /**
+   * Из какой Google Таблицы пришёл договор (таблиц может быть несколько): по загрузке, создавшей строку.
+   * Загрузка из файла (не из таблицы) — таблица с тем же листом; если таблица одна — она.
+   */
+  async sourceOf(batchId: string | null) {
+    const batch = batchId ? await this.prisma.importBatch.findUnique({ where: { id: batchId }, select: { sourceId: true, sheetName: true } }) : null;
+    if (batch?.sourceId) return this.prisma.googleSource.findUnique({ where: { id: batch.sourceId } });
+    const all = await this.prisma.googleSource.findMany({ orderBy: { createdAt: 'asc' } });
+    if (all.length <= 1) return all[0] ?? null;
+    return all.find((x) => batch?.sheetName && x.sheetName === batch.sheetName) ?? null;
+  }
+
   private gidMiss = new Map<string, number>();
-  async sheetRow(c: { sourceRow: number | null }): Promise<{ row: number; url: string; sheet: string } | null> {
+  async sheetRow(c: { sourceRow: number | null; sourceBatchId?: string | null }): Promise<{ row: number; url: string; sheet: string } | null> {
     if (!c.sourceRow) return null;
-    const src = await this.prisma.googleSource.findFirst({ orderBy: { createdAt: 'asc' } });
+    const src = await this.sourceOf(c.sourceBatchId ?? null);
     if (!src) return null;
     let gid = src.sheetGid;
     // Не нашли gid (таблица закрыта, нет сети) — 10 минут не пробуем снова, чтобы страница договора не ждала Google

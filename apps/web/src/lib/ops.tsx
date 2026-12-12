@@ -32,7 +32,7 @@ export function OpsPanel() {
         <h2 className="font-semibold">Копия вне NAS: Google Drive</h2>
         <p className="muted text-sm">Раз в час проверяется, появилась ли новая резервная копия, и она отправляется в папку «Procurement Finance — резервные копии» на Google Drive подключённого аккаунта. Проверяется размер; старше {d.keepDays} дн. удаляются (не меньше 7 последних копий остаются). Если NAS сгорит или его украдут — данные останутся.</p>
         {!d.available ? (
-          <p className="text-sm b-warn">Нужно подключение Google с доступом к Drive: <Link className="underline" href="/google">Google Sheets → «Подключить: запись в таблицы и копии в Drive»</Link>.</p>
+          <p className="text-sm b-warn">Нужно подключение Google с доступом к Drive: <Link className="underline" href="/google">Google Sheets → «Подключить Google»</Link>.</p>
         ) : (
           <div className="flex gap-3 items-center flex-wrap text-sm">
             <label className="flex items-center gap-2 cursor-pointer"><input type="checkbox" style={{ accentColor: 'var(--accent)', width: 16, height: 16 }} checked={d.enabled} disabled={!!busy} onChange={(e) => run('drive', async () => { await api('PUT', '/system/drive', { enabled: e.target.checked, keepDays: d.keepDays }); })} />Отправлять копии в Google Drive ({d.googleEmail})</label>

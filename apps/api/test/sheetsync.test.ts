@@ -291,6 +291,20 @@ describe('живая синхронизация: приложение → таб
     expect(adopted.sourceBatchId).not.toBeNull();
     // строка в таблице занята формулой — не перезаписываем
     put(6, COL.executor, null);
+
+    // Несколько таблиц с записью: новый договор уходит строкой только в основную (подключённую первой), не в каждую
+    const me = await prisma.googleSource.findUniqueOrThrow({ where: { id: sourceId } });
+    const older = await prisma.googleSource.create({ data: { name: 'Основная', url: 'https://docs.google.com/spreadsheets/d/OLDERSHEET0123456789xyz', spreadsheetId: 'OLDERSHEET0123456789xyz', mode: 'OAUTH', credentialId: me.credentialId, sheetName: 'X', planYear: me.planYear, writeBack: true, liveSync: true, createdById: me.createdById, createdAt: new Date(me.createdAt.getTime() - 86_400_000) } });
+    try {
+      const made2 = await post(admin, '/api/contracts').send({ supplierId: sup, number: 'Л-10 от 10.03.2026', amount: '10', currency: 'EUR', openingPaid: '0' });
+      expect(made2.status).toBe(201);
+      await sync();
+      expect([...grid.values()].some((cells) => cells.get(COL.number) === 'Л-10 от 10.03.2026')).toBe(false);
+    } finally {
+      await prisma.googleSource.delete({ where: { id: older.id } });
+    }
+    await sync();
+    expect([...grid.values()].some((cells) => cells.get(COL.number) === 'Л-10 от 10.03.2026')).toBe(true);   // основная снова эта — договор добавлен
   });
 
   it('конфликт: если значение изменили и в таблице, и в приложении, побеждает таблица; запись оплат — только по отдельному выключателю и без двойного учёта', async () => {

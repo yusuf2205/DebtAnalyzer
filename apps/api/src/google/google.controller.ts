@@ -10,6 +10,8 @@ import { loadConfig } from '../config';
 import { PrismaService } from '../prisma/prisma.service';
 import { encryptSecret, GoogleClient, scopeCanDrive } from './google-client.service';
 import { GoogleSyncService } from './google-sync.service';
+import { DriveBackupService } from '../system/drive-backup.service';
+import { DriveDocsService } from '../system/drive-docs.service';
 
 const STATE_COOKIE = 'pf_oauth_state';
 const sourceView = (s: any, batchStatus?: string | null) => ({
@@ -20,7 +22,7 @@ const sourceView = (s: any, batchStatus?: string | null) => ({
 
 @Controller('google')
 export class GoogleController {
-  constructor(private prisma: PrismaService, private audit: AuditService, private client: GoogleClient, private sync: GoogleSyncService) {}
+  constructor(private prisma: PrismaService, private audit: AuditService, private client: GoogleClient, private sync: GoogleSyncService, private backup: DriveBackupService, private docs: DriveDocsService) {}
 
   @Get('status')
   @RequirePermission('import.view')
@@ -28,7 +30,29 @@ export class GoogleController {
     const cfg = loadConfig();
     const c = await this.prisma.googleCredential.findUnique({ where: { userId: u.id }, select: { email: true, createdAt: true, canWrite: true, scope: true } });
     const connection = c ? { email: c.email, createdAt: c.createdAt, canWrite: c.canWrite, canDrive: scopeCanDrive(c.scope) } : null;
-    return { oauthConfigured: cfg.google.oauthConfigured, connection, redirectUri: cfg.GOOGLE_REDIRECT_URI ?? null };
+    // Папки в Google Drive (копии договоров и резервные копии) — только тем, кто управляет интеграциями
+    let drive = null;
+    if (u.permissions.includes('integrations.manage')) {
+      const [docs, b, cred] = await Promise.all([this.docs.overview(), this.backup.state(), this.backup.credential()]);
+      drive = { available: !!cred, email: cred?.email ?? null, docs, backup: { enabled: b.enabled, folderUrl: b.folderId ? DriveDocsService.folderUrl(b.folderId) : null, lastAt: b.lastAt ?? null, lastOk: b.lastOk ?? null } };
+    }
+    return { oauthConfigured: cfg.google.oauthConfigured, connection, redirectUri: cfg.GOOGLE_REDIRECT_URI ?? null, drive };
+  }
+
+  /**
+   * «Включить запись в таблицу» одной кнопкой: источник переводится на подключённый аккаунт (если был по публичной ссылке),
+   * включаются живая синхронизация и запись. Проверки — те же, что у отдельных шагов.
+   */
+  @Post('sources/:id/enable-write')
+  @RequirePermission('integrations.manage')
+  @HttpCode(200)
+  async enableWrite(@CurrentUser() u: AuthUser, @Param('id', ParseUUIDPipe) id: string, @ClientIp() ip: string | null) {
+    const s = await this.prisma.googleSource.findUnique({ where: { id }, include: { credential: { select: { canWrite: true } } } });
+    if (!s) throw new NotFoundException('Источник не найден');
+    const cred = await this.prisma.googleCredential.findUnique({ where: { userId: u.id } });
+    if (!cred?.canWrite) throw new UnprocessableEntityException('Сначала подключите Google-аккаунт с разрешением на запись (кнопка «Подключить Google» выше)');
+    if (s.mode !== 'OAUTH' || !s.credential?.canWrite) await this.useAccount(u, id, ip);
+    return this.update(u, id, { liveSync: true, writeBack: true }, ip);
   }
 
   // ---- OAuth (закрытые таблицы) ----
