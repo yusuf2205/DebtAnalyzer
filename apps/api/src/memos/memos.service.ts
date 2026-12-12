@@ -64,7 +64,7 @@ export class MemosService {
     const cfg = loadConfig();
     const file = await storeBuffer(buf, name, cfg.UPLOAD_DIR);
     const ownInn = cfg.OWN_INN || (await this.template()).ownInn || null;
-    return { file, ...(await extractContract(cfg, buf, kind, file.mime, ownInn)) };
+    return { file, ...(await extractContract(cfg, buf, kind, file.mime, ownInn, name)) };
   }
 
   /**

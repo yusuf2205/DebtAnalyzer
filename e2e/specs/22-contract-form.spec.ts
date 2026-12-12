@@ -27,8 +27,10 @@ test.describe('Форма договора, фильтр «оплачено/до
     await peek.getByRole('button', { name: 'Редактировать' }).click();
     const ed = m.page.getByRole('dialog', { name: 'Редактирование договора' });
     await expect(ed.getByText('654 667 200')).toBeVisible();
-    await ed.getByLabel('Август W1').fill('203764800');
-    await ed.getByLabel('Октябрь W1').fill('450902400');
+    await expect(ed.getByText(/График платежей по неделям \(Август/)).toBeVisible();   // с месяца договора, а не с июня
+    await expect(ed.getByLabel(/^Июль( 2026)? W1$/)).toHaveCount(0);
+    await ed.getByLabel(/^Август( 2026)? W1$/).fill('203764800');
+    await ed.getByLabel(/^Октябрь( 2026)? W1$/).fill('450902400');
     await ed.getByLabel('Исполнитель').fill('Юсуф');
     await ed.getByRole('button', { name: 'Сохранить' }).click();
     await expect(ed).toHaveCount(0);

@@ -145,7 +145,7 @@ export function parseCustom(text: string, s: Pick<Suggestion, 'amount' | 'remain
 export function normContractNo(raw: string | null | undefined): string {
   if (!raw) return '';
   const map: Record<string, string> = { a: 'а', b: 'в', c: 'с', e: 'е', h: 'н', k: 'к', m: 'м', o: 'о', p: 'р', t: 'т', x: 'х', y: 'у' };
-  return raw.toLowerCase().replace(/^\s*(дог(овор)?\.?|контракт)\s*/i, '').replace(/[№#\s"'«».\-_]/g, '').replace(/[a-z]/g, (ch) => map[ch] ?? ch);
+  return raw.toLowerCase().replace(/^\s*(дог(овор)?\.?|контракт|шартнома|shartnoma)\s*/i, '').replace(/[№#\s"'«».\-_]/g, '').replace(/[a-z]/g, (ch) => map[ch] ?? ch);
 }
 
 /**
@@ -155,14 +155,22 @@ export function normContractNo(raw: string | null | undefined): string {
 export function contractNoKeys(raw: string | null | undefined): string[] {
   if (!raw) return [];
   const out = new Set<string>([normContractNo(raw)]);
-  for (const m of raw.matchAll(/(?:договор|контракт)[а-яё]*[^№\n]{0,40}№\s*([0-9A-Za-zА-Яа-яЁё][0-9A-Za-zА-Яа-яЁё\-/_]*)/gi)) out.add(normContractNo(m[1]!.replace(/[-_/]+$/, '')));
+  for (const m of raw.matchAll(contractNoRe(40))) out.add(normContractNo(m[1]!.replace(/[-_/]+$/, '')));
   out.delete('');
   return [...out];
 }
 
+/**
+ * Номер договора в тексте: «Договор(у) [поставки] № 266 М4 от …», узбекское «Шартнома №№54».
+ * Короткий суффикс через пробел («266 М4») — часть номера, если сразу за ним идёт «от»/«dan» (дата).
+ */
+export function contractNoRe(gap = 60) {
+  return new RegExp(`(?:договор|контракт|шартнома|shartnoma)[а-яёa-z']*[^№\\n]{0,${gap}}(?:№\\s*)+([0-9A-Za-zА-Яа-яЁё][0-9A-Za-zА-Яа-яЁё\\-/_]*(?:\\s+[0-9A-Za-zА-Яа-яЁё]{1,4}(?=\\s+(?:от|dan)(?![а-яёa-z])))?)`, 'gi');
+}
+
 /** Номер для показа: «Договор №170» → «170» (в тексте уже есть «Договор №»). */
 export function shownContractNo(raw: string | null | undefined): string {
-  return (raw ?? '').replace(/^\s*(?:договор|контракт)[а-яё]*\s*/i, '').replace(/^№\s*/, '').trim();
+  return (raw ?? '').replace(/^\s*(?:договор|контракт|шартнома)[а-яё]*\s*/i, '').replace(/^№\s*/, '').trim();
 }
 
 export interface MemoProfile { name: string | null; phone: string | null; prefix: string; next: number | null; nextNumber: string | null; complete: boolean; suggestName: string }

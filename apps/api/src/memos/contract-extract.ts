@@ -3,6 +3,7 @@ import { zodOutputFormat } from '@anthropic-ai/sdk/helpers/zod';
 import JSZip from 'jszip';
 import { z } from 'zod';
 import type { Config } from '../config';
+import { contractNoRe } from './memo-format';
 
 /** Что удалось прочитать из файла договора. Все поля необязательны: пользователь подтверждает их в боте. */
 export const ExtractedSchema = z.object({
@@ -20,7 +21,7 @@ export const ExtractedSchema = z.object({
   })).describe('График оплаты по порядку этапов; пустой массив, если не указан'),
 });
 export type Extracted = z.infer<typeof ExtractedSchema> & { supplierInns?: string[] };
-export interface ExtractResult { data: Extracted; method: 'ai' | 'text' | 'none'; warning?: string }
+export interface ExtractResult { data: Extracted; method: 'ai' | 'text' | 'none'; warning?: string; /** номер взят из имени файла */ fromFilename?: boolean }
 
 export type FileKind = 'pdf' | 'docx' | 'image';
 export const EMPTY: Extracted = { contractNumber: null, contractDate: null, supplierName: null, supplierInn: null, amount: null, currency: null, orderNo: null, goods: null, paymentTerms: [] };
@@ -55,8 +56,8 @@ const MONTHS: Record<string, string> = { январ: '01', феврал: '02', �
 export function parseContractText(raw: string, ownInn?: string | null): Extracted {
   const text = raw.replace(/ /g, ' ').replace(/[ \t]+/g, ' ');
   const out: Extracted = { ...EMPTY, paymentTerms: [] };
-  const num = /(?:договор|контракт)[^\n№]{0,60}№\s*([0-9A-Za-zА-Яа-яЁё][0-9A-Za-zА-Яа-яЁё\-\/_]*)/i.exec(text);
-  if (num) out.contractNumber = num[1]!.replace(/[-_/]+$/, '');
+  const num = contractNoRe(60).exec(text);
+  if (num) out.contractNumber = num[1]!.replace(/[-_/]+$/, '').replace(/\s+/g, ' ');
   const near = num ? text.slice(num.index, num.index + 200) : text.slice(0, 600);
   const d1 = /(\d{2})[./](\d{2})[./](\d{4})/.exec(near);
   const d2 = /[«"]?\s*(\d{1,2})\s*[»"]?\s+([а-яё]+)\s+(\d{4})/i.exec(near);
@@ -70,13 +71,14 @@ export function parseContractText(raw: string, ownInn?: string | null): Extracte
   const inns = [...new Set([...text.matchAll(/ИНН[:\s№]*(\d{3} ?\d{3} ?\d{3})(?!\d)/gi)].map((m) => m[1]!.replace(/ /g, '')))].filter((x) => x !== ownInn);
   out.supplierInns = inns;
   if (inns.length === 1) out.supplierInn = inns[0]!;
-  const sum = /(?:общая\s+)?сумма\s+(?:настоящего\s+)?(?:договора|контракта)[^0-9]{0,120}?(\d[\d ]{2,}(?:[.,]\d{1,2})?)/i.exec(text);
+  const sum = /(?:общая\s+)?сумма\s+(?:настоящего\s+)?(?:договора|контракта)[^0-9]{0,120}?(\d[\d ]{2,}(?:[.,]\d{1,2})?)/i.exec(text)
+    ?? /(?:шартнома(?:нинг)?\s+(?:умумий\s+)?суммаси|shartnoma(?:ning)?\s+(?:umumiy\s+)?summasi)[^0-9]{0,120}?(\d[\d ]{2,}(?:[.,]\d{1,2})?)/i.exec(text);
   if (sum) out.amount = sum[1]!.replace(/ /g, '').replace(',', '.');
   // Сумма договора не указана («определяется счетами-фактурами») — берём из спецификации: «Общая сумма спецификации …» или строка «ИТОГО»
   let sumAt = sum?.index ?? -1;
   if (!out.amount) {
     const spec = /общая\s+сумма\s+(?:спецификации|поставки|заказа)[^0-9\n]{0,80}(\d{1,3}(?: \d{3})+(?:[.,]\d{1,2})?|\d{4,}(?:[.,]\d{1,2})?)/i.exec(text);
-    const itogo = /итого\s*:?([^\n]*)/i.exec(text);
+    const itogo = /(?:итого|жами|jami)\s*:?([^\n]*)/i.exec(text);
     const last = itogo ? [...itogo[1]!.matchAll(/\d{1,3}(?: \d{3})+(?:[.,]\d{1,2})?|\d{4,}(?:[.,]\d{1,2})?/g)].pop() : undefined;
     if (spec) { out.amount = spec[1]!.replace(/ /g, '').replace(',', '.'); sumAt = spec.index; }
     else if (last) { out.amount = last[0].replace(/ /g, '').replace(',', '.'); sumAt = Math.max(0, itogo!.index - 1500); }
@@ -104,19 +106,56 @@ export function parseContractText(raw: string, ownInn?: string | null): Extracte
   return out;
 }
 
-const FORMS = 'ООО|ОАО|АО|ЧП|ИП|МЧЖ|ХК|OOO|LLC|JV|MChJ|MCHJ|XK|QK|AJ|АЖ|ЧФ|XF';
+const FORMS = 'ООО|ОАО|АО|ЧП|ИП|МЧЖ|ХК|OOO|LLC|JV|MChJ|MCHJ|XK|QK|AJ|АЖ|ЧФ|XF|YaTT|ЯТТ';
+/** Слова-роли: «ПОСТАВЩИК», «Покупатель», «Сотувчи»… — это не название фирмы. */
+const ROLE_NAME = /^\s*(?:поставщик|покупатель|продавец|заказчик|исполнитель|подрядчик|сторона|стороны|получатель|грузополучатель|сотувчи|харидор|буюртмачи|етказиб\s+берувчи|sotuvchi|xaridor|buyurtmachi|yetkazib\s+beruvchi|supplier|buyer|seller)\s*$/i;
+const SUPPLIER_ROLE = /поставщик|продавец|исполнител|сотувчи|етказиб\s+берувчи|sotuvchi|yetkazib\s+beruvchi|supplier|seller/i;
+const BUYER_ROLE = /покупател|заказчик|харидор|буюртмачи|xaridor|buyurtmachi|buyer/i;
 
-/** Поставщик: сторона «именуемое в дальнейшем «Поставщик»»; иначе первая организация, кроме нашей (NURA). Форма бывает до и после названия. */
+/**
+ * Поставщик (продавец). По порядку надёжности:
+ * 1) сторона «…, именуемое в дальнейшем «Поставщик»» / узб. «… (кейинги ўринларда «Сотувчи» деб юритилади)»;
+ * 2) подпись/реквизиты «ПОСТАВЩИК: ООО "…"»;
+ * 3) первая организация, кроме нашей (NURA) и тех, кто назван покупателем.
+ * Форма бывает до и после названия; слова-роли («ПОСТАВЩИК» в кавычках) названием не считаются.
+ */
 export function parseSupplier(text: string): string | null {
-  const org = new RegExp(`(?:СП\\s+)?(?:${FORMS})\\s*[«"“]([^»"”\\n]{2,80})[»"”]|[«"“]([^»"”\\n]{2,80})[»"”]\\s*(?:${FORMS})(?![A-Za-zА-Яа-яЁё])(?:\\s+Qk)?`, 'g');
-  const tidy = (m: RegExpExecArray | RegExpMatchArray) => m[0]!.trim().replace(/[«“]/g, '"').replace(/[»”]/g, '"');
+  const org = new RegExp(`(?:СП\\s+)?(?:${FORMS})[ \\t]*[«"“]([^»"”\\n]{2,80})[»"”]|[«"“]([^»"”\\n]{2,80})[»"”][ \\t]*(?:${FORMS})(?![A-Za-zА-Яа-яЁё])(?:\\s+Qk)?`, 'g');
+  const tidy = (m: RegExpMatchArray) => m[0]!.trim().replace(/[«“]/g, '"').replace(/[»”]/g, '"');
+  const all = [...text.matchAll(org)];
+  const orgs = all.filter((m) => !/NURA/i.test(m[0]) && !ROLE_NAME.test(m[1] ?? m[2] ?? ''));
   const party = /([^\n]{0,200}?)\s*,?\s*именуем[а-яё]*\s+(?:в\s+дальнейшем\s+)?[«"“]?\s*(?:поставщик|продавец|исполнитель)/i.exec(text);
   if (party) {
-    const m = [...party[1]!.matchAll(org)].pop();
+    const m = [...party[1]!.matchAll(org)].filter((x) => !ROLE_NAME.test(x[1] ?? x[2] ?? '')).pop();
     if (m && !/NURA/i.test(m[0])) return tidy(m);
   }
-  const first = [...text.matchAll(org)].find((m) => !/NURA/i.test(m[0]));
-  return first ? tidy(first) : null;
+  // Что сказано сразу после организации (до следующей): «именуемое «Поставщик»», «деб юритилади», «Sotuvchi»
+  const roleAfter = (m: RegExpMatchArray) => {
+    const next = all.find((o) => o.index! > m.index!);
+    const end = Math.min(text.length, m.index! + m[0].length + 180, next?.index ?? Infinity);
+    const w = text.slice(m.index! + m[0].length, end);
+    if (!/именуем|в\s+дальнейшем|кейинги|keyingi|деб\s+юрит|deb\s+yurit|\(\s*[«"“]?\s*(?:поставщик|продавец|покупател|заказчик|сотувчи|sotuvchi|харидор|xaridor)/i.test(w)) return null;
+    const s1 = w.search(SUPPLIER_ROLE), b1 = w.search(BUYER_ROLE);   // какая роль названа первой
+    return s1 >= 0 && (b1 < 0 || s1 < b1) ? 'S' : b1 >= 0 ? 'B' : null;
+  };
+  const named = orgs.map((m) => [m, roleAfter(m)] as const);
+  const bySide = named.find(([, r]) => r === 'S');
+  if (bySide) return tidy(bySide[0]);
+  // Реквизиты/подписи: «ПОСТАВЩИК:» (или строкой выше) и организация
+  for (const lab of text.matchAll(/(?:^|\n)[ \t]*(?:поставщик|продавец|исполнитель|сотувчи|етказиб\s+берувчи|sotuvchi|yetkazib\s+beruvchi)[ \t]*[:\n]/gi)) {
+    const m = orgs.find((o) => o.index! > lab.index! && o.index! - lab.index! < 160);
+    if (m) return tidy(m);
+  }
+  const first = named.find(([, r]) => r !== 'B');
+  return first ? tidy(first[0]) : null;
+}
+
+/** Номер и дата из имени файла: «Шартнома (СК)_ №54 27.11.2026 дан.pdf», «Договор 1241Ш от 01.02.2026.docx». */
+export function parseFilename(name: string): { number: string | null; date: string | null } {
+  const base = name.replace(/\.[a-z0-9]{2,5}$/i, '').replace(/_/g, ' ');
+  const n = /№+\s*([0-9A-Za-zА-Яа-яЁё][0-9A-Za-zА-Яа-яЁё\-/]*)/.exec(base) ?? /(?:договор|контракт|шартнома|shartnoma)[а-яё]*\s+(?:поставки\s+)?(\d[0-9A-Za-zА-Яа-яЁё\-/]*)/i.exec(base);
+  const d = /(\d{2})[./](\d{2})[./](\d{4})/.exec(base);
+  return { number: n ? n[1]!.replace(/[-/]+$/, '') : null, date: d ? `${d[3]}-${d[2]}-${d[1]}` : null };
 }
 
 /** Первая строка таблицы спецификации («№ | Наименование изделия | Ед. изм | Кол-во…»): название, без единиц и чисел. */
@@ -182,8 +221,14 @@ export function parseGoods(text: string): string | null {
   return null;
 }
 
-const PROMPT = `Это договор поставки (Узбекистан, текст на русском или узбекском). Наша компания — покупатель (СП ООО «NURA-HIGH-TECHNOLOGIES»).
+const PROMPT = `Это договор поставки, спецификация или приложение к договору (Узбекистан, текст на русском или узбекском, кириллица или латиница). Наша компания — покупатель (СП ООО «NURA-HIGH-TECHNOLOGIES»).
 Извлеки данные ПОСТАВЩИКА (продавца/исполнителя) и договора. Если поля нет в документе — верни null, ничего не придумывай.
+Правила:
+- Номер договора переписывай полностью, как в документе, включая буквы и части через пробел или дефис: «к Договору № 266 М4 от 10.07.2026» → «266 М4»; «№№54» → «54».
+- Если это спецификация или приложение «к договору № X» — нужен номер и дата ДОГОВОРА (X), а не номер спецификации/приложения.
+- Узбекские слова: «шартнома/shartnoma» = договор, «сотувчи/sotuvchi», «етказиб берувчи» = поставщик, «харидор/xaridor», «буюртмачи» = покупатель, «жами/jami» = итого, «сўм/so'm» = UZS, «шартнома тузиш санаси» = дата договора, «МЧЖ/MChJ» = ООО.
+- Слова-роли («ПОСТАВЩИК», «Покупатель», «Сотувчи») — не название организации. Название — то, что в кавычках рядом с формой (ООО/МЧЖ/MChJ…).
+- ИНН (СТИР) поставщика — 9 цифр из реквизитов поставщика, не покупателя.
 График оплаты — проценты от общей суммы договора по порядку (например предоплата 30 %, затем 70 % после поставки).
 Если график задан суммами, переведи их в проценты от общей суммы.`;
 
@@ -191,7 +236,19 @@ const PROMPT = `Это договор поставки (Узбекистан, т
  * Чтение договора. С ключом Anthropic — Claude (понимает и сканы/фото); без ключа — текст DOCX/PDF разбирается правилами,
  * а скан без ключа прочитать нельзя (вернётся пустой результат с пояснением).
  */
-export async function extractContract(cfg: Config, buf: Buffer, kind: FileKind, mime: string, ownInn?: string | null): Promise<ExtractResult> {
+export async function extractContract(cfg: Config, buf: Buffer, kind: FileKind, mime: string, ownInn?: string | null, filename?: string | null): Promise<ExtractResult> {
+  const r = await extractInner(cfg, buf, kind, mime, ownInn, filename);
+  // Номера/даты нет в тексте (скан, нестандартный бланк) — берём из имени файла, если оно их содержит
+  if (filename && (!r.data.contractNumber || !r.data.contractDate)) {
+    const f = parseFilename(filename);
+    if (!r.data.contractNumber && f.number) { r.data.contractNumber = f.number; r.data.contractDate ??= f.date; r.fromFilename = true; }
+    else if (!r.data.contractDate && f.date && r.data.contractNumber && f.number && f.number === r.data.contractNumber) r.data.contractDate = f.date;
+  }
+  return r;
+}
+
+async function extractInner(cfg: Config, buf: Buffer, kind: FileKind, mime: string, ownInn?: string | null, filename?: string | null): Promise<ExtractResult> {
+  void filename;
   let text = '';
   try { text = kind === 'docx' ? await docxText(buf) : kind === 'pdf' ? await pdfText(buf) : ''; } catch { text = ''; }
 

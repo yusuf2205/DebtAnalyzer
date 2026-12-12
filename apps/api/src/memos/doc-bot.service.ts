@@ -247,10 +247,10 @@ export class DocBotService {
     const buf = await this.download(fileId);
     const file = await storeBuffer(buf, name, this.cfg().UPLOAD_DIR);
     const ownInn = this.cfg().OWN_INN || (await this.memos.template()).ownInn || null;
-    const r = await extractContract(this.cfg(), buf, KINDS[ext]!.kind, file.mime, ownInn);
+    const r = await extractContract(this.cfg(), buf, KINDS[ext]!.kind, file.mime, ownInn, m.document?.file_name ?? null);
     const ex = r.data;
     const found = [
-      ex.contractNumber && `№ ${ex.contractNumber}${ex.contractDate ? ` от ${fmtDateRu(ex.contractDate)}` : ''}`,
+      ex.contractNumber && `Договор № ${ex.contractNumber}${ex.contractDate ? ` от ${fmtDateRu(ex.contractDate)}` : ''}${r.fromFilename ? ' (из названия файла)' : ''}`,
       ex.supplierName && `${ex.supplierName}${ex.supplierInn ? `, ИНН ${ex.supplierInn}` : ''}`,
       ex.amount && `сумма ${fmtAmount(ex.amount)} ${ex.currency ?? ''}`.trim(),
       ex.paymentTerms.length && `график: ${ex.paymentTerms.map((t) => `${fmtPercent(t.percent)} %${t.label ? ` ${t.label}` : ''}`).join(' → ')}`,

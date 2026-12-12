@@ -9,7 +9,24 @@ const AMOUNT = /^\d+(\.\d{1,2})?$/;
 const clean = (v: string) => v.replace(/[\s ]/g, '').replace(',', '.');
 /** «Договор №16 от 04.08.2026» → 2026-08-04 */
 const dateFromNumber = (n: string) => { const m = /от\s*(\d{1,2})[./](\d{1,2})[./](\d{4})/i.exec(n); return m ? `${m[3]}-${m[2]!.padStart(2, '0')}-${m[1]!.padStart(2, '0')}` : null; };
-const thisYear = () => Number(new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Tashkent', year: 'numeric' }).format(new Date()));
+const tashkentYm = () => { const [y, m] = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Tashkent', year: 'numeric', month: '2-digit' }).format(new Date()).split('-').map(Number); return y! * 12 + (m! - 1); };
+const ymOf = (iso: string) => Number(iso.slice(0, 4)) * 12 + Number(iso.slice(5, 7)) - 1;   // «2026-07-10» → номер месяца
+const ymYear = (ym: number) => Math.floor(ym / 12), ymMonth = (ym: number) => (ym % 12) + 1;
+
+/**
+ * Месяцы сетки плана: с месяца договора (дата договора, иначе дата создания) и дальше — до декабря текущего года,
+ * не меньше 6 месяцев; если план уже есть раньше или позже — сетка расширяется до него.
+ * Очень старый договор: начинаем за 6 месяцев до текущего (раньше — только если там есть план).
+ */
+export function planMonths(contractDate: string | null, createdAt: string | null, planKeys: string[]): number[] {
+  const now = tashkentYm();
+  let start = ymOf(contractDate ?? createdAt ?? new Date().toISOString());
+  if (start < now - 6) start = now - 6;
+  const planned = planKeys.map((k) => { const [y, m] = k.split('-').map(Number); return y! * 12 + m! - 1; });
+  if (planned.length) start = Math.min(start, ...planned);
+  const end = Math.max(ymYear(now) * 12 + 11, start + 5, ...planned);
+  return Array.from({ length: end - start + 1 }, (_, i) => start + i);
+}
 
 type Supplier = { id: string; name: string } | null;
 
@@ -50,7 +67,6 @@ export function ContractEditor({ id, preset, onClose, onSaved }: { id?: string |
   const [executors, setExecutors] = useState<string[]>([]);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
-  const year = thisYear();
 
   useEffect(() => { api('GET', '/contracts/facets').then((r) => setExecutors(r.executors)).catch(() => {}); }, []);
   useEffect(() => {
@@ -59,15 +75,14 @@ export function ContractEditor({ id, preset, onClose, onSaved }: { id?: string |
       setC(x);
       setF({ project: x.project ?? '', number: x.number ?? '', goods: x.goods ?? '', amount: x.amount, paid: x.openingPaid, currency: x.currency, executor: x.executor ?? '', notes: x.notes ?? '', origin: x.origin ?? '', reason: '' });
       setSupplier({ id: x.supplier.id, name: x.supplier.name }); setSupText(x.supplier.name);
-      setPlan(Object.fromEntries(x.plans.filter((p: any) => p.year === year).map((p: any) => [`${p.month}-${p.week}`, String(Number(p.amount))])));
+      setPlan(Object.fromEntries(x.plans.map((p: any) => [`${p.year}-${p.month}-${p.week}`, String(Number(p.amount))])));
     }).catch((e) => setError(e.message));
-  }, [id, year]);
+  }, [id]);
 
-  // Месяцы сетки: с июня (как в таблице) или раньше, если план уже есть в более ранних месяцах
-  const months = useMemo(() => {
-    const first = Math.min(6, ...Object.keys(plan).map((k) => Number(k.split('-')[0])));
-    return Array.from({ length: 13 - first }, (_, i) => first + i);
-  }, [c]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Месяцы сетки — с месяца договора и дальше (см. planMonths); пересчитываются при загрузке договора
+  const months = useMemo(() => (c ? planMonths(c.contractDate, c.createdAt, Object.keys(plan)) : []), [c]); // eslint-disable-line react-hooks/exhaustive-deps
+  const crossYear = months.length > 0 && ymYear(months[0]!) !== ymYear(months[months.length - 1]!);
+  const monthName = (ym: number) => `${MONTHS[ymMonth(ym) - 1]}${crossYear ? ` ${ymYear(ym)}` : ''}`;
 
   const amount = clean(f.amount), paid = clean(f.paid || '0');
   const newPaid = Number(c?.newPaid ?? 0);
@@ -84,7 +99,7 @@ export function ContractEditor({ id, preset, onClose, onSaved }: { id?: string |
     if (!AMOUNT.test(paid)) return setError('Оплачено: число, например 703764800');
     if (Number(paid) > Number(amount)) return setError('Оплачено не может быть больше суммы');
     if (financial && f.reason.trim().length < 3) return setError('Укажите причину изменения суммы, оплаченного или валюты');
-    for (const k of planDirty) if (plan[k] && !AMOUNT.test(clean(plan[k]!))) return setError(`План ${MONTHS[Number(k.split('-')[0]) - 1]} W${k.split('-')[1]}: введите число`);
+    for (const k of planDirty) if (plan[k] && !AMOUNT.test(clean(plan[k]!))) { const [y, m, w] = k.split('-').map(Number); return setError(`План ${MONTHS[m! - 1]} ${y} W${w}: введите число`); }
     setBusy(true);
     try {
       let cid = id ?? '';
@@ -96,8 +111,8 @@ export function ContractEditor({ id, preset, onClose, onSaved }: { id?: string |
         if (financial) Object.assign(body, { amount, openingPaid: paid, currency: f.currency, reason: f.reason.trim() });
         await api('PATCH', `/contracts/${id}`, body);
         if (canPlan && planDirty.size) {
-          const cells = [...planDirty].map((k) => { const [m, w] = k.split('-').map(Number); const v = clean(plan[k] ?? ''); return { month: m, week: w, amount: v && Number(v) > 0 ? v : null }; });
-          await api('PUT', `/calendar/contract/${id}/plans`, { year, cells });
+          const cells = [...planDirty].map((k) => { const [y, m, w] = k.split('-').map(Number); const v = clean(plan[k] ?? ''); return { year: y, month: m, week: w, amount: v && Number(v) > 0 ? v : null }; });
+          await api('PUT', `/calendar/contract/${id}/plans`, { cells });
         }
       } else {
         const body: any = { number: f.number.trim(), amount, currency: f.currency, openingPaid: paid, ...(supplier ? { supplierId: supplier.id } : { supplierName: supText.trim() }) };
@@ -134,13 +149,13 @@ export function ContractEditor({ id, preset, onClose, onSaved }: { id?: string |
 
         {canPlan && (
           <div className="space-y-2">
-            <b className="text-sm">График платежей по неделям ({MONTHS[months[0]! - 1]} – Декабрь {year})</b>
-            {months.map((m) => (
-              <div key={m} className="plan-month space-y-1">
-                <b>{MONTHS[m - 1]!.toUpperCase()}</b>
-                <div className="grid grid-cols-4 gap-2">{[1, 2, 3, 4].map((w) => { const k = `${m}-${w}`; return (
+            <b className="text-sm">График платежей по неделям ({months.length ? (crossYear ? `${monthName(months[0]!)} – ${monthName(months[months.length - 1]!)}` : `${MONTHS[ymMonth(months[0]!) - 1]} – ${MONTHS[ymMonth(months[months.length - 1]!) - 1]} ${ymYear(months[0]!)}`) : ''})</b>
+            {months.map((ym) => (
+              <div key={ym} className="plan-month space-y-1">
+                <b>{monthName(ym).toUpperCase()}</b>
+                <div className="grid grid-cols-4 gap-2">{[1, 2, 3, 4].map((w) => { const k = `${ymYear(ym)}-${ymMonth(ym)}-${w}`; return (
                   <label key={w} className="block"><span className="muted text-xs">W{w}</span>
-                    <input className="input w-full" inputMode="decimal" aria-label={`${MONTHS[m - 1]} W${w}`} value={plan[k] ?? ''}
+                    <input className="input w-full" inputMode="decimal" aria-label={`${monthName(ym)} W${w}`} value={plan[k] ?? ''}
                       onChange={(e) => { setPlan({ ...plan, [k]: e.target.value }); setPlanDirty(new Set(planDirty).add(k)); }} /></label>); })}</div>
               </div>))}
           </div>)}

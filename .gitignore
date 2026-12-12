@@ -24,3 +24,6 @@ deploy/rclone.conf
 
 # обмен приложения с NAS (заявка на обновление, состояние, журналы)
 /ops/
+
+# OAuth-ключи Google (скачанный client_secret_*.json) — никогда не в Git
+client_secret_*.json

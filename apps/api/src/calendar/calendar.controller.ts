@@ -237,17 +237,20 @@ export class CalendarController {
   @Put('contract/:contractId/plans')
   @RequirePermission('plans.manage')
   async setContractPlans(@CurrentUser() u: AuthUser, @Param('contractId', ParseUUIDPipe) contractId: string, @Body() body: unknown, @ClientIp() ip: string | null) {
-    const d = parse(z.object({ year: cell.year, cells: z.array(z.object({ month: cell.month, week: cell.week, amount: money2.nullable() })).max(48) }).strict(), body);
+    // Год — у каждой ячейки (сетка может переходить на следующий год) или общий для всех
+    const d = parse(z.object({ year: cell.year.optional(), cells: z.array(z.object({ year: cell.year.optional(), month: cell.month, week: cell.week, amount: money2.nullable() })).max(120) }).strict()
+      .refine((v) => v.cells.every((x) => x.year ?? v.year), 'Укажите год ячеек плана'), body);
     const c = await this.contract(contractId);
     const logs: { action: string; entityId: string; before?: object; after?: object }[] = [];
     await this.prisma.$transaction(async (tx) => {
       for (const x of d.cells) {
-        const key = { contractId_year_month_week: { contractId: c.id, year: d.year, month: x.month, week: x.week } };
+        const year = (x.year ?? d.year)!;
+        const key = { contractId_year_month_week: { contractId: c.id, year, month: x.month, week: x.week } };
         const cur = await tx.planEntry.findUnique({ where: key });
         if (!x.amount || Number(x.amount) === 0) {
           if (cur) { await tx.planEntry.delete({ where: { id: cur.id } }); logs.push({ action: 'plan.delete', entityId: cur.id, before: this.snap(cur) }); }
         } else if (!cur) {
-          const p = await tx.planEntry.create({ data: { contractId: c.id, year: d.year, month: x.month, week: x.week, amount: x.amount, currency: c.currency, source: 'MANUAL' } });
+          const p = await tx.planEntry.create({ data: { contractId: c.id, year, month: x.month, week: x.week, amount: x.amount, currency: c.currency, source: 'MANUAL' } });
           logs.push({ action: 'plan.create', entityId: p.id, after: this.snap(p) });
         } else if (!cur.amount.equals(x.amount)) {
           const p = await tx.planEntry.update({ where: { id: cur.id }, data: { amount: x.amount, source: 'MANUAL' } });

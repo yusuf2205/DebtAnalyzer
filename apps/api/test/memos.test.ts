@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { parseContractText } from '../src/memos/contract-extract';
+import { parseContractText, parseFilename, parseSupplier } from '../src/memos/contract-extract';
 import { encryptSecret } from '../src/google/google-client.service';
 import { amountInWords, contractNoKeys, DEFAULT_TEMPLATE, shownContractNo, fmtAmount, memoNote, normContractNo, parseCustom, shortName, suggest } from '../src/memos/memo-format';
 
@@ -95,6 +95,26 @@ describe('служебная записка: расчёт суммы', () => {
     expect(amountInWords('0', 'UZS')).toBe('Ноль сум 00 тийин');
   });
 
+  it('приложение «к Договору № 266 М4 от 10.07.2026»: номер целиком с суффиксом; «ПОСТАВЩИК» — роль, а не название', () => {
+    const t = `ПРИЛОЖЕНИЕ № 1\nк Договору № 266 М4\nот 10.07.2026 года\nСПЕЦИФИКАЦИЯ\n№ Наименование товара Ед. изм Кол-во Цена Сумма\n1. Лист г/к 10мм т 5 9 000 000 45 000 000\nИТОГО: 45 000 000 сум\n` +
+      `"ПОСТАВЩИК"\nOOO\n"ПОКУПАТЕЛЬ"\nСП ООО «NURA-HIGH-TECHNOLOGIES»\nПОСТАВЩИК:\nOOO "MEGA METALL TRADE"\nИНН 302093073\nПОКУПАТЕЛЬ:\nСП ООО «NURA-HIGH-TECHNOLOGIES» ИНН 308824313`;
+    const d = parseContractText(t, '308824313');
+    expect(d).toMatchObject({ contractNumber: '266 М4', contractDate: '2026-07-10', supplierName: 'OOO "MEGA METALL TRADE"', supplierInn: '302093073', amount: '45000000', currency: 'UZS' });
+    expect(parseContractText('Договор № 266 М4 от 10.07.2026').contractNumber).toBe('266 М4');
+    expect(parseContractText('Договор № 170 поставки товара от 01.02.2026').contractNumber).toBe('170');   // слово после номера — не часть номера
+    expect(contractNoKeys('Договор № 266 М4 от 10.07.2026')).toContain(normContractNo('266М4'));
+    expect(parseSupplier('"ПОСТАВЩИК" OOO и "ПОКУПАТЕЛЬ" MCHJ')).toBeNull();
+  });
+  it('узбекская спецификация: «Шартнома №№54», дата «шартнома тузиш сана», поставщик «Сотувчи», сумма «Жами»', () => {
+    const t = `Спецификация №4 от 12.12.2026\nШартнома №№54\nstroy Gorod" Savdo Kompleksi 2-Blok 281-282-Savdo Do\`konlari 27.11.2026\n(шартнома тузиш жойи) (шартнома тузиш сана)\n31.12.2026\n(шартнома шу вақтгача амал қилади)\n` +
+      `"ZOKIR-BUSINESS-BARAKA" MCHJ (кейинги ўринларда "Сотувчи" деб юритилади) ва "NURA-HIGH-TECHNOLOGIES" MCHJ QK (кейинги ўринларда "Харидор" деб юритилади)\n` +
+      `№ Маҳсулот номи Ўлчов бирлиги Миқдори Нархи Суммаси\n1 Цемент М400 қоп 100 60 000 6 000 000\nЖами: 6 000 000 сўм\nСТИР: 309555111`;
+    expect(parseContractText(t, '308824313')).toMatchObject({ contractNumber: '54', contractDate: '2026-11-27', supplierName: '"ZOKIR-BUSINESS-BARAKA" MCHJ', supplierInn: null, amount: '6000000', currency: 'UZS' });
+    // номер из названия файла, если в тексте его нет
+    expect(parseFilename('Шартнома (СК)_ №54  27.11.2026 дан.pdf')).toEqual({ number: '54', date: '2026-11-27' });
+    expect(parseFilename('Договор 1241Ш от 01.02.2026.docx')).toEqual({ number: '1241Ш', date: '2026-02-01' });
+    expect(parseFilename('scan_0001.pdf')).toEqual({ number: null, date: null });
+  });
   it('ИНН группами цифр («308 824 313») читается; ИНН нашей компании не принимается за поставщика', () => {
     const t = 'Покупатель: СП ООО «NURA-HIGH-TECHNOLOGIES» ИНН: 308 824 313\nПоставщик: ООО "ALFA STEEL" ИНН 305 111 222';
     expect(parseContractText(t, '308824313')).toMatchObject({ supplierInn: '305111222', supplierInns: ['305111222'] });
@@ -307,6 +327,12 @@ describe('договоры: форма как в таблице, фильтр «
     expect(put2.body.changed).toBe(2);
     expect((await prisma.planEntry.findMany({ where: { contractId: a.id }, orderBy: { month: 'asc' } })).map((p) => [p.month, p.amount.toFixed(0)])).toEqual([[8, '203764800'], [10, '1']]);
     expect((await put(viewer, `/api/calendar/contract/${a.id}/plans`).send({ year: 2026, cells: [] })).status).toBe(403);
+    // Сетка с месяца договора переходит на следующий год: год — у каждой ячейки
+    const put3 = await put(mgr, `/api/calendar/contract/${a.id}/plans`).send({ cells: [{ year: 2026, month: 12, week: 4, amount: '5' }, { year: 2027, month: 1, week: 1, amount: '6' }] });
+    expect(put3.status, JSON.stringify(put3.body)).toBe(200);
+    expect((await prisma.planEntry.findMany({ where: { contractId: a.id, OR: [{ year: 2027 }, { month: 12 }] }, orderBy: { year: 'asc' } })).map((p) => [p.year, p.month, p.week])).toEqual([[2026, 12, 4], [2027, 1, 1]]);
+    expect((await put(mgr, `/api/calendar/contract/${a.id}/plans`).send({ cells: [{ month: 1, week: 1, amount: '1' }] })).status).toBe(400);   // без года — нельзя
+    await put(mgr, `/api/calendar/contract/${a.id}/plans`).send({ cells: [{ year: 2026, month: 12, week: 4, amount: null }, { year: 2027, month: 1, week: 1, amount: null }] });
 
     // Список: счётчики «все / без долга / с долгом», число плановых платежей, долг в USD для сортировки
     const paidOff = await post(admin, '/api/contracts').send({ supplierName: `VODIY ${tag}`, number: `№18-${tag}`, amount: '50', openingPaid: '50', currency: 'UZS' });
