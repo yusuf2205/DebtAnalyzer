@@ -6,7 +6,7 @@ import { createServer, type Server } from 'node:http';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { parseContractText } from '../src/memos/contract-extract';
-import { DEFAULT_TEMPLATE, fmtAmount, memoNote, normContractNo, parseCustom, shortName, suggest } from '../src/memos/memo-format';
+import { contractNoKeys, DEFAULT_TEMPLATE, shownContractNo, fmtAmount, memoNote, normContractNo, parseCustom, shortName, suggest } from '../src/memos/memo-format';
 
 process.env.LOGIN_RATE_LIMIT = '1000';
 process.env.TRUST_PROXY_HOPS = '0';
@@ -68,6 +68,20 @@ describe('служебная записка: расчёт суммы', () => {
     expect(g('1.1. По настоящему договору Поставщик обязуется передать в собственность Покупателя товар («Профнастил С-21 оцинкованный»), а Покупатель — принять его.')).toBe('Профнастил С-21 оцинкованный');
     expect(g('1. Предмет договора: Поставщик обязуется поставить товар согласно Спецификации (Приложение №1).\n2. Цена')).toBeNull();
     expect(g('ДОГОВОР № 5 без раздела о предмете')).toBeNull();
+  });
+  it('договор формата ««X» MChJ, именуемое «Поставщик»»: дата «« 3 » декабря», сумма и товар из спецификации', () => {
+    const t = `ДОГОВОР ПОСТАВКИ № 1703-8\nг.Ташкент « 3 » декабря 2026 г.\n«SHARIF-STEEL» MChJ, именуемое в дальнейшем «Поставщик», в лице Шульга С.В., с\nодной стороны, и «Nura-High-Technologies» MCHJ Qk, именуемое в дальнейшем «Покупатель»,\n` +
+      `1. ПРЕДМЕТ ДОГОВОРА\n1.1. Поставщик обязуется в порядке и на условиях, определенных настоящим Договором и\nприложениям к нему, передать в собственность Покупателю металлопрокат - далее Товар, а\nПокупатель обязуется принять Товар.\n` +
+      `4.8. При предъявлении претензии Покупатель обязан указать наименование товара и его количество.\n` +
+      `2.1. Общая сумма Договора определяется на основании счетов-фактур, согласованных и\nподписанных обеими Сторонами.\n2.5. Оплата Товара производится в виде 100% предоплаты на партию Товара.\n` +
+      `ИНН: 305417250\nИНН: 308824313\nСПЕЦИФИКАЦИЯ № 1 от 03.12.2026 года\n№ Наименование изделия Ед.\nизм Кол-во\nЦена ед. с\nНДС\n(сум)\n1. Труба бесшовная СТ20 25х3 ГОСТ\n8732-78\nпог.\nм 200 36349 6490892,86 778907,14 7269800\n` +
+      `ИТОГО: 6490892,86 778907,14 7269800\n2. Общая сумма спецификации Семь миллионов двести шестьдесят девять тысяч восемьсот сум 00 тийин\n2. Настоящая Спецификация составлена в двух экземплярах.`;
+    expect(parseContractText(t, '308824313')).toMatchObject({
+      contractNumber: '1703-8', contractDate: '2026-12-03', supplierName: '"SHARIF-STEEL" MChJ', supplierInn: '305417250',
+      amount: '7269800', currency: 'UZS', goods: 'Труба бесшовная СТ20 25х3 ГОСТ 8732-78', paymentTerms: [{ percent: 100, label: 'предоплата' }],
+    });
+    expect(contractNoKeys('СПЕЦИФИКАЦИЯ № 1 от 12.11.2026 года\n к договору поставки № 1589-8')).toContain('15898');
+    expect(shownContractNo('Договор №170')).toBe('170');
   });
   it('ИНН группами цифр («308 824 313») читается; ИНН нашей компании не принимается за поставщика', () => {
     const t = 'Покупатель: СП ООО «NURA-HIGH-TECHNOLOGIES» ИНН: 308 824 313\nПоставщик: ООО "ALFA STEEL" ИНН 305 111 222';
@@ -314,7 +328,7 @@ async function contractDocx(number: string, inn = '399000222') {
 describe('договор из файла на сайте', () => {
   it('файл находит договор, прикрепляется к его «Документам» (без дублей), график — из файла; записка ссылается на файл', async () => {
     const num = `WB-${uniq()}`;
-    const id = await contract(num, '100000000', '0');
+    const id = await contract(num, '100000000', '0', '399000222');
     const file = await contractDocx(num);
     expect((await post(viewer, '/api/memos/read-file').attach('file', file, 'договор.docx')).status).toBe(403);
     const r = await post(mgr, '/api/memos/read-file').attach('file', file, 'договор.docx');
@@ -361,6 +375,30 @@ describe('договор из файла на сайте', () => {
     expect(await prisma.contractDocument.count({ where: { contractId: id, deletedAt: null } })).toBe(1);
     expect((await post(mgr, '/api/memos/attach-file').send({ token: r.body.token, contractId: id })).status).toBe(400);   // повторно
     expect((await post(mgr, '/api/memos/read-file').attach('file', Buffer.from('PK'), 'x.xlsx')).status).toBe(400);
+  });
+});
+
+describe('договор из файла: сопоставление с реестром', () => {
+  it('похожий номер другого поставщика не берётся; тот же номер у другого поставщика — только по выбору; номер внутри «Спецификация … к договору №» находится', async () => {
+    const n = String(10000 + Math.floor(Math.random() * 89999));
+    const short = await contract(`Договор №${n}`, '31000000', '0');                       // другой поставщик, номер — начало номера из файла
+    const r1 = await post(mgr, '/api/memos/read-file').attach('file', await contractDocx(`${n}3-8`), 'a.docx');
+    expect(r1.status, JSON.stringify(r1.body)).toBe(201);
+    expect(r1.body).toMatchObject({ contract: null, documentId: null, candidates: [] });
+    expect(await prisma.contractDocument.count({ where: { contractId: short } })).toBe(0);
+    expect((await prisma.contract.findUnique({ where: { id: short } }))!.paymentTerms).toBeNull();
+
+    const same = `SN-${uniq()}`;
+    const otherSup = await contract(same, '100000000', '0');                               // номер тот же, поставщик в файле другой
+    const r2 = await post(mgr, '/api/memos/read-file').attach('file', await contractDocx(same), 'b.docx');
+    expect(r2.body).toMatchObject({ contract: null, candidates: [{ id: otherSup }] });
+    expect(r2.body.token).toBeTruthy();
+    expect(await prisma.contractDocument.count({ where: { contractId: otherSup } })).toBe(0);
+
+    const k = `${n}-8`;
+    const spec = await contract(`СПЕЦИФИКАЦИЯ № 1 от 12.11.2026 года\n к договору поставки № ${k}`, '100000000', '0', '399000222');
+    const r3 = await post(mgr, '/api/memos/read-file').attach('file', await contractDocx(k), 'c.docx');
+    expect(r3.body).toMatchObject({ contract: { id: spec }, token: null, mismatch: [] });
   });
 });
 

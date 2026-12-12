@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises';
 import type { Response } from 'express';
 import { randomInt } from 'node:crypto';
 import { z } from 'zod';
+import { supplierMatchKey } from '@pf/shared';
 import { AuditService } from '../audit/audit.service';
 import { ClientIp, CurrentUser, Public, RequirePermission } from '../auth/decorators';
 import type { AuthUser } from '../common/types';
@@ -12,7 +13,7 @@ import { loadConfig } from '../config';
 import { PrismaService } from '../prisma/prisma.service';
 import { DocBotService } from './doc-bot.service';
 import type { Extracted } from './contract-extract';
-import { normContractNo, STAGES, type Stage } from './memo-format';
+import { contractNoKeys, normContractNo, shownContractNo, STAGES, type Stage } from './memo-format';
 import { CONTRACT_FILE_KINDS, MemosService, TemplateSchema } from './memos.service';
 
 const pdfHeaders = (res: Response, filename: string, inline: boolean) => {
@@ -85,7 +86,7 @@ export class MemosController {
     let candidates: Awaited<ReturnType<MemosService['findContracts']>> = [];
     if (!target) {
       candidates = await this.memos.findContracts({ number: ex.contractNumber, inn: ex.supplierInn, inns: ex.supplierInns, supplierName: ex.supplierName });
-      if (candidates.length === 1) target = candidates[0]!.id;
+      if (candidates.length === 1 && candidates[0]!.sure) target = candidates[0]!.id;
     }
     if (target) return { ...common, ...(await this.attach(u, target, r.file, ex, ip)), token: null, candidates: [] };
     return {
@@ -122,11 +123,16 @@ export class MemosController {
   }
 
   private async attach(u: AuthUser, contractId: string, file: Parameters<MemosService['attachDocument']>[1], ex: Extracted, ip: string | null) {
-    const c = await this.prisma.contract.findUnique({ where: { id: contractId }, include: { supplier: { select: { name: true } } } });
+    const c = await this.prisma.contract.findUnique({ where: { id: contractId }, include: { supplier: { select: { name: true, taxId: true } } } });
     if (!c) throw new NotFoundException('Договор не найден');
     const doc = await this.memos.attachDocument(c.id, file, ex, u.id, u.email, 'web', ip);
     const mismatch: string[] = [];
-    if (ex.contractNumber && c.number && normContractNo(ex.contractNumber) !== normContractNo(c.number)) mismatch.push(`В файле договор №${ex.contractNumber}, а выбран №${c.number}.`);
+    if (ex.contractNumber && c.number && !contractNoKeys(c.number).includes(normContractNo(ex.contractNumber))) mismatch.push(`В файле договор №${ex.contractNumber}, а выбран №${shownContractNo(c.number)}.`);
+    const innOk = !!c.supplier.taxId && [ex.supplierInn, ...(ex.supplierInns ?? [])].includes(c.supplier.taxId);
+    if (ex.supplierName && !innOk) {
+      const a = supplierMatchKey(ex.supplierName), b = supplierMatchKey(c.supplier.name);
+      if (a.length >= 4 && b.length >= 4 && !a.includes(b) && !b.includes(a)) mismatch.push(`В файле поставщик ${ex.supplierName}, в реестре ${c.supplier.name}.`);
+    }
     if (ex.amount && !c.amount.equals(ex.amount)) mismatch.push(`В файле сумма ${ex.amount}, в реестре ${c.amount.toFixed(2)}.`);
     if (ex.currency && ex.currency !== c.currency) mismatch.push(`В файле валюта ${ex.currency}, в реестре ${c.currency}.`);
     return { contract: { id: c.id, number: c.number, supplier: c.supplier.name, currency: c.currency }, documentId: doc.id, mismatch };

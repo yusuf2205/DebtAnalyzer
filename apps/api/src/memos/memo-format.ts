@@ -146,3 +146,20 @@ export function normContractNo(raw: string | null | undefined): string {
   const map: Record<string, string> = { a: 'а', b: 'в', c: 'с', e: 'е', h: 'н', k: 'к', m: 'м', o: 'о', p: 'р', t: 'т', x: 'х', y: 'у' };
   return raw.toLowerCase().replace(/^\s*(дог(овор)?\.?|контракт)\s*/i, '').replace(/[№#\s"'«».\-_]/g, '').replace(/[a-z]/g, (ch) => map[ch] ?? ch);
 }
+
+/**
+ * Ключи номера договора из реестра: весь текст и номер после «договор(у) поставки №».
+ * В таблице бывает «СПЕЦИФИКАЦИЯ № 1 от 12.11.2026 к договору поставки № 1589-8» — договор находится по «1589-8».
+ */
+export function contractNoKeys(raw: string | null | undefined): string[] {
+  if (!raw) return [];
+  const out = new Set<string>([normContractNo(raw)]);
+  for (const m of raw.matchAll(/(?:договор|контракт)[а-яё]*[^№\n]{0,40}№\s*([0-9A-Za-zА-Яа-яЁё][0-9A-Za-zА-Яа-яЁё\-/_]*)/gi)) out.add(normContractNo(m[1]!.replace(/[-_/]+$/, '')));
+  out.delete('');
+  return [...out];
+}
+
+/** Номер для показа: «Договор №170» → «170» (в тексте уже есть «Договор №»). */
+export function shownContractNo(raw: string | null | undefined): string {
+  return (raw ?? '').replace(/^\s*(?:договор|контракт)[а-яё]*\s*/i, '').replace(/^№\s*/, '').trim();
+}

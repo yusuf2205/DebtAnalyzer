@@ -6,7 +6,7 @@ import { storeBuffer } from '../common/documents';
 import { loadConfig, type Config } from '../config';
 import { PrismaService } from '../prisma/prisma.service';
 import { extractContract, type Extracted, type FileKind } from './contract-extract';
-import { fmtAmount, fmtDateRu, fmtPercent, normContractNo } from './memo-format';
+import { fmtAmount, fmtDateRu, fmtPercent, normContractNo, shownContractNo } from './memo-format';
 import { MemosService, type MemoChoice } from './memos.service';
 
 type TgUser = { id: number; username?: string; first_name?: string };
@@ -222,10 +222,17 @@ export class DocBotService {
   private async lookup(chatId: number, user: { id: string; email: string; name: string; permissions: readonly string[] }, number: string, base: ChatState) {
     const ex = base.extracted;
     const hits = await this.memos.findContracts({ number, inn: ex?.supplierInn, inns: ex?.supplierInns, supplierName: ex?.supplierName });
-    if (hits.length === 1) return this.choose(chatId, { ...base, contractId: hits[0]!.id }, user.id);
-    if (hits.length > 1) {
+    if (hits.length === 1 && hits[0]!.sure) return this.choose(chatId, { ...base, contractId: hits[0]!.id }, user.id);
+    if (hits.length) {
       await this.setState(chatId, { ...base, step: 'pick', candidates: hits.map((h) => h.id) });
-      return this.send(chatId, `Нашлось несколько договоров «${number}». Выберите:`, hits.map((h, i) => [{ text: `${h.number} · ${h.supplier.name.slice(0, 30)} · ${fmtAmount(h.amount.toString())} ${h.currency}`, callback_data: `pick:${i}` }]));
+      // Номер совпал, а поставщик в файле другой — не прикрепляем молча, спрашиваем
+      const other = hits.every((h) => !h.sure);
+      const head = other
+        ? `В реестре есть договор «${number}», но у другого поставщика${ex?.supplierName ? ` (в файле — ${ex.supplierName})` : ''}. Если это он — выберите; если нет — нажмите «Отмена».`
+        : `Нашлось несколько договоров «${number}». Выберите:`;
+      const buttons: Button[][] = hits.map((h, i) => [{ text: `${shownContractNo(h.number).slice(0, 25)} · ${h.supplier.name.slice(0, 30)} · ${fmtAmount(h.amount.toString())} ${h.currency}`, callback_data: `pick:${i}` }]);
+      buttons.push([{ text: '✖ Отмена', callback_data: 'cancel' }]);
+      return this.send(chatId, head, buttons);
     }
     await this.setState(chatId, { ...base, step: 'notfound', extracted: ex ? { ...ex, contractNumber: ex.contractNumber ?? number } : null });
     const canCreate = user.permissions.includes('contracts.manage') && !!(ex?.supplierName && ex.amount && ex.currency);
@@ -250,7 +257,7 @@ export class DocBotService {
     if (st.extracted?.amount && !c.amount.equals(st.extracted.amount)) warn.push(`⚠ В файле сумма ${fmtAmount(st.extracted.amount)}, в реестре ${fmtAmount(c.amount.toString())} — проверьте.`);
     if (st.extracted?.currency && st.extracted.currency !== c.currency) warn.push(`⚠ В файле валюта ${st.extracted.currency}, в реестре ${c.currency}.`);
     const lines = [
-      `📄 Договор №${c.number}${c.contractDate ? ` от ${fmtDateRu(c.contractDate.toISOString().slice(0, 10))}` : ''}`,
+      `📄 Договор №${shownContractNo(c.number)}${c.contractDate ? ` от ${fmtDateRu(c.contractDate.toISOString().slice(0, 10))}` : ''}`,
       `Поставщик: ${c.supplier.name}${c.supplier.taxId ? `, ИНН ${c.supplier.taxId}` : ''}`,
       c.project ? `Заказ/проект: ${c.project}` : null,
       `Сумма договора: ${fmtAmount(gg.amount)} ${c.currency}`,
@@ -278,7 +285,7 @@ export class DocBotService {
     if (data === 'newc' && st.step === 'notfound' && st.extracted) {
       if (!user.permissions.includes('contracts.manage')) return this.send(chatId, 'Нет права создавать договоры.');
       const c = await this.memos.createContractFromExtract(st.extracted, user.id, user.email);
-      await this.send(chatId, `Договор №${c.number} создан в реестре (проверьте его в приложении).`);
+      await this.send(chatId, `Договор №${shownContractNo(c.number)} создан в реестре (проверьте его в приложении).`);
       return this.choose(chatId, { ...st, contractId: c.id }, user.id);
     }
     if (data === 'custom' && st.contractId && (st.step === 'choose' || st.step === 'custom')) {

@@ -59,23 +59,32 @@ export function parseContractText(raw: string, ownInn?: string | null): Extracte
   if (num) out.contractNumber = num[1]!.replace(/[-_/]+$/, '');
   const near = num ? text.slice(num.index, num.index + 200) : text.slice(0, 600);
   const d1 = /(\d{2})[./](\d{2})[./](\d{4})/.exec(near);
-  const d2 = /[«"]?(\d{1,2})[»"]?\s+([а-яё]+)\s+(\d{4})/i.exec(near);
+  const d2 = /[«"]?\s*(\d{1,2})\s*[»"]?\s+([а-яё]+)\s+(\d{4})/i.exec(near);
   if (d1) out.contractDate = `${d1[3]}-${d1[2]}-${d1[1]}`;
   else if (d2) {
     const mk = Object.keys(MONTHS).find((k) => d2[2]!.toLowerCase().startsWith(k));
     if (mk) out.contractDate = `${d2[3]}-${MONTHS[mk]}-${d2[1]!.padStart(2, '0')}`;
   }
-  // Организации с формой собственности в кавычках; наша компания (покупатель) исключается
-  const orgs = [...text.matchAll(/(?:СП\s+)?(?:ООО|ОАО|АО|ЧП|ИП|МЧЖ|ХК|OOO|LLC|JV)\s*[«"“]([^»"”\n]{2,80})[»"”]/g)].map((m) => m[0]!.trim()).filter((o) => !/NURA/i.test(o));
-  if (orgs[0]) out.supplierName = orgs[0].replace(/[«“]/g, '"').replace(/[»”]/g, '"');
+  out.supplierName = parseSupplier(text);
   // ИНН бывает записан группами: «ИНН: 308 824 313»
   const inns = [...new Set([...text.matchAll(/ИНН[:\s№]*(\d{3} ?\d{3} ?\d{3})(?!\d)/gi)].map((m) => m[1]!.replace(/ /g, '')))].filter((x) => x !== ownInn);
   out.supplierInns = inns;
   if (inns.length === 1) out.supplierInn = inns[0]!;
   const sum = /(?:общая\s+)?сумма\s+(?:настоящего\s+)?(?:договора|контракта)[^0-9]{0,120}?(\d[\d ]{2,}(?:[.,]\d{1,2})?)/i.exec(text);
   if (sum) out.amount = sum[1]!.replace(/ /g, '').replace(',', '.');
-  const tail = sum ? text.slice(sum.index, sum.index + 300).toLowerCase() : text.toLowerCase();
-  out.currency = /долл|usd|\$/.test(tail) ? 'USD' : /евро|eur|€/.test(tail) ? 'EUR' : /рос\w*\s+руб|rub|₽/.test(tail) ? 'RUB' : /сум|uzs/.test(tail) ? 'UZS' : null;
+  // Сумма договора не указана («определяется счетами-фактурами») — берём из спецификации: «Общая сумма спецификации …» или строка «ИТОГО»
+  let sumAt = sum?.index ?? -1;
+  if (!out.amount) {
+    const spec = /общая\s+сумма\s+(?:спецификации|поставки|заказа)[^0-9\n]{0,80}(\d{1,3}(?: \d{3})+(?:[.,]\d{1,2})?|\d{4,}(?:[.,]\d{1,2})?)/i.exec(text);
+    const itogo = /итого\s*:?([^\n]*)/i.exec(text);
+    const last = itogo ? [...itogo[1]!.matchAll(/\d{1,3}(?: \d{3})+(?:[.,]\d{1,2})?|\d{4,}(?:[.,]\d{1,2})?/g)].pop() : undefined;
+    if (spec) { out.amount = spec[1]!.replace(/ /g, '').replace(',', '.'); sumAt = spec.index; }
+    else if (last) { out.amount = last[0].replace(/ /g, '').replace(',', '.'); sumAt = Math.max(0, itogo!.index - 1500); }
+  }
+  const SUM = /(?:^|[^а-яё])(?:сум|сўм)(?![а-яё])|uzs/;
+  const tail = sumAt >= 0 ? text.slice(sumAt, sumAt + 1800).toLowerCase() : text.toLowerCase();
+  out.currency = /долл|usd|\$/.test(tail) ? 'USD' : /евро|eur|€/.test(tail) ? 'EUR' : /рос[а-яё]*\s+руб|rub|₽/.test(tail) ? 'RUB' : SUM.test(tail) ? 'UZS' : null;
+  if (!out.currency && out.amount && SUM.test(text.toLowerCase())) out.currency = 'UZS';
   // График: проценты рядом со словами об оплате, в порядке появления; принимаем, только если в сумме 100 %
   const pay = /(порядок|условия)\s+(оплаты|расчет|расчёт)/i.exec(text);
   const zone = pay ? text.slice(pay.index, pay.index + 2500) : text;
@@ -95,6 +104,46 @@ export function parseContractText(raw: string, ownInn?: string | null): Extracte
   return out;
 }
 
+const FORMS = 'ООО|ОАО|АО|ЧП|ИП|МЧЖ|ХК|OOO|LLC|JV|MChJ|MCHJ|XK|QK|AJ|АЖ|ЧФ|XF';
+
+/** Поставщик: сторона «именуемое в дальнейшем «Поставщик»»; иначе первая организация, кроме нашей (NURA). Форма бывает до и после названия. */
+export function parseSupplier(text: string): string | null {
+  const org = new RegExp(`(?:СП\\s+)?(?:${FORMS})\\s*[«"“]([^»"”\\n]{2,80})[»"”]|[«"“]([^»"”\\n]{2,80})[»"”]\\s*(?:${FORMS})(?![A-Za-zА-Яа-яЁё])(?:\\s+Qk)?`, 'g');
+  const tidy = (m: RegExpExecArray | RegExpMatchArray) => m[0]!.trim().replace(/[«“]/g, '"').replace(/[»”]/g, '"');
+  const party = /([^\n]{0,200}?)\s*,?\s*именуем[а-яё]*\s+(?:в\s+дальнейшем\s+)?[«"“]?\s*(?:поставщик|продавец|исполнитель)/i.exec(text);
+  if (party) {
+    const m = [...party[1]!.matchAll(org)].pop();
+    if (m && !/NURA/i.test(m[0])) return tidy(m);
+  }
+  const first = [...text.matchAll(org)].find((m) => !/NURA/i.test(m[0]));
+  return first ? tidy(first) : null;
+}
+
+/** Первая строка таблицы спецификации («№ | Наименование изделия | Ед. изм | Кол-во…»): название, без единиц и чисел. */
+export function parseSpecRow(text: string): string | null {
+  for (const head of text.matchAll(/наименование\s+(?:изделия|изделий|товара|товаров|продукции|материала|оборудования)/gi)) {
+    const r = specRowAt(text, head.index!);
+    if (r) return r;
+  }
+  return null;
+}
+
+function specRowAt(text: string, at: number): string | null {
+  const lines = text.slice(at, at + 3000).split('\n').slice(1);
+  const i = lines.findIndex((l) => /^\s*1[.)]?\s+\p{L}/u.test(l));
+  if (i < 0 || i > 15) return null;
+  const UNIT = /^(?:пог|шт|кг|тн?|м[23²³]?|компл|комп|л|упак|рул|пар|лист|набор|кв)\.?(?:\s|$)|^\d[\d.,]*(?:\s+\d[\d.,]*)*$/i;   // единица или чистые числа — конец названия («8732-78» из ГОСТа — продолжение)
+  const parts = [lines[i]!.replace(/^\s*1[.)]?\s+/, '')];
+  for (const l of lines.slice(i + 1, i + 3)) { if (UNIT.test(l.trim()) || /^\s*2[.)]?\s/.test(l)) break; parts.push(l.trim()); }
+  let name = parts.join(' ').split(/\s+(?:пог\.?\s*м|шт|кг|тн?|м[23²³]?|компл)\.?\s+\d/i)[0]!.replace(/\s+\d[\d\s.,]*$/, '').replace(/\s+/g, ' ').trim();
+  if (name.length < 3) return null;
+  const rest = lines.slice(i + 1, i + 60);
+  const end = rest.findIndex((l) => /итого|всего/i.test(l));
+  const more = rest.slice(0, end < 0 ? 40 : end).some((l) => /^\s*2[.)]?\s+\p{L}/u.test(l));
+  if (name.length > 200) name = name.slice(0, 200).replace(/\s+\S*$/, '') + '…';
+  return more ? `${name} и др.` : name;
+}
+
 /** Общие слова, которые не говорят, что именно поставляется. */
 const GENERIC_GOODS = /^(?:товар[а-яё]*|продукци[а-яё]*|материал[а-яё]*|издели[а-яё]*|оборудовани[а-яё]*|груз[а-яё]*|имущество)?(?:\s+(?:по|согласно|в\s+соответствии\s+со?)\s+(?:спецификаци|приложени|счет|счёт|заявк)[а-яё]*.*)?$/i;
 
@@ -104,13 +153,15 @@ const GENERIC_GOODS = /^(?:товар[а-яё]*|продукци[а-яё]*|ма�
  * Слова «товар/продукция по спецификации» без названия — не товар (null).
  */
 export function parseGoods(text: string): string | null {
+  const row = parseSpecRow(text);
+  if (row) return row[0]!.toUpperCase() + row.slice(1);
   const cands: string[] = [];
   // Раздел «Предмет договора»; без заголовка — фраза «Поставщик обязуется поставить/передать…»
   const subj = /предмет\s+(?:настоящего\s+)?(?:договора|контракта)\s*[:.\-–—]?\s*/i.exec(text) ?? /обязуется\s+(?=поставить|поставлять|передать|продать|изготовить)/i.exec(text);
   if (subj) {
     let zone = text.slice(subj.index + subj[0].length, subj.index + subj[0].length + 500);
     // Заголовок раздела на отдельной строке: текст начинается с «1.1.» — пропускаем номер, раздел кончается на следующем пункте
-    zone = zone.replace(/^\s*(?:\d+(?:\.\d+)*\.?\s+)?/, '').split(/\n\s*\d+(?:\.\d+)*\.?\s/)[0]!;
+    zone = zone.replace(/^\s*(?:\d+(?:\.\d+)*\.?\s+)?/, '').split(/\n\s*\d+(?:\.\d+)*\.?\s/)[0]!.replace(/\s*\n\s*/g, ' ');
     const quoted = /(?:товар[а-яё]*|продукци[а-яё]*)\s*\(?\s*[«"“]([^»"”\n]{2,150})[»"”]/i.exec(zone);
     if (quoted) cands.push(quoted[1]!);
     const verb = /(?:поставить|поставлять|поставку|поставка|поставки|передать\s+в\s+собственность|продать|изготовить\s+и\s+поставить|изготовление\s+и\s+поставк[ау])\s+(?:(?:покупател[а-яё]*|в\s+собственность\s+покупател[а-яё]*)\s+)?(?:(?:на\s+условиях\s+настоящего\s+договора|в\s+адрес\s+покупателя)\s+)?(?:следующ[а-яё]+\s+)?(?:товар[а-яё]*|продукци[а-яё]*)?\s*[:\-–—]?\s*(.+)/i.exec(zone);
@@ -120,7 +171,7 @@ export function parseGoods(text: string): string | null {
   if (named) cands.push(named[1]!);
   for (const c of cands) {
     const g = c
-      .split(/\s*\(\s*далее|\s*,?\s+а\s+покупател|\s+в\s+соответствии\s+с|\s+согласно\s|\s+в\s+количестве|\s+по\s+цен|\s+в\s+ассортименте|\s+(?:на\s+)?(?:общую\s+)?сумм|\s+в\s+сроки?\s|\s+на\s+условиях|[;\n]|\.(?:\s|$)/i)[0]!
+      .split(/\s*\(\s*далее|\s*[-–—,]\s*далее|\s*,?\s+а\s+покупател|\s+в\s+соответствии\s+с|\s+согласно\s|\s+в\s+количестве|\s+по\s+цен|\s+в\s+ассортименте|\s+(?:на\s+)?(?:общую\s+)?сумм|\s+в\s+сроки?\s|\s+на\s+условиях|[;\n]|\.(?:\s|$)/i)[0]!
       .replace(/^[«"“(\s]+|[»"”)\s,:]+$/g, '')
       .replace(/\s+/g, ' ')
       .trim();

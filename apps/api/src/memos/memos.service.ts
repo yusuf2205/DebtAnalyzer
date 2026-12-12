@@ -11,7 +11,7 @@ import { loadConfig } from '../config';
 import { PrismaService } from '../prisma/prisma.service';
 import { storeBuffer } from '../common/documents';
 import { extractContract, type Extracted, type ExtractResult, type FileKind } from './contract-extract';
-import { DEFAULT_TEMPLATE, fmtAmount, fmtDateRu, memoNote, normContractNo, parseCustom, shortName, STAGES, suggest, type MemoTemplate, type PaymentTerm, type Stage, type Suggestion } from './memo-format';
+import { contractNoKeys, DEFAULT_TEMPLATE, fmtAmount, fmtDateRu, memoNote, normContractNo, parseCustom, shortName, STAGES, suggest, type MemoTemplate, type PaymentTerm, type Stage, type Suggestion } from './memo-format';
 import { renderMemoPdf } from './memo-pdf';
 
 export const TemplateSchema = z.object({
@@ -133,17 +133,27 @@ export class MemosService {
     const key = normContractNo(q.number);
     if (!key) return [];
     const all = await this.prisma.contract.findMany({ where: { status: 'ACTIVE', number: { not: null } }, include: contractInclude });
-    let hits = all.filter((c) => normContractNo(c.number) === key);
-    if (!hits.length) hits = all.filter((c) => { const n = normContractNo(c.number); return n.length >= 3 && (n.startsWith(key) || key.startsWith(n)) && Math.abs(n.length - key.length) <= 2; });
-    if (hits.length > 1) {
-      const inns = new Set([q.inn, ...(q.inns ?? [])].filter(Boolean) as string[]);
-      const byInn = hits.filter((c) => c.supplier.taxId && inns.has(c.supplier.taxId));
-      if (byInn.length) hits = byInn;
-      else if (q.supplierName) {
-        const k = supplierMatchKey(q.supplierName);
-        const byName = hits.filter((c) => { const s = supplierMatchKey(c.supplier.name); return k.length >= 4 && (s.includes(k) || k.includes(s)); });
-        if (byName.length) hits = byName;
+    const inns = new Set([q.inn, ...(q.inns ?? [])].filter(Boolean) as string[]);
+    const nameKey = q.supplierName ? supplierMatchKey(q.supplierName) : '';
+    // Поставщик из файла: true — тот же, false — другой, null — сравнить не с чем
+    const sameSupplier = (c: (typeof all)[number]): boolean | null => {
+      if (inns.size && c.supplier.taxId) return inns.has(c.supplier.taxId);
+      if (nameKey.length >= 4) {
+        const s = supplierMatchKey(c.supplier.name);
+        return s.length >= 4 && (s.includes(nameKey) || nameKey.includes(s));
       }
+      return null;
+    };
+    const keys = (c: (typeof all)[number]) => contractNoKeys(c.number);
+    // Точное совпадение номера; «похожий» номер (1241 ↔ 1241Ш) — только если совпал и поставщик: иначе 1703-8 находил №170
+    let hits = all.filter((c) => keys(c).includes(key)).map((c) => ({ ...c, sure: sameSupplier(c) !== false }));
+    if (!hits.length) {
+      hits = all.filter((c) => keys(c).some((n) => n.length >= 3 && (n.startsWith(key) || key.startsWith(n)) && Math.abs(n.length - key.length) <= 2) && sameSupplier(c) === true)
+        .map((c) => ({ ...c, sure: true }));
+    }
+    if (hits.length > 1) {
+      const bySupplier = hits.filter((c) => sameSupplier(c) === true);
+      if (bySupplier.length) hits = bySupplier;
     }
     return hits.slice(0, 8);
   }
