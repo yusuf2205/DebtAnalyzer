@@ -116,6 +116,7 @@ let admin: S, mgr: S & { id: string }, viewer: S & { id: string };
 // Имитация Telegram Bot API: записывает вызовы, отдаёт файл договора
 let tg: Server; const calls: { method: string; body: any }[] = []; let docx: Buffer; const saved: Record<string, string | undefined> = {};
 const updates: any[] = [];
+let dropSends = 0;   // столько ближайших sendMessage оборвать (сбой сети)
 
 beforeAll(async () => {
   const zip = new JSZip();
@@ -129,6 +130,7 @@ beforeAll(async () => {
       const url = req.url ?? '';
       if (url.startsWith('/file/')) { res.end(docx); return; }
       const method = url.split('/').pop()!;
+      if (method === 'sendMessage' && dropSends > 0) { dropSends--; req.socket.destroy(); return; }
       const raw = Buffer.concat(chunks);
       let body: any = {};
       if ((req.headers['content-type'] ?? '').includes('json')) body = JSON.parse(raw.toString() || '{}');
@@ -299,6 +301,16 @@ describe('бот документов', () => {
     updates.push(msg({ text: '/help' }));
     expect(await bot.pollOnce(0)).toBe(1);
     expect(((await prisma.appSetting.findUniqueOrThrow({ where: { key: 'docBotOffset' } })).value as any).offset).toBeGreaterThan(0);
+  });
+
+  it('разовый обрыв связи с Telegram не превращается во «Внутреннюю ошибку»: сообщение отправляется повторно', async () => {
+    const { DocBotService } = await import('../src/memos/doc-bot.service');
+    const bot = app.get(DocBotService);
+    calls.length = 0; dropSends = 1;
+    await bot.handle(msg({ text: '/help' }));
+    expect(dropSends).toBe(0);
+    expect(texts()).toHaveLength(1);
+    expect(texts()[0]).not.toMatch(/Внутренняя ошибка/);
   });
 
   it('неизвестный договор: предложение создать из файла (только с правом на договоры)', async () => {

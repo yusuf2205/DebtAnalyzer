@@ -49,10 +49,26 @@ export class DocBotService {
   private base() { const c = this.cfg(); return `${(c.NODE_ENV === 'test' && c.DOC_BOT_API_BASE) || 'https://api.telegram.org'}`; }
   configured() { return !!this.cfg().DOC_BOT_TOKEN; }
 
+  /**
+   * Запрос к Telegram с повтором при сетевом сбое («fetch failed», обрыв соединения): разовый обрыв не должен
+   * превращаться во «Внутреннюю ошибку». Ответ Telegram с ошибкой (ok=false) не повторяется. getUpdates повторяет сам цикл опроса.
+   */
+  private async fetchRetry(url: string, init: () => RequestInit, method: string): Promise<Response> {
+    const tries = method === 'getUpdates' ? 1 : 3;
+    for (let i = 1; ; i++) {
+      try { return await fetch(url, init()); } catch (e) {
+        const c = (e as { cause?: { code?: string; message?: string } }).cause;
+        if (i >= tries) throw new Error(`Telegram ${method}: сеть недоступна (${c?.code ?? c?.message ?? (e as Error).message})`);
+        this.log.warn(`Telegram ${method}: сбой сети (${c?.code ?? (e as Error).message}), повтор ${i}`);
+        await new Promise((res) => setTimeout(res, i * 1500));
+      }
+    }
+  }
+
   async api<T = unknown>(method: string, body?: object, timeoutMs = 20_000): Promise<T> {
-    const r = await fetch(`${this.base()}/bot${this.cfg().DOC_BOT_TOKEN}/${method}`, {
+    const r = await this.fetchRetry(`${this.base()}/bot${this.cfg().DOC_BOT_TOKEN}/${method}`, () => ({
       method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body ?? {}), signal: AbortSignal.timeout(timeoutMs),
-    });
+    }), method);
     const j = (await r.json().catch(() => null)) as { ok?: boolean; result?: T; description?: string } | null;
     if (!r.ok || !j?.ok) throw new Error(`Telegram ${method}: ${j?.description ?? `HTTP ${r.status}`}`);
     return j.result as T;
@@ -67,7 +83,7 @@ export class DocBotService {
     fd.append('chat_id', String(chatId));
     fd.append('caption', caption.slice(0, 1000));
     fd.append('document', new Blob([new Uint8Array(buf)], { type: 'application/pdf' }), filename);
-    const r = await fetch(`${this.base()}/bot${this.cfg().DOC_BOT_TOKEN}/sendDocument`, { method: 'POST', body: fd, signal: AbortSignal.timeout(60_000) });
+    const r = await this.fetchRetry(`${this.base()}/bot${this.cfg().DOC_BOT_TOKEN}/sendDocument`, () => ({ method: 'POST', body: fd, signal: AbortSignal.timeout(60_000) }), 'sendDocument');
     const j = (await r.json().catch(() => null)) as { ok?: boolean; description?: string } | null;
     if (!r.ok || !j?.ok) throw new Error(`Telegram sendDocument: ${j?.description ?? `HTTP ${r.status}`}`);
   }
@@ -173,7 +189,7 @@ export class DocBotService {
   private async download(fileId: string): Promise<Buffer> {
     const f = await this.api<{ file_path?: string }>('getFile', { file_id: fileId });
     if (!f.file_path) throw new BadRequestException('Telegram не отдал файл (больше 20 МБ?)');
-    const r = await fetch(`${this.base()}/file/bot${this.cfg().DOC_BOT_TOKEN}/${f.file_path}`, { signal: AbortSignal.timeout(60_000) });
+    const r = await this.fetchRetry(`${this.base()}/file/bot${this.cfg().DOC_BOT_TOKEN}/${f.file_path}`, () => ({ signal: AbortSignal.timeout(60_000) }), 'getFile');
     if (!r.ok) throw new Error(`скачивание файла: HTTP ${r.status}`);
     return Buffer.from(await r.arrayBuffer());
   }
