@@ -3,6 +3,7 @@ import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import { Suspense, useCallback, useEffect, useState } from 'react';
 import { ContractPeek } from '@/lib/contract-peek';
+import { ContractEditor } from '@/lib/contract-form';
 import { useLiveRefresh } from '@/lib/live';
 import { useSheetSummary } from '@/lib/sheet-changes';
 import { ColumnChooser, SavedViews, useColumns, type Col } from '@/lib/list-tools';
@@ -24,6 +25,7 @@ function Contracts() {
   const bulkAllowed = canArchive || canManage;
   const sp = useSearchParams();
   const [peek, setPeek] = useState<string | null>(null); // открытая краткая панель договора
+  const [adding, setAdding] = useState(false);
   const closePeek = useCallback(() => setPeek(null), []);
   const [sel, setSel] = useState<Set<string>>(new Set());   // выбранные договоры текущей страницы
   const [tick, setTick] = useState(0);                         // принудительная перезагрузка списка
@@ -65,8 +67,14 @@ function Contracts() {
         <div><h1 className="text-xl font-semibold">Договоры</h1><p className="muted">Реестр договоров снабжения. Суммы по валютам не складываются.</p></div>
         <div className="flex gap-2">
           {can('reports.export') && <ExportLink href={`/contracts/export?${qs({ ...f, page: undefined })}`}>Экспорт в Excel</ExportLink>}
-          {can('contracts.manage') && <Link className="btn btn-primary" href="/contracts/new">Новый договор</Link>}
         </div>
+      </div>
+      <div className="flex gap-2 items-center flex-wrap">
+        <div className="seg" role="group" aria-label="Оплата договоров">
+          {([['', `Все${data?.counts ? ` (${data.counts.all})` : ''}`], ['CLOSED', 'Оплачено полностью'], ['OPEN', 'Частичная оплата / Долг']] as const).map(([v, l]) => (
+            <button key={v} type="button" aria-pressed={(f.state === 'OPEN' || f.state === 'CLOSED' ? f.state : '') === v} onClick={() => set({ state: v })}>{l}</button>))}
+        </div>
+        {can('contracts.manage') && <button className="btn btn-primary" onClick={() => setAdding(true)}>＋ Добавить договор</button>}
       </div>
       {error && <p role="alert" className="b-err">{error}</p>}
       <MobileFilters active={[f.q, f.project, f.executor, f.currency, f.origin, f.state, f.supplierId, f.status !== 'ACTIVE' ? 1 : ''].filter(Boolean).length}>
@@ -76,7 +84,7 @@ function Contracts() {
         <select className="input" value={f.executor} onChange={(e) => set({ executor: e.target.value })}><option value="">Все исполнители</option>{executors.map((x) => <option key={x}>{x}</option>)}</select>
         <select className="input" value={f.currency} onChange={(e) => set({ currency: e.target.value })}><option value="">Все валюты</option>{CURRENCIES.map((c) => <option key={c}>{c}</option>)}</select>
         <select className="input" value={f.origin} onChange={(e) => set({ origin: e.target.value })} aria-label="Тип договора"><option value="">Любой тип</option><option value="LOCAL">Местные</option><option value="FOREIGN">Зарубежные</option><option value="UNSET">Тип не определён</option></select>
-        <select className="input" value={f.state} onChange={(e) => set({ state: e.target.value })}><option value="">Любое состояние</option><option value="OPEN">Есть долг</option><option value="UNPAID">Не оплачен</option><option value="PARTIAL">Частично</option><option value="PAID">Оплачен</option><option value="OVERPAID">Переплата</option></select>
+        <select className="input" value={f.state} onChange={(e) => set({ state: e.target.value })}><option value="">Любое состояние</option><option value="OPEN">Есть долг</option><option value="UNPAID">Не оплачен</option><option value="PARTIAL">Частично</option><option value="PAID">Оплачен</option><option value="CLOSED">Без долга</option><option value="OVERPAID">Переплата</option></select>
         <select className="input" value={f.status} onChange={(e) => set({ status: e.target.value })}><option value="ACTIVE">Активные</option><option value="ARCHIVED">Архив</option><option value="ALL">Все</option></select>
         {f.supplierId && <button className="btn" onClick={() => set({ supplierId: '' })}>Сбросить фильтр по контрагенту ✕</button>}
       </div>
@@ -132,6 +140,7 @@ function Contracts() {
       </div>
       {data && <PagerBar page={f.page} pageSize={pageSize} total={data.total} noun="договоров" onPage={(p) => setF({ ...f, page: p })} onPageSize={(n) => { setPageSize(n); setF({ ...f, page: 1 }); }} />}
       {peek && <ContractPeek id={peek} onClose={closePeek} />}
+      {adding && <ContractEditor onClose={() => setAdding(false)} onSaved={(id) => { setAdding(false); setTick((t) => t + 1); setPeek(id); }} />}
     </div>
   );
 }

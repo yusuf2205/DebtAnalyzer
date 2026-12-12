@@ -23,14 +23,41 @@ test.describe('Меню по разделам и служебные записк
     await dlg.getByLabel('Поиск договора').fill(no);
     await dlg.getByRole('button', { name: new RegExp(no) }).click();
     await expect(dlg.getByText('Остаток к оплате:')).toContainText(/2\s000\s000/);
+    // Первая записка: один раз — ФИО, телефон и номер своей серии; до этого создать нельзя
+    await expect(dlg.getByLabel('ФИО для записок').or(dlg.getByText(/Ответственный:/))).toBeVisible();   // данные загрузились
+    if (await dlg.getByLabel('ФИО для записок').isVisible()) {
+      await expect(dlg.getByRole('button', { name: 'Создать' })).toBeDisabled();
+      await dlg.getByLabel('ФИО для записок').fill('Менеджер Е2Е');
+      await dlg.getByLabel('Рабочий телефон').fill('90 111 22 33');
+      await dlg.getByLabel('Номер следующей записки').fill('E2E-100');
+      await dlg.getByRole('button', { name: 'Сохранить' }).click();
+    }
+    await expect(dlg.getByText(/Ответственный: Менеджер Е2Е, \+998 90 111 22 33/)).toBeVisible();
     await dlg.getByPlaceholder(/Свой процент/).fill('30%');
     await dlg.getByRole('button', { name: 'Создать' }).click();
     await expect(dlg).toHaveCount(0);
-    await expect(m.page.getByRole('status')).toContainText(/Записка CO-\d+ создана/);
+    await expect(m.page.getByRole('status')).toContainText(/Записка E2E-\d+ создана/);
 
     const row = m.page.getByRole('row').filter({ hasText: no });
     await expect(row).toContainText('30 % оплата (Аванс)');
     await expect(row).toContainText('на согласовании');
+
+    // Ещё один договор (другой поставщик) — строкой в ту же записку
+    const s2 = await (await a.post('/suppliers', { name: `E2E-MEMO2 ${uniq()}` })).json();
+    const no2 = `MEMO-${uniq()}`;
+    await a.post('/contracts', { supplierId: s2.id, number: no2, amount: '500000', currency: 'UZS', openingPaid: '0' });
+    const memoNo = (await m.page.getByRole('status').locator('b').textContent())!;
+    await m.page.getByRole('status').getByRole('button', { name: '➕ Добавить ещё договор' }).click();
+    const dlg2 = m.page.getByRole('dialog', { name: `Ещё один договор в записку ${memoNo}` });
+    await dlg2.getByLabel('Поиск договора').fill(no2);
+    await dlg2.getByRole('button', { name: new RegExp(no2) }).click();
+    await expect(dlg2.getByText(`В записку ${memoNo} · Ответственный:`, { exact: false })).toBeVisible();
+    await dlg2.getByRole('button', { name: /Вся сумма/ }).click();
+    await expect(dlg2).toHaveCount(0);
+    await expect(m.page.getByRole('status')).toContainText(`В записку ${memoNo} добавлен договор (строка 2)`);
+    const line2 = m.page.getByRole('row').filter({ hasText: no2 });
+    await expect(line2).toContainText('2.');
+    await expect(line2).toContainText(/500\s000/);
     const href = await row.getByRole('link', { name: 'Печать' }).getAttribute('href');
     const pdf = await m.page.request.get(href!);
     expect(pdf.headers()['content-type']).toBe('application/pdf');

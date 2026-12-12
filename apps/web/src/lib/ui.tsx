@@ -119,11 +119,11 @@ export function ExportLink({ href, children }: { href: string; children: ReactNo
 }
 
 /** Простое модальное окно (Esc и клик по фону закрывают). */
-export function Modal({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
+export function Modal({ title, onClose, children, wide }: { title: string; onClose: () => void; children: ReactNode; wide?: boolean }) {
   return (
     <div role="dialog" aria-modal="true" aria-label={title} className="fixed inset-0 z-50 grid place-items-center p-4" style={{ background: 'rgba(0,0,0,.45)' }}
       onMouseDown={(e) => e.target === e.currentTarget && onClose()} onKeyDown={(e) => e.key === 'Escape' && onClose()}>
-      <div className="panel w-full max-w-lg p-5 space-y-3 max-h-[90vh] overflow-auto">
+      <div className={`panel w-full ${wide ? 'max-w-xl' : 'max-w-lg'} p-5 space-y-3 max-h-[90vh] overflow-auto`}>
         <div className="flex justify-between items-center"><h2 className="font-semibold">{title}</h2><button className="btn" onClick={onClose} aria-label="Закрыть">✕</button></div>
         {children}
       </div>

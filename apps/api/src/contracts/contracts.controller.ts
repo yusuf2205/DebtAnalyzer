@@ -4,7 +4,8 @@ import {
 import { FileInterceptor } from '@nestjs/platform-express';
 import type { Response } from 'express';
 import { Prisma } from '@prisma/client';
-import { effectiveOrigin, uniqueExecutors } from '@pf/shared';
+import { effectiveOrigin, supplierExactKey, supplierMatchKey, uniqueExecutors } from '@pf/shared';
+import { AnalyticsService, todayIso } from '../analytics/analytics.service';
 import { createHash, randomUUID } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
@@ -12,6 +13,8 @@ import { join, resolve } from 'node:path';
 import { z } from 'zod';
 import { CURRENCIES } from '@pf/shared';
 import { DOC_TYPES } from '../common/documents';
+import { DriveDocsService } from '../system/drive-docs.service';
+import { MemosService } from '../memos/memos.service';
 import { AuditService } from '../audit/audit.service';
 import { ClientIp, CurrentUser, RequirePermission } from '../auth/decorators';
 import type { AuthUser } from '../common/types';
@@ -23,6 +26,15 @@ import { PrismaService } from '../prisma/prisma.service';
 
 const cfg = loadConfig();
 const money2 = z.string().regex(/^\d{1,20}(\.\d{1,2})?$/, 'Сумма: число не более чем с 2 знаками после запятой');
+/** «Договор №16 от 04.08.2026» → 2026-08-04 (дата в номере договора, как в таблице). */
+export function dateFromNumber(n: string): string | undefined {
+  const m = /от\s*(\d{1,2})[./](\d{1,2})[./](\d{4})/i.exec(n);
+  if (!m) return undefined;
+  const iso = `${m[3]}-${m[2]!.padStart(2, '0')}-${m[1]!.padStart(2, '0')}`;
+  return Number.isNaN(Date.parse(iso)) || Number(m[2]) > 12 || Number(m[1]) > 31 ? undefined : iso;
+}
+
+const INLINE_MIME = new Set(['application/pdf', 'image/png', 'image/jpeg']);
 const dateStr = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine((s) => !Number.isNaN(Date.parse(s)), 'Некорректная дата');
 
 const listQuery = z.object({
@@ -32,9 +44,9 @@ const listQuery = z.object({
   executor: z.string().trim().max(100).optional(),
   currency: z.enum(CURRENCIES).optional(),
   status: z.enum(['ACTIVE', 'ARCHIVED', 'ALL']).default('ACTIVE'),
-  state: z.enum(['UNPAID', 'PARTIAL', 'PAID', 'OVERPAID', 'OPEN']).optional(), // OPEN = есть долг
+  state: z.enum(['UNPAID', 'PARTIAL', 'PAID', 'OVERPAID', 'OPEN', 'CLOSED']).optional(), // OPEN = есть долг, CLOSED = долга нет (оплачено полностью)
   origin: z.enum(['LOCAL', 'FOREIGN', 'UNSET']).optional(), // по действующему значению: подтверждённое, а если его нет — предложенное; UNSET — определить нельзя
-  sort: z.enum(['number', 'supplier', 'project', 'amount', 'debt', 'date', 'created']).default('created'),
+  sort: z.enum(['number', 'supplier', 'project', 'amount', 'debt', 'debtUsd', 'date', 'created']).default('created'),
   dir: z.enum(['asc', 'desc']).default('desc'),
   page: z.coerce.number().int().min(1).default(1),
   pageSize: z.coerce.number().int().min(1).max(500).default(50),
@@ -45,7 +57,7 @@ type ContractWithRels = Prisma.ContractGetPayload<{ include: { supplier: { selec
 
 @Controller('contracts')
 export class ContractsController {
-  constructor(private prisma: PrismaService, private audit: AuditService) {}
+  constructor(private prisma: PrismaService, private audit: AuditService, private driveDocs: DriveDocsService, private memos: MemosService, private analytics: AnalyticsService) {}
 
   /** Происхождение: подтверждённое значение и предложение системы (признак — в shared/origin.ts). */
   private originInfo(c: { origin: 'LOCAL' | 'FOREIGN' | null; currency: string; supplier: { name: string; taxId?: string | null } }) {
@@ -59,7 +71,7 @@ export class ContractsController {
     return {
       id: c.id, number: c.number, project: c.project, goods: c.goods, contractDate: c.contractDate?.toISOString().slice(0, 10) ?? null,
       supplier: c.supplier, currency: c.currency, amount: c.amount.toFixed(2), openingPaid: c.openingPaid.toFixed(2), newPaid: (newPaid ?? new Prisma.Decimal(0)).toFixed(2), paid: d.totalPaid.toFixed(2),
-      debt: d.debt.toFixed(2), overpaid: d.overpaid.toFixed(2), state: d.state, planned: planned.toFixed(2), executor: c.executor, status: c.status, createdAt: c.createdAt,
+      debt: d.debt.toFixed(2), overpaid: d.overpaid.toFixed(2), state: d.state, planned: planned.toFixed(2), planCount: c.plans.length, executor: c.executor, status: c.status, createdAt: c.createdAt,
       origin: c.origin, ...this.originInfo(c),
     };
   }
@@ -76,16 +88,21 @@ export class ContractsController {
     };
     const all = await this.prisma.contract.findMany({ where, include: { supplier: { select: { id: true, name: true, taxId: true } }, plans: { select: { amount: true } } } });
     const net = await netPaidMap(this.prisma, all.map((c) => c.id));
-    let rows = all.map((c) => ({ raw: c, net: net.get(c.id) ?? null, v: this.view(c, net.get(c.id) ?? null) }));
+    // Долг в USD (по подтверждённым курсам на сегодня) — для сортировки «сначала крупный долг» по всем валютам сразу
+    const book = await this.analytics.book(), set = book.asOf(todayIso());
+    const debtUsd = (cur: string, debt: string) => { const u = book.toUsd(debt, cur as (typeof CURRENCIES)[number], set).usd; return u ? Number(u.toString()) : null; };
+    let rows = all.map((c) => { const v = this.view(c, net.get(c.id) ?? null); const du = debtUsd(c.currency, v.debt); return { raw: c, net: net.get(c.id) ?? null, v: { ...v, debtUsd: du === null ? null : du.toFixed(2) } }; });
     if (q.origin) rows = rows.filter((r) => (q.origin === 'UNSET' ? r.v.originEffective === null : r.v.originEffective === q.origin));
-    if (q.state) rows = rows.filter((r) => (q.state === 'OPEN' ? Number(r.v.debt) > 0 : r.v.state === q.state));
+    // Счётчики для переключателя «Все / Оплачено полностью / Частичная оплата / Долг» — до фильтра по состоянию
+    const counts = { all: rows.length, paid: rows.filter((r) => Number(r.v.debt) === 0).length, open: rows.filter((r) => Number(r.v.debt) > 0).length };
+    if (q.state) rows = rows.filter((r) => (q.state === 'OPEN' ? Number(r.v.debt) > 0 : q.state === 'CLOSED' ? Number(r.v.debt) === 0 : r.v.state === q.state));
     const key: Record<string, (r: (typeof rows)[number]) => string | number> = {
       number: (r) => r.v.number ?? '', supplier: (r) => r.v.supplier.name, project: (r) => r.v.project ?? '', amount: (r) => Number(r.v.amount), debt: (r) => Number(r.v.debt),
-      date: (r) => r.v.contractDate ?? '', created: (r) => r.raw.createdAt.getTime(),
+      date: (r) => r.v.contractDate ?? '', created: (r) => r.raw.createdAt.getTime(), debtUsd: (r) => Number(r.v.debtUsd ?? 0),
     };
     const k = key[q.sort], m = q.dir === 'asc' ? 1 : -1;
     rows.sort((a, b) => { const x = k(a), y = k(b); return (typeof x === 'number' ? x - (y as number) : String(x).localeCompare(String(y), 'ru')) * m; });
-    return rows;
+    return Object.assign(rows, { counts });
   }
 
   @Get()
@@ -95,7 +112,7 @@ export class ContractsController {
     const rows = await this.query(q);
     const start = (q.page - 1) * q.pageSize;
     return {
-      total: rows.length, page: q.page, pageSize: q.pageSize,
+      total: rows.length, page: q.page, pageSize: q.pageSize, counts: rows.counts,
       totals: summarize(rows.map((r) => ({ currency: r.raw.currency, amount: r.raw.amount, openingPaid: r.raw.openingPaid, newPaid: r.net, planned: r.v.planned }))),
       items: rows.slice(start, start + q.pageSize).map((r) => r.v),
     };
@@ -127,19 +144,34 @@ export class ContractsController {
   @Post()
   @RequirePermission('contracts.manage')
   async create(@CurrentUser() u: AuthUser, @Body() body: unknown, @ClientIp() ip: string | null) {
-    const d = parse(z.object({
-      supplierId: z.string().uuid(), number: z.string().trim().min(1).max(300), contractDate: dateStr.optional(), project: z.string().trim().max(300).optional(),
+    const { supplierName, ...d } = parse(z.object({
+      supplierId: z.string().uuid().optional(), supplierName: z.string().trim().min(2).max(300).optional(),
+      number: z.string().trim().min(1).max(300), contractDate: dateStr.optional(), project: z.string().trim().max(300).optional(),
       goods: z.string().trim().max(500).optional(), amount: money2, currency: z.enum(CURRENCIES), openingPaid: money2.default('0'),
       executor: z.string().trim().max(100).optional(), notes: z.string().trim().max(4000).optional(),
-    }), body);
-    const sup = await this.prisma.supplier.findUnique({ where: { id: d.supplierId } });
+    }).refine((x) => !!x.supplierId !== !!x.supplierName, 'Укажите контрагента'), body);
+    if (new Prisma.Decimal(d.openingPaid).gt(d.amount)) throw new BadRequestException('Оплачено не может быть больше суммы договора; переплату вносите через платежи');
+    // Контрагент по названию: существующий (по названию или псевдониму, без учёта кавычек и формы) или новый
+    const supplierId = d.supplierId ?? (await this.supplierByName(supplierName!, u, ip));
+    const sup = await this.prisma.supplier.findUnique({ where: { id: supplierId } });
     if (!sup || sup.status !== 'ACTIVE') throw new BadRequestException('Поставщик не найден или архивирован');
-    if (new Prisma.Decimal(d.openingPaid).gt(d.amount)) throw new BadRequestException('Начальная оплата не может превышать сумму договора; переплату вносите через платежи');
+    // «Договор №16 от 04.08.2026» — дата берётся из номера, если отдельно не указана
+    const contractDate = d.contractDate ?? dateFromNumber(d.number);
     const c = await this.prisma.contract.create({
-      data: { ...d, contractDate: d.contractDate ? new Date(d.contractDate) : null, identityKey: `manual:${randomUUID()}` },
+      data: { ...d, supplierId, contractDate: contractDate ? new Date(contractDate) : null, identityKey: `manual:${randomUUID()}` },
     });
     await this.audit.log({ userId: u.id, userEmail: u.email, action: 'contract.create', entity: 'Contract', entityId: c.id, after: c, ip });
     return { id: c.id };
+  }
+
+  private async supplierByName(name: string, u: AuthUser, ip: string | null) {
+    const k = supplierMatchKey(name);
+    const all = await this.prisma.supplier.findMany({ where: { status: 'ACTIVE' }, select: { id: true, name: true, aliases: { select: { alias: true } } } });
+    const hit = all.find((s) => supplierMatchKey(s.name) === k || s.aliases.some((a) => supplierMatchKey(a.alias) === k));
+    if (hit) return hit.id;
+    const sup = await this.prisma.supplier.create({ data: { name, aliases: { create: { alias: name, exactKey: supplierExactKey(name), source: 'MANUAL' } } } });
+    await this.audit.log({ userId: u.id, userEmail: u.email, action: 'supplier.create', entity: 'Supplier', entityId: sup.id, after: sup, meta: { via: 'contract-form' }, ip });
+    return sup.id;
   }
 
   @Get(':id')
@@ -162,7 +194,8 @@ export class ContractsController {
       debtDetails: { contractAmount: d.contractAmount.toFixed(2), openingPaid: d.openingPaid.toFixed(2), newApprovedPaid: d.newApprovedPaid.toFixed(2), totalPaid: d.totalPaid.toFixed(2) },
       payments: (await this.prisma.payment.findMany({ where: { contractId: id }, orderBy: [{ paymentDate: 'desc' }, { createdAt: 'desc' }] })).map((p) => ({ id: p.id, paymentDate: p.paymentDate.toISOString().slice(0, 10), amount: p.amount.toFixed(2), currency: p.currency, kind: p.kind, status: p.status, signedAmount: p.signedAmount?.toFixed(2) ?? null, transactionNo: p.transactionNo, bankDocument: p.bankDocument, reflectedInOpening: p.reflectedInOpening })),
       plans: c.plans.map((p) => ({ id: p.id, year: p.year, month: p.month, week: p.week, amount: p.amount.toFixed(2), currency: p.currency, source: p.source, note: p.note })),
-      documents: c.documents.map((x) => ({ id: x.id, filename: x.filename, mime: x.mime, size: x.size, createdAt: x.createdAt, uploadedById: x.uploadedById })),
+      documents: c.documents.map((x) => ({ id: x.id, filename: x.filename, mime: x.mime, size: x.size, createdAt: x.createdAt, uploadedById: x.uploadedById, driveUrl: x.driveFileId ? DriveDocsService.url(x.driveFileId) : null })),
+      driveConnected: await this.driveDocs.connected(), sheet: await this.memos.sheetRow(c).catch(() => null),
       reconciliation: tasks, history: history.map((h) => ({ ...h, id: h.id.toString() })),
     };
   }
@@ -174,15 +207,15 @@ export class ContractsController {
     const d = parse(z.object({
       supplierId: z.string().uuid().optional(), number: z.string().trim().min(1).max(300).optional(), contractDate: dateStr.nullable().optional(), project: z.string().trim().max(300).nullable().optional(),
       goods: z.string().trim().max(500).nullable().optional(), executor: z.string().trim().max(100).nullable().optional(), notes: z.string().trim().max(4000).nullable().optional(),
-      amount: money2.optional(), currency: z.enum(CURRENCIES).optional(), reason: z.string().trim().min(3).max(500).optional(),
+      amount: money2.optional(), currency: z.enum(CURRENCIES).optional(), openingPaid: money2.optional(), reason: z.string().trim().min(3).max(500).optional(),
       origin: z.enum(['LOCAL', 'FOREIGN']).nullable().optional(),
     }).strict(), body);
     const before = await this.prisma.contract.findUnique({ where: { id } });
     if (!before) throw new NotFoundException('Договор не найден');
     if (before.status === 'ARCHIVED') throw new BadRequestException('Договор в архиве: сначала восстановите его');
-    const financial = (d.amount !== undefined && !before.amount.equals(d.amount)) || (d.currency !== undefined && d.currency !== before.currency);
-    if (financial && !d.reason) throw new BadRequestException('Для изменения суммы или валюты укажите причину');
-    if (d.amount !== undefined && before.openingPaid.gt(d.amount)) throw new BadRequestException('Сумма договора не может быть меньше уже оплаченной (начальной оплаты)');
+    const financial = (d.amount !== undefined && !before.amount.equals(d.amount)) || (d.currency !== undefined && d.currency !== before.currency) || (d.openingPaid !== undefined && !before.openingPaid.equals(d.openingPaid));
+    if (financial && !d.reason) throw new BadRequestException('Для изменения суммы, оплаченного или валюты укажите причину');
+    if (new Prisma.Decimal(d.openingPaid ?? before.openingPaid).gt(d.amount ?? before.amount)) throw new BadRequestException('Сумма договора не может быть меньше оплаченной');
     if (d.supplierId) {
       const s = await this.prisma.supplier.findUnique({ where: { id: d.supplierId } });
       if (!s || s.status !== 'ACTIVE') throw new BadRequestException('Поставщик не найден или архивирован');
@@ -284,17 +317,23 @@ export class ContractsController {
     await writeFile(path, file.buffer);
     const doc = await this.prisma.contractDocument.create({ data: { contractId: id, filename, mime: type.mime, size: file.size, sha256: createHash('sha256').update(file.buffer).digest('hex'), path, uploadedById: u.id } });
     await this.audit.log({ userId: u.id, userEmail: u.email, action: 'contract.document_add', entity: 'Contract', entityId: id, after: { documentId: doc.id, filename, size: file.size, sha256: doc.sha256 }, ip });
+    this.driveDocs.push(doc.id);   // копия в Google Drive — в фоне
     return { id: doc.id, filename, size: doc.size };
   }
 
   @Get(':id/documents/:docId')
   @RequirePermission('contracts.view')
-  async download(@Param('id', ParseUUIDPipe) id: string, @Param('docId', ParseUUIDPipe) docId: string, @Res({ passthrough: true }) res: Response) {
+  async download(@Param('id', ParseUUIDPipe) id: string, @Param('docId', ParseUUIDPipe) docId: string, @Query('view') view: string | undefined, @Res({ passthrough: true }) res: Response) {
     const doc = await this.prisma.contractDocument.findFirst({ where: { id: docId, contractId: id, deletedAt: null } });
     if (!doc) throw new NotFoundException('Документ не найден');
-    // Всегда как вложение с фиксированным типом: файл пользователя не должен исполняться в контексте приложения.
+    // Просмотр в браузере (?view=1) — только PDF и картинки; остальное и по умолчанию — как вложение.
+    // Файл пользователя изолирован: фиксированный тип, nosniff, CSP — скрипты в контексте приложения не выполняются.
+    const inline = view === '1' && INLINE_MIME.has(doc.mime);
     res.setHeader('Content-Type', doc.mime);
-    res.setHeader('Content-Disposition', `attachment; filename="document"; filename*=UTF-8''${encodeURIComponent(doc.filename)}`);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    // Картинка открывается в изолированном контексте; PDF показывает встроенный просмотрщик браузера (с sandbox Chrome его не открывает)
+    if (inline && doc.mime !== 'application/pdf') res.setHeader('Content-Security-Policy', "sandbox; default-src 'none'; img-src 'self'; style-src 'unsafe-inline'");
+    res.setHeader('Content-Disposition', `${inline ? 'inline' : 'attachment'}; filename="document"; filename*=UTF-8''${encodeURIComponent(doc.filename)}`);
     return new StreamableFile(createReadStream(resolve(doc.path)));
   }
 

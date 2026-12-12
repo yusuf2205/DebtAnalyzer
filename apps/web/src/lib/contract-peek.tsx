@@ -5,6 +5,8 @@ import { api, money } from './api';
 import { useLiveRefresh } from './live';
 import { PeekShell, Row, Tile } from './peek-shell';
 import { SheetChangesBlock } from './sheet-changes';
+import { ContractEditor } from './contract-form';
+import { DocLink } from './doc-link';
 import { useSession } from './session';
 import { OriginBadge, PAY_KIND, PayBadge, StateBadge } from './ui';
 
@@ -21,6 +23,7 @@ export function ContractPeek({ id, onClose }: { id: string; onClose: () => void 
   const { can } = useSession();
   const [c, setC] = useState<any>(null);
   const [error, setError] = useState('');
+  const [edit, setEdit] = useState(false);
 
   const [live, setLive] = useState(0);
   useLiveRefresh(() => setLive((x) => x + 1));
@@ -53,8 +56,13 @@ export function ContractPeek({ id, onClose }: { id: string; onClose: () => void 
 
             <dl className="text-sm space-y-1">
               <Row k="Товар" v={c.goods} /><Row k="Исполнитель" v={c.executor} /><Row k="Примечание" v={c.notes} />
-              <Row k="Документов" v={String(c.documents.length)} />
             </dl>
+
+            <section>
+              <h3 className="text-sm font-semibold">Документы ({c.documents.length})</h3>
+              {c.documents.length === 0 ? <p className="muted text-sm">Файлов нет.</p> : (
+                <ul className="text-sm space-y-0.5">{c.documents.map((d: any) => <li key={d.id} className="flex gap-2 items-center flex-wrap"><DocLink href={`/api/contracts/${id}/documents/${d.id}`} doc={d} />{d.driveUrl && <a className="muted text-xs underline" href={d.driveUrl} target="_blank" rel="noreferrer">Google Drive</a>}</li>)}</ul>)}
+            </section>
 
             <section>
               <h3 className="text-sm font-semibold b-info">План платежей</h3>
@@ -75,10 +83,12 @@ export function ContractPeek({ id, onClose }: { id: string; onClose: () => void 
 
             <div className="flex gap-2 flex-wrap pt-1">
               <Link href={`/contracts/${id}`} className="btn btn-primary">Открыть полностью</Link>
+              {can('contracts.manage') && c.status !== 'ARCHIVED' && <button className="btn" onClick={() => setEdit(true)}>Редактировать</button>}
               {can('payments.create') && c.status !== 'ARCHIVED' && <Link href={`/payments/new?contractId=${id}`} className="btn">Добавить платёж</Link>}
               {can('plans.view') && <Link href={`/calendar?contractId=${id}`} className="btn">В календаре</Link>}
             </div>
           </div>)}
+      {edit && <ContractEditor id={id} onClose={() => setEdit(false)} onSaved={() => { setEdit(false); setLive((x) => x + 1); }} />}
     </PeekShell>
   );
 }

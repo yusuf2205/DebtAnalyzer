@@ -7,7 +7,9 @@ import { HistoryList } from '@/lib/history';
 import { useLiveRefresh } from '@/lib/live';
 import { SheetChangesBlock } from '@/lib/sheet-changes';
 import { useSession } from '@/lib/session';
-import { CURRENCIES, OriginBadge, PAY_KIND, PayBadge, Stat, StateBadge } from '@/lib/ui';
+import { ContractEditor } from '@/lib/contract-form';
+import { DocLink } from '@/lib/doc-link';
+import { OriginBadge, PAY_KIND, PayBadge, Stat, StateBadge } from '@/lib/ui';
 
 const MONTHS = ['янв', 'фев', 'мар', 'апр', 'май', 'июн', 'июл', 'авг', 'сен', 'окт', 'ноя', 'дек'];
 
@@ -16,7 +18,7 @@ export default function ContractPage() {
   const { can } = useSession();
   const [c, setC] = useState<any>(null);
   const [error, setError] = useState('');
-  const [edit, setEdit] = useState<any>(null);
+  const [edit, setEdit] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
   const load = useCallback(() => api('GET', `/contracts/${id}`).then(setC).catch((e) => setError(e.message)), [id]);
   useEffect(() => { load(); }, [load]);
@@ -26,17 +28,6 @@ export default function ContractPage() {
   if (!c) return <p className="muted">{error || 'Загрузка…'}</p>;
   const archived = c.status === 'ARCHIVED';
   const manage = can('contracts.manage') && !archived;
-  const startEdit = () => setEdit({ number: c.number ?? '', contractDate: c.contractDate ?? '', project: c.project ?? '', goods: c.goods ?? '', executor: c.executor ?? '', notes: c.notes ?? '', origin: c.origin ?? '', amount: c.amount, currency: c.currency, reason: '' });
-  const financialChanged = edit && (edit.amount !== c.amount || edit.currency !== c.currency);
-
-  async function save() {
-    const body: any = { number: edit.number, contractDate: edit.contractDate || null, project: edit.project || null, goods: edit.goods || null, executor: edit.executor || null, notes: edit.notes || null, origin: edit.origin || null };
-    if (financialChanged) { body.amount = edit.amount; body.currency = edit.currency; body.reason = edit.reason; }
-    await act(async () => { await api('PATCH', `/contracts/${id}`, body); setEdit(null); });
-  }
-  const field = (k: string, label: string, extra: object = {}) => (
-    <label className="block space-y-1"><span className="muted text-xs">{label}</span><input className="input w-full" value={edit[k]} onChange={(e) => setEdit({ ...edit, [k]: e.target.value })} {...extra} /></label>);
-
   return (
     <div className="space-y-4 max-w-6xl">
       <div className="flex justify-between gap-3 flex-wrap items-start">
@@ -47,7 +38,7 @@ export default function ContractPage() {
         </div>
         <div className="flex gap-2 flex-wrap">
           {can('payments.create') && !archived && <Link className="btn btn-primary" href={`/memos?contract=${id}`}>Служебная записка</Link>}
-          {manage && !edit && <button className="btn" onClick={startEdit}>Редактировать</button>}
+          {manage && <button className="btn" onClick={() => setEdit(true)}>Редактировать</button>}
           {can('contracts.archive') && (archived
             ? <button className="btn" onClick={() => act(() => api('POST', `/contracts/${id}/restore`))}>Восстановить</button>
             : <button className="btn" onClick={() => confirm('Архивировать договор? Он исчезнет из списков и итогов, но сохранится в системе.') && act(() => api('POST', `/contracts/${id}/archive`))}>В архив</button>)}
@@ -66,24 +57,7 @@ export default function ContractPage() {
       <div className="flex gap-3 items-center flex-wrap"><StateBadge state={c.state} /><OriginBadge c={c} />
         <span className="muted text-sm">Долг = {money(c.debtDetails.contractAmount)} − {money(c.debtDetails.openingPaid)} (начальная оплата) − {money(c.debtDetails.newApprovedPaid)} (подтверждённые платежи приложения). План на долг не влияет.</span></div>
 
-      {edit && (
-        <section className="panel p-4 space-y-3">
-          <h2 className="font-semibold">Редактирование</h2>
-          <div className="grid sm:grid-cols-2 gap-3">
-            {field('number', 'Номер договора')}{field('contractDate', 'Дата договора', { type: 'date' })}{field('project', 'Проект')}{field('goods', 'Товар')}{field('executor', 'Исполнитель')}
-            {field('amount', 'Сумма', { inputMode: 'decimal' })}
-            <label className="block space-y-1"><span className="muted text-xs">Валюта</span><select className="input w-full" value={edit.currency} onChange={(e) => setEdit({ ...edit, currency: e.target.value })}>{CURRENCIES.map((x) => <option key={x}>{x}</option>)}</select></label>
-            <label className="block space-y-1"><span className="muted text-xs">Тип договора{c.originSuggested && !c.origin ? ` (предложение: ${c.originSuggested === 'LOCAL' ? 'местный' : 'зарубежный'})` : ''}</span>
-              <select className="input w-full" value={edit.origin} onChange={(e) => setEdit({ ...edit, origin: e.target.value })}><option value="">Не определён</option><option value="LOCAL">Местный</option><option value="FOREIGN">Зарубежный</option></select></label>
-            <label className="block space-y-1 sm:col-span-2"><span className="muted text-xs">Примечание</span><textarea className="input w-full" rows={3} value={edit.notes} onChange={(e) => setEdit({ ...edit, notes: e.target.value })} /></label>
-          </div>
-          {financialChanged && <div className="panel p-3" style={{ borderColor: 'var(--pending)' }}>
-            <b className="b-warn">Изменение суммы или валюты</b>
-            <p className="text-sm">Оно будет записано в журнал аудита{c.sourceBatchId ? ', а значение договора разойдётся с исходной таблицей' : ''}. Укажите причину (например, номер доп. соглашения).</p>
-            <input className="input w-full mt-2" placeholder="Причина *" value={edit.reason} onChange={(e) => setEdit({ ...edit, reason: e.target.value })} /></div>}
-          <p className="muted text-xs">«Оплачено» здесь не редактируется: оно меняется только подтверждёнными платежами и сверкой.</p>
-          <div className="flex gap-2"><button className="btn btn-primary" disabled={financialChanged && edit.reason.trim().length < 3} onClick={save}>Сохранить</button><button className="btn" onClick={() => setEdit(null)}>Отмена</button></div>
-        </section>)}
+      {edit && <ContractEditor id={id} onClose={() => setEdit(false)} onSaved={() => { setEdit(false); load(); }} />}
 
       <section className="panel p-4 space-y-1">
         <h2 className="font-semibold">Сведения</h2>
@@ -119,9 +93,12 @@ export default function ContractPage() {
           {manage && <><input ref={fileRef} type="file" hidden accept=".pdf,.png,.jpg,.jpeg,.docx,.xlsx" onChange={(e) => { const file = e.target.files?.[0]; if (!file) return; const fd = new FormData(); fd.append('file', file); act(() => api('POST', `/contracts/${id}/documents`, fd)); e.target.value = ''; }} />
             <button className="btn" onClick={() => fileRef.current?.click()}>Прикрепить файл</button></>}</div>
         <ul className="text-sm space-y-1">{c.documents.map((d: any) => (
-          <li key={d.id} className="flex gap-2 items-center"><a className="underline" href={`/api/contracts/${id}/documents/${d.id}`} download>{d.filename}</a><span className="muted text-xs">{(d.size / 1024).toFixed(0)} КБ · {new Date(d.createdAt).toLocaleDateString('ru-RU')}</span>
+          <li key={d.id} className="flex gap-2 items-center flex-wrap"><DocLink href={`/api/contracts/${id}/documents/${d.id}`} doc={d} /><span className="muted text-xs">{(d.size / 1024).toFixed(0)} КБ · {new Date(d.createdAt).toLocaleDateString('ru-RU')}</span>
+            {d.driveUrl ? <a className="underline text-xs" href={d.driveUrl} target="_blank" rel="noreferrer">Google Drive ↗</a> : c.driveConnected && <span className="muted text-xs">отправляется в Google Drive…</span>}
             {manage && <button className="btn" onClick={() => confirm('Удалить документ из договора? Запись сохранится в журнале.') && act(() => api('DELETE', `/contracts/${id}/documents/${d.id}`))}>Удалить</button>}</li>))}
           {!c.documents.length && <li className="muted">Документов нет. Допустимо: PDF, PNG, JPG, DOCX, XLSX до 20 МБ. Договор, загруженный в служебную записку или в Telegram-бот, прикрепляется сюда сам.</li>}</ul>
+        <p className="muted text-xs">Файлы хранятся на сервере (NAS){c.driveConnected ? ' и копией в Google Drive — папка «Procurement Finance — договоры».' : '. Копия в Google Drive появится после подключения Google на странице «Google Sheets» («Подключить Google (запись и копии)»).'}
+          {c.sheet && <> · <a className="underline" href={c.sheet.url} target="_blank" rel="noreferrer">Строка {c.sheet.row} в Google Таблице ↗</a></>}</p>
       </section>
 
       <section className="panel p-4 space-y-2">

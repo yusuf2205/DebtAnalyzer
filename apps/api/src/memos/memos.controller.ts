@@ -33,20 +33,24 @@ export class MemosController {
 
   @Get()
   @RequirePermission('payments.view')
-  async list(@Query() raw: Record<string, string>) {
+  async list(@CurrentUser() u: AuthUser, @Query() raw: Record<string, string>) {
     const q = parse(z.object({ contractId: z.string().uuid().optional(), limit: z.coerce.number().int().min(1).max(1000).default(300) }), raw);
+    const cSel = { select: { id: true, number: true, supplier: { select: { id: true, name: true } } } } as const;
     const items = await this.prisma.paymentMemo.findMany({
-      where: { contractId: q.contractId }, orderBy: { seq: 'desc' }, take: q.limit,
-      include: { contract: { select: { id: true, number: true, supplier: { select: { id: true, name: true } } } } },
+      where: q.contractId ? { OR: [{ contractId: q.contractId }, { lines: { some: { contractId: q.contractId } } }] } : {}, orderBy: { createdAt: 'desc' }, take: q.limit,
+      include: { contract: cSel, lines: { orderBy: { position: 'asc' }, include: { contract: cSel } } },
     });
-    const reqIds = items.map((m) => m.requestId).filter(Boolean) as string[];
+    const reqIds = items.flatMap((m) => [m.requestId, ...m.lines.map((l) => l.requestId)]).filter(Boolean) as string[];
     const reqs = new Map((await this.prisma.paymentRequest.findMany({ where: { id: { in: reqIds } }, select: { id: true, status: true } })).map((r) => [r.id, r.status]));
     return {
       items: items.map((m) => ({
         id: m.id, number: m.number, memoDate: m.memoDate.toISOString().slice(0, 10), contract: { id: m.contract.id, number: m.contract.number }, supplier: m.contract.supplier,
         amount: m.amount.toFixed(2), currency: m.currency, percent: m.percent.toString(), stage: m.stage, stageLabel: STAGES[m.stage as Stage] ?? m.stage, note: m.note,
         responsible: m.responsible, source: m.source, status: m.status, requestId: m.requestId, requestStatus: m.requestId ? reqs.get(m.requestId) ?? null : null,
-        createdAt: m.createdAt, viewUrl: this.memos.publicUrl(m.viewToken),
+        createdAt: m.createdAt, viewUrl: this.memos.publicUrl(m.viewToken), mine: m.createdById === u.id, lines: m.lines.map((l) => ({
+          position: l.position, contract: { id: l.contract.id, number: l.contract.number }, supplier: l.contract.supplier, amount: l.amount.toFixed(2), currency: l.currency,
+          note: l.note, requestStatus: l.requestId ? reqs.get(l.requestId) ?? null : null,
+        })),
       })),
     };
   }
@@ -92,7 +96,7 @@ export class MemosController {
     return {
       ...common, contract: null, documentId: null, mismatch: [],
       token: this.memos.stashFile({ file: r.file, extracted: ex, userId: u.id }),
-      candidates: candidates.map((c) => ({ id: c.id, number: c.number, supplier: c.supplier.name, currency: c.currency, amount: c.amount.toFixed(2) })),
+      candidates: candidates.map((c) => ({ id: c.id, number: c.number, supplier: c.supplier.name, currency: c.currency, amount: c.amount.toFixed(2), sure: c.sure })),
       canCreate: u.permissions.includes('contracts.manage') && !!(ex.contractNumber && ex.supplierName && ex.amount && ex.currency),
     };
   }
@@ -143,11 +147,11 @@ export class MemosController {
   async create(@CurrentUser() u: AuthUser, @Body() body: unknown, @ClientIp() ip: string | null) {
     const d = parse(z.object({
       contractId: z.string().uuid(), option: z.enum(['term', 'rest']).optional(), custom: z.string().trim().min(1).max(50).optional(), orderNo: z.string().trim().max(100).optional(),
-      documentId: z.string().uuid().optional(),
+      documentId: z.string().uuid().optional(), appendTo: z.string().uuid().optional(),
     }).strict().refine((x) => !!x.option !== !!x.custom, 'Укажите вариант или свою сумму/процент'), body);
     if (d.documentId && !(await this.prisma.contractDocument.findFirst({ where: { id: d.documentId, contractId: d.contractId, deletedAt: null }, select: { id: true } }))) throw new BadRequestException('Документ не относится к этому договору');
-    const m = await this.memos.create({ contractId: d.contractId, choice: d.option ? { option: d.option } : { custom: d.custom! }, userId: u.id, userName: u.name, userEmail: u.email, source: 'WEB', orderNo: d.orderNo, documentId: d.documentId, ip });
-    return { id: m.id, number: m.number, viewUrl: this.memos.publicUrl(m.viewToken) };
+    const m = await this.memos.create({ contractId: d.contractId, choice: d.option ? { option: d.option } : { custom: d.custom! }, userId: u.id, userName: u.name, userEmail: u.email, source: 'WEB', orderNo: d.orderNo, documentId: d.documentId, ip, appendTo: d.appendTo });
+    return { id: m.id, number: m.number, viewUrl: this.memos.publicUrl(m.viewToken), addedLine: m.addedLine };
   }
 
   @Post(':id/cancel')
@@ -175,6 +179,18 @@ export class MemosController {
     const { buf, filename } = await this.memos.pdf(m.id);
     pdfHeaders(res, filename, true);
     return new StreamableFile(buf);
+  }
+
+  /** Мои данные для записок: ФИО и телефон в «Ответственный», своя нумерация. */
+  @Get('profile')
+  @RequirePermission('payments.create')
+  profile(@CurrentUser() u: AuthUser) { return this.memos.memoProfile(u.id); }
+
+  @Put('profile')
+  @RequirePermission('payments.create')
+  setProfile(@CurrentUser() u: AuthUser, @Body() body: unknown) {
+    const d = parse(z.object({ name: z.string().max(100).optional(), phone: z.string().max(40).optional(), start: z.string().max(40).optional() }).strict(), body);
+    return this.memos.setMemoProfile(u.id, d, u.email);
   }
 
   @Get('template')

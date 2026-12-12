@@ -14,6 +14,7 @@ import { RequestsController } from './requests/requests.controller';
 import { BankController } from './bank/bank.controller';
 import { BankService } from './bank/bank.service';
 import { DriveBackupService } from './system/drive-backup.service';
+import { DriveDocsService } from './system/drive-docs.service';
 import { OpsService } from './system/ops.service';
 import { PaymentsController } from './payments/payments.controller';
 import { ReconciliationController } from './reconciliation/reconciliation.controller';
@@ -48,6 +49,6 @@ import { MemosService } from './memos/memos.service';
 @Module({
   imports: [ThrottlerModule.forRoot([{ ttl: 60_000, limit: 300 }]), PrismaModule, AuditModule, AuthModule],
   controllers: [HealthController, UsersController, RolesController, ImportsController, FxController, SuppliersController, ContractsController, GoogleController, PaymentsController, ReconciliationController, CalendarController, DashboardController, ReportsController, SystemController, NotificationsController, SheetSyncController, DataQualityController, PeriodController, RequestsController, BankController, MemosController],
-  providers: [MemosService, DocBotService, PeriodService, BankService, DriveBackupService, OpsService, DataQualityService, SheetActionsService, SheetPushService, LiveSyncService, CbuService, ImportsService, AnalyticsService, DigestService, NotificationsService, ReportsService, GoogleClient, GoogleSyncService, { provide: APP_GUARD, useClass: ThrottlerGuard }, { provide: APP_INTERCEPTOR, useClass: PushKickInterceptor }],
+  providers: [MemosService, DocBotService, PeriodService, BankService, DriveBackupService, DriveDocsService, OpsService, DataQualityService, SheetActionsService, SheetPushService, LiveSyncService, CbuService, ImportsService, AnalyticsService, DigestService, NotificationsService, ReportsService, GoogleClient, GoogleSyncService, { provide: APP_GUARD, useClass: ThrottlerGuard }, { provide: APP_INTERCEPTOR, useClass: PushKickInterceptor }],
 })
 export class AppModule {}

@@ -17,7 +17,7 @@ test.describe('Календарь платежей', () => {
     await dialog.getByPlaceholder(/Договор: номер/).fill('E2E-002');
     await dialog.getByRole('button', { name: /E2E-002/ }).click();
     await dialog.getByLabel('Неделя').selectOption('2');
-    await dialog.getByPlaceholder(/^Сумма/).fill('1000000');
+    await dialog.getByLabel(/^Сумма/).fill('1000000');
     await dialog.getByRole('button', { name: 'Запланировать' }).click();
     await expect(dialog).toHaveCount(0);
 

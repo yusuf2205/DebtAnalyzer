@@ -128,6 +128,36 @@ export class GoogleClient {
     return sheetsApiToSheetData(await res.json());
   }
 
+  /**
+   * gid листа по названию — для ссылки прямо на строку договора: из таблицы, открытой по ссылке (htmlview: имена листов и их gid),
+   * иначе через Sheets API (если подключён аккаунт). Не нашли — null.
+   */
+  async sheetGid(src: { spreadsheetId: string; sheetName: string }, accessToken?: string | null): Promise<string | null> {
+    const c = this.cfg();
+    try {
+      const res = await fetch(`${c.google.docsBase}/spreadsheets/d/${src.spreadsheetId}/htmlview`, { signal: AbortSignal.timeout(5_000), headers: { 'user-agent': 'ProcurementFinance/1.0' } });
+      if (res.ok) {
+        const html = await res.text();
+        for (const m of html.matchAll(/items\.push\(\{name: "((?:[^"\\]|\\.)*)", pageUrl: "[^"]*", gid: "(\d+)"/g)) {
+          let name = m[1]!;
+          try { name = JSON.parse(`"${name}"`); } catch { /* имя без экранирования */ }
+          if (name === src.sheetName) return m[2]!;
+        }
+      }
+    } catch { /* нет доступа — пробуем дальше */ }
+    if (accessToken) {
+      try {
+        const res = await fetch(`${c.google.apiBase}/v4/spreadsheets/${src.spreadsheetId}?fields=sheets.properties(sheetId,title)`, { headers: { authorization: `Bearer ${accessToken}` }, signal: AbortSignal.timeout(5_000) });
+        if (res.ok) {
+          const j = (await res.json()) as { sheets?: { properties?: { sheetId?: number; title?: string } }[] };
+          const s = j.sheets?.find((x) => x.properties?.title === src.sheetName);
+          if (s?.properties?.sheetId !== undefined) return String(s.properties.sheetId);
+        }
+      } catch { /* нет сети */ }
+    }
+    return null;
+  }
+
   /** Запись значений в ячейки (values:batchUpdate). Числа остаются числами (USER_ENTERED), формулы не затираются: пишем только значения, которые заданы. */
   async writeValues(id: string, accessToken: string, data: { range: string; values: (string | number | null)[][] }[]): Promise<void> {
     if (!data.length) return;

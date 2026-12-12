@@ -1,18 +1,24 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { randomBytes } from 'node:crypto';
 import { unlink } from 'node:fs/promises';
 import { z } from 'zod';
 import { dec, money, supplierExactKey, supplierMatchKey } from '@pf/shared';
-import { todayIso } from '../analytics/analytics.service';
+/** Дата записки — по времени компании (Ташкент, UTC+5): после полуночи по Ташкенту уже новый день, хотя по UTC ещё вчера. */
+const memoToday = () => new Intl.DateTimeFormat('en-CA', { timeZone: process.env.APP_TZ || 'Asia/Tashkent', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
 import { AuditService } from '../audit/audit.service';
 import { contractDebt, netPaidMap } from '../common/metrics';
 import { loadConfig } from '../config';
 import { PrismaService } from '../prisma/prisma.service';
 import { storeBuffer } from '../common/documents';
 import { extractContract, type Extracted, type ExtractResult, type FileKind } from './contract-extract';
-import { contractNoKeys, DEFAULT_TEMPLATE, fmtAmount, fmtDateRu, memoNote, normContractNo, parseCustom, shortName, STAGES, suggest, type MemoTemplate, type PaymentTerm, type Stage, type Suggestion } from './memo-format';
-import { renderMemoPdf } from './memo-pdf';
+import { amountInWords, checkMemoName, checkPhone, contractNoKeys, DEFAULT_TEMPLATE, parseMemoStart, shownContractNo, type MemoProfile, fmtAmount, fmtDateRu, memoNote, normContractNo, parseCustom, STAGES, suggest, type MemoTemplate, type PaymentTerm, type Stage, type Suggestion } from './memo-format';
+import { renderMemoPdf, type MemoRow } from './memo-pdf';
+import { GoogleClient } from '../google/google-client.service';
+import { DriveDocsService } from '../system/drive-docs.service';
+
+/** Сколько договоров (строк) может быть в одной служебной записке: столько помещается на лист A4. */
+export const MEMO_MAX_LINES = 8;
 
 export const TemplateSchema = z.object({
   prefix: z.string().trim().max(20),
@@ -25,6 +31,7 @@ export const TemplateSchema = z.object({
 }).strict();
 
 const AMOUNT_TITLE: Record<string, string> = { UZS: 'Сумма оплаты в сумах', USD: 'Сумма оплаты в долларах США', EUR: 'Сумма оплаты в евро', RUB: 'Сумма оплаты в рублях' };
+const CUR_SHORT: Record<string, string> = { UZS: 'сум', USD: 'USD', EUR: 'EUR', RUB: 'руб.' };
 const contractInclude = { supplier: { select: { id: true, name: true, taxId: true } } } satisfies Prisma.ContractInclude;
 type ContractFull = Prisma.ContractGetPayload<{ include: typeof contractInclude }>;
 export type MemoChoice = { option: 'term' | 'rest' } | { custom: string };
@@ -48,7 +55,7 @@ export interface ContractState {
  */
 @Injectable()
 export class MemosService {
-  constructor(private prisma: PrismaService, private audit: AuditService) {}
+  constructor(private prisma: PrismaService, private audit: AuditService, private google: GoogleClient, private driveDocs: DriveDocsService) {}
 
   /** Сохраняет файл договора и читает из него номер, поставщика, сумму и график оплаты. */
   async readContractFile(buf: Buffer, name: string): Promise<ExtractResult & { file: StoredFile }> {
@@ -70,10 +77,30 @@ export class MemosService {
     else {
       doc = await this.prisma.contractDocument.create({ data: { contractId, ...file, uploadedById: userId } });
       await this.audit.log({ userId, userEmail, action: 'contract.document_add', entity: 'Contract', entityId: contractId, after: { documentId: doc.id, filename: doc.filename, size: doc.size, sha256: doc.sha256 }, meta: { via }, ip });
+      this.driveDocs.push(doc.id);   // копия в Google Drive — в фоне (не подключён Google — пропускается)
     }
     if (ex?.paymentTerms?.length) await this.rememberTerms(contractId, ex.paymentTerms);
     if (ex?.goods?.trim()) await this.prisma.contract.updateMany({ where: { id: contractId, OR: [{ goods: null }, { goods: '' }] }, data: { goods: ex.goods.trim().slice(0, 500) } });
+    if (ex?.supplierInn) {
+      const c = await this.prisma.contract.findUnique({ where: { id: contractId }, select: { supplierId: true } });
+      if (c) await this.fillSupplierInn(c.supplierId, ex, userId, userEmail);
+    }
     return doc;
+  }
+
+  /**
+   * ИНН (СТИР) поставщика из файла записывается в реестр, если там его нет, название в файле совпадает
+   * с поставщиком договора и этот ИНН не принадлежит другому поставщику.
+   */
+  async fillSupplierInn(supplierId: string, ex: Extracted, userId: string, userEmail: string) {
+    if (!ex.supplierInn || !/^\d{9}$/.test(ex.supplierInn)) return;
+    const sup = await this.prisma.supplier.findUnique({ where: { id: supplierId } });
+    if (!sup || sup.taxId) return;
+    const a = ex.supplierName ? supplierMatchKey(ex.supplierName) : '', b = supplierMatchKey(sup.name);
+    if (a.length < 4 || b.length < 4 || !(a.includes(b) || b.includes(a))) return;
+    if (await this.prisma.supplier.findFirst({ where: { taxId: ex.supplierInn, id: { not: sup.id } }, select: { id: true } })) return;
+    await this.prisma.supplier.update({ where: { id: sup.id }, data: { taxId: ex.supplierInn } });
+    await this.audit.log({ userId, userEmail, action: 'supplier.update', entity: 'Supplier', entityId: sup.id, before: { taxId: null }, after: { taxId: ex.supplierInn }, meta: { via: 'contract-file' } });
   }
 
   private pending = new Map<string, PendingFile>();
@@ -119,7 +146,7 @@ export class MemosService {
     const d = contractDebt({ ...c, newPaid: net });
     const [events, memos, open] = await Promise.all([
       this.paymentEvents(c.id, d.totalPaid.toString()),
-      this.prisma.paymentMemo.count({ where: { contractId: c.id, status: 'ACTIVE' } }),
+      this.prisma.paymentMemo.count({ where: { status: 'ACTIVE', OR: [{ contractId: c.id }, { lines: { some: { contractId: c.id } } }] } }),
       this.prisma.paymentRequest.aggregate({ where: { contractId: c.id, status: { in: ['REQUESTED', 'APPROVED'] } }, _sum: { amount: true } }),
     ]);
     const pending = money(open._sum.amount?.toString() ?? '0');
@@ -203,33 +230,90 @@ export class MemosService {
     return r;
   }
 
-  async create(p: { contractId: string; choice: MemoChoice; userId: string; userName: string; userEmail: string; source: 'WEB' | 'BOT'; orderNo?: string | null; documentId?: string | null; extracted?: object | null; ip?: string | null }) {
-    const memo = await this.prisma.$transaction(async (tx) => {
+  // ───────── Данные сотрудника для записок (спрашиваются один раз) ─────────
+
+  async memoProfile(userId: string): Promise<MemoProfile> {
+    const u = await this.prisma.user.findUnique({ where: { id: userId }, select: { name: true, memoName: true, workPhone: true, memoPrefix: true, memoNextSeq: true } });
+    if (!u) throw new NotFoundException('Пользователь не найден');
+    const complete = !!(u.memoName && u.workPhone && u.memoNextSeq);
+    return { name: u.memoName, phone: u.workPhone, prefix: u.memoPrefix ?? '', next: u.memoNextSeq, nextNumber: u.memoNextSeq ? `${u.memoPrefix ?? ''}${u.memoNextSeq}` : null, complete, suggestName: u.name };
+  }
+
+  /** Проверка и сохранение ФИО, телефона и номера, с которого продолжить записки («CO-3081»). Любое поле можно не передавать. */
+  async setMemoProfile(userId: string, d: { name?: string; phone?: string; start?: string }, userEmail = '') {
+    const data: { memoName?: string; workPhone?: string; memoPrefix?: string; memoNextSeq?: number } = {};
+    if (d.name !== undefined) data.memoName = checkMemoName(d.name);
+    if (d.phone !== undefined) data.workPhone = checkPhone(d.phone);
+    if (d.start !== undefined) {
+      const st = parseMemoStart(d.start);
+      const other = await this.prisma.user.findFirst({ where: { id: { not: userId }, memoPrefix: st.prefix, memoNextSeq: { not: null } }, select: { name: true } });
+      if (other) throw new BadRequestException(`Префикс «${st.prefix || 'без префикса'}» уже у сотрудника ${other.name} — у каждого своя серия, выберите другой (например ${st.prefix ? st.prefix.replace(/-?$/, '') + '2-' : 'A-'}${st.seq})`);
+      const busy = await this.prisma.paymentMemo.findUnique({ where: { number: `${st.prefix}${st.seq}` }, select: { createdById: true } });
+      if (busy && busy.createdById !== userId) throw new BadRequestException(`Номер ${st.prefix}${st.seq} уже занят другой запиской — укажите следующий свободный`);
+      data.memoPrefix = st.prefix; data.memoNextSeq = st.seq;
+    }
+    await this.prisma.user.update({ where: { id: userId }, data });
+    await this.audit.log({ userId, userEmail, action: 'memo.profile', entity: 'User', entityId: userId, after: data });
+    return this.memoProfile(userId);
+  }
+
+  /**
+   * Новая записка или ещё один договор в уже созданную (appendTo): у каждой строки своя заявка на оплату.
+   * Добавлять можно только в свою действующую записку, пока по ней ничего не оплачено.
+   */
+  async create(p: { contractId: string; choice: MemoChoice; userId: string; userName: string; userEmail: string; source: 'WEB' | 'BOT'; orderNo?: string | null; documentId?: string | null; extracted?: object | null; ip?: string | null; appendTo?: string | null }) {
+    const r = await this.prisma.$transaction(async (tx) => {
       // Один создатель записок за раз: номер по порядку и проверка остатка без гонок
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('payment-memo'))`;
+      const parent = p.appendTo ? await tx.paymentMemo.findUnique({ where: { id: p.appendTo }, include: { lines: { select: { contractId: true, requestId: true, position: true } } } }) : null;
+      if (p.appendTo) {
+        if (!parent) throw new NotFoundException('Записка не найдена');
+        if (parent.createdById !== p.userId) throw new ForbiddenException('Добавлять договоры можно только в свою записку');
+        if (parent.status !== 'ACTIVE') throw new BadRequestException(`Записка ${parent.number} отменена — создайте новую`);
+        if ([parent.contractId, ...parent.lines.map((l) => l.contractId)].includes(p.contractId)) throw new BadRequestException(`Этот договор уже есть в записке ${parent.number}`);
+        if (1 + parent.lines.length >= MEMO_MAX_LINES) throw new BadRequestException(`В записке ${parent.number} уже ${MEMO_MAX_LINES} договоров — начните новую`);
+        const reqIds = [parent.requestId, ...parent.lines.map((l) => l.requestId)].filter(Boolean) as string[];
+        if (await tx.paymentRequest.count({ where: { id: { in: reqIds }, status: 'PAID' } })) throw new BadRequestException(`По записке ${parent.number} уже есть оплата — добавьте договор в новую записку`);
+      }
+      const u = await tx.user.findUnique({ where: { id: p.userId }, select: { memoName: true, workPhone: true, memoPrefix: true, memoNextSeq: true } });
+      if (!u?.memoName || !u.workPhone || !u.memoNextSeq) throw new BadRequestException({ message: 'Сначала укажите ФИО, рабочий телефон и номер, с которого продолжить записки', code: 'MEMO_PROFILE_REQUIRED' });
       const st = await this.contractState(p.contractId);
       if (st.contract.status !== 'ACTIVE') throw new BadRequestException('Договор в архиве');
       const ch = this.resolveChoice(st, p.choice);
       const amount = money(ch.amount);
       if (amount.lte(0)) throw new BadRequestException('Сумма должна быть больше нуля');
       if (amount.gt(st.suggestion.remaining)) throw new BadRequestException(`Сумма больше остатка по договору (${fmtAmount(st.suggestion.remaining)})`);
-      const t = await this.template();
-      const last = await tx.paymentMemo.aggregate({ _max: { seq: true } });
-      const seq = Math.max((last._max.seq ?? 0) + 1, t.startNumber);
-      const number = `${t.prefix}${seq}`;
-      const today = todayIso();
+      const today = memoToday();
       const note = memoNote(ch.percent, ch.stage);
+      const orderNo = (p.orderNo ?? st.contract.project)?.trim() || null;
+      if (parent) {
+        const position = Math.max(1, ...parent.lines.map((l) => l.position)) + 1;
+        const req = await tx.paymentRequest.create({ data: { contractId: st.contract.id, amount: amount.toFixed(2), currency: st.contract.currency, dueDate: new Date(today), comment: `Служебная записка ${parent.number} (строка ${position}): ${note}`, createdById: p.userId } });
+        const line = await tx.paymentMemoLine.create({
+          data: { memoId: parent.id, position, contractId: st.contract.id, amount: amount.toFixed(2), currency: st.contract.currency, percent: ch.percent, stage: ch.stage, note, orderNo, requestId: req.id, documentId: p.documentId ?? null, extracted: (p.extracted ?? undefined) as object | undefined },
+        });
+        const { lines: _l, ...memo } = parent;
+        return { memo, line };
+      }
+      // Своя серия сотрудника; номер, уже занятый старой запиской, пропускается
+      const prefix = u.memoPrefix ?? '';
+      let seq = u.memoNextSeq;
+      while (await tx.paymentMemo.findUnique({ where: { number: `${prefix}${seq}` }, select: { id: true } })) seq++;
+      const number = `${prefix}${seq}`;
+      await tx.user.update({ where: { id: p.userId }, data: { memoNextSeq: seq + 1 } });
       const req = await tx.paymentRequest.create({ data: { contractId: st.contract.id, amount: amount.toFixed(2), currency: st.contract.currency, dueDate: new Date(today), comment: `Служебная записка ${number}: ${note}`, createdById: p.userId } });
-      return tx.paymentMemo.create({
+      const memo = await tx.paymentMemo.create({
         data: {
           seq, number, memoDate: new Date(today), contractId: st.contract.id, amount: amount.toFixed(2), currency: st.contract.currency, percent: ch.percent, stage: ch.stage, note,
-          orderNo: (p.orderNo ?? st.contract.project)?.trim() || null, responsible: shortName(p.userName), createdById: p.userId, viewToken: randomBytes(24).toString('base64url'),
+          orderNo, responsible: `${u.memoName}\n${u.workPhone}`, createdById: p.userId, viewToken: randomBytes(24).toString('base64url'),
           requestId: req.id, documentId: p.documentId ?? null, source: p.source, extracted: (p.extracted ?? undefined) as object | undefined,
         },
       });
+      return { memo, line: null };
     }, { timeout: 20_000 });
-    await this.audit.log({ userId: p.userId, userEmail: p.userEmail, action: 'memo.create', entity: 'PaymentMemo', entityId: memo.id, after: memo, meta: { source: p.source }, ip: p.ip ?? null });
-    return memo;
+    if (r.line) await this.audit.log({ userId: p.userId, userEmail: p.userEmail, action: 'memo.add_line', entity: 'PaymentMemo', entityId: r.memo.id, after: r.line, meta: { source: p.source }, ip: p.ip ?? null });
+    else await this.audit.log({ userId: p.userId, userEmail: p.userEmail, action: 'memo.create', entity: 'PaymentMemo', entityId: r.memo.id, after: r.memo, meta: { source: p.source }, ip: p.ip ?? null });
+    return { ...r.memo, addedLine: r.line?.position ?? null };
   }
 
   async cancel(id: string, userId: string, userEmail: string, ip: string | null) {
@@ -238,23 +322,109 @@ export class MemosService {
     if (m.status !== 'ACTIVE') throw new BadRequestException('Записка уже отменена');
     await this.prisma.$transaction(async (tx) => {
       await tx.paymentMemo.update({ where: { id }, data: { status: 'CANCELLED', cancelledAt: new Date(), cancelledById: userId } });
-      if (m.requestId) await tx.paymentRequest.updateMany({ where: { id: m.requestId, status: { in: ['REQUESTED', 'APPROVED'] } }, data: { status: 'CANCELLED' } });
+      const lines = await tx.paymentMemoLine.findMany({ where: { memoId: id }, select: { requestId: true } });
+      const reqIds = [m.requestId, ...lines.map((l) => l.requestId)].filter(Boolean) as string[];
+      if (reqIds.length) await tx.paymentRequest.updateMany({ where: { id: { in: reqIds }, status: { in: ['REQUESTED', 'APPROVED'] } }, data: { status: 'CANCELLED' } });
     });
     await this.audit.log({ userId, userEmail, action: 'memo.cancel', entity: 'PaymentMemo', entityId: id, before: m, ip });
   }
 
-  async pdf(memoId: string) {
-    const m = await this.prisma.paymentMemo.findUnique({ where: { id: memoId }, include: { contract: { include: contractInclude } } });
+  /** Строки записки по порядку: строка 1 — сама записка, дальше добавленные договоры. */
+  async memoRows(memoId: string) {
+    const m = await this.prisma.paymentMemo.findUnique({ where: { id: memoId }, include: { contract: { include: contractInclude }, lines: { orderBy: { position: 'asc' }, include: { contract: { include: contractInclude } } } } });
     if (!m) throw new NotFoundException('Записка не найдена');
-    const c = m.contract;
-    const date = c.contractDate ? ` от ${fmtDateRu(c.contractDate.toISOString().slice(0, 10))}.` : '';
+    const rows = [
+      { position: 1, contract: m.contract, amount: m.amount, currency: m.currency, note: m.note, orderNo: m.orderNo, requestId: m.requestId, documentId: m.documentId, extracted: m.extracted },
+      ...m.lines.map((l) => ({ position: l.position, contract: l.contract, amount: l.amount, currency: l.currency, note: l.note, orderNo: l.orderNo, requestId: l.requestId, documentId: l.documentId, extracted: l.extracted })),
+    ];
+    return { memo: m, rows };
+  }
+
+  /** Итог по валютам: [['UZS', '12000000.00'], …] в порядке появления. */
+  totals(rows: { amount: Prisma.Decimal; currency: string }[]) {
+    const t = new Map<string, Prisma.Decimal>();
+    for (const r of rows) t.set(r.currency, (t.get(r.currency) ?? new Prisma.Decimal(0)).plus(r.amount));
+    return [...t.entries()];
+  }
+
+  async pdf(memoId: string) {
+    const { memo: m, rows } = await this.memoRows(memoId);
+    const currencies = new Set(rows.map((r) => r.currency));
+    const mixed = currencies.size > 1;
+    const printRows: MemoRow[] = rows.map((r) => {
+      const c = r.contract;
+      const date = c.contractDate ? ` от ${fmtDateRu(c.contractDate.toISOString().slice(0, 10))}.` : '';
+      // ИНН (СТИР) поставщика: из реестра, иначе прочитанный из файла договора
+      const inn = c.supplier.taxId || ((r.extracted as { supplierInn?: string | null } | null)?.supplierInn ?? null);
+      return {
+        contract: `ДОГ №${shownContractNo(c.number) || '—'}${date}`, supplier: `${c.supplier.name}${inn ? `\nИНН/СТИР: ${inn}` : ''}`,
+        orderNo: r.orderNo ?? '', amount: `${fmtAmount(r.amount.toString())}${mixed ? ` ${CUR_SHORT[r.currency] ?? r.currency}` : ''}`, note: r.note,
+      };
+    });
+    const totals = this.totals(rows);
     const buf = await renderMemoPdf({
-      number: m.number, date: fmtDateRu(m.memoDate.toISOString().slice(0, 10)),
-      contract: `ДОГ №${c.number ?? '—'}${date}`, supplier: `${c.supplier.name}${c.supplier.taxId ? ` ИНН:${c.supplier.taxId}` : ''}`,
-      orderNo: m.orderNo ?? '', amount: fmtAmount(m.amount.toString()), amountTitle: AMOUNT_TITLE[m.currency] ?? `Сумма оплаты (${m.currency})`,
-      note: m.note, responsible: m.responsible, cancelled: m.status === 'CANCELLED',
+      number: m.number, date: fmtDateRu(m.memoDate.toISOString().slice(0, 10)), rows: printRows,
+      amountTitle: mixed ? 'Сумма оплаты' : AMOUNT_TITLE[m.currency] ?? `Сумма оплаты (${m.currency})`,
+      responsible: m.responsible, cancelled: m.status === 'CANCELLED',
+      totals: rows.length > 1 ? totals.map(([cur, sum]) => `Итого${mixed ? ` в ${CUR_SHORT[cur] ?? cur}` : ''}: ${fmtAmount(sum.toString())} ${CUR_SHORT[cur] ?? cur}`) : [],
+      words: totals.map(([cur, sum]) => amountInWords(sum.toString(), cur)),
     }, await this.template());
     return { buf, filename: `${m.number}.pdf` };
+  }
+
+  /**
+   * Подробности записки для ответа в Telegram: по каждому договору — остаток после оплаты, файлы (и их копии в Google Drive),
+   * строка в Google Таблице и заявка на оплату.
+   */
+  async details(memoId: string) {
+    const { memo, rows } = await this.memoRows(memoId);
+    const reqs = new Map((await this.prisma.paymentRequest.findMany({ where: { id: { in: rows.map((r) => r.requestId).filter(Boolean) as string[] } }, select: { id: true, status: true } })).map((x) => [x.id, x.status]));
+    const driveOn = await this.driveDocs.connected();
+    // Договор, созданный в приложении, сам допишется строкой в таблицу, если включена запись «приложение → таблица»
+    const writeBack = !!(await this.prisma.googleSource.findFirst({ where: { writeBack: true }, select: { id: true } }));
+    const out = [];
+    for (const r of rows) {
+      const c = r.contract;
+      const st = await this.contractState(c.id);
+      const docs = await this.prisma.contractDocument.findMany({ where: { contractId: c.id, deletedAt: null }, orderBy: { createdAt: 'desc' }, select: { id: true, filename: true, driveFileId: true } });
+      const doc = (r.documentId && docs.find((d) => d.id === r.documentId)) || null;
+      out.push({
+        position: r.position, contractId: c.id, number: shownContractNo(c.number), contractDate: c.contractDate?.toISOString().slice(0, 10) ?? null,
+        supplier: c.supplier.name, inn: c.supplier.taxId || ((r.extracted as { supplierInn?: string | null } | null)?.supplierInn ?? null),
+        amount: r.amount.toString(), currency: r.currency, note: r.note, remaining: st.suggestion.remaining,
+        requestStatus: r.requestId ? reqs.get(r.requestId) ?? null : null,
+        documents: docs.length, file: doc ? { filename: doc.filename, driveUrl: doc.driveFileId ? DriveDocsService.url(doc.driveFileId) : null } : null,
+        contractUrl: this.appUrl(`/contracts/${c.id}`), sheet: await this.sheetRow(c), sheetPending: !c.sourceRow && !c.sourceBatchId && writeBack,
+      });
+    }
+    return { memo, rows: out, totals: this.totals(rows).map(([cur, sum]) => ({ currency: cur, amount: sum.toString(), words: amountInWords(sum.toString(), cur) })), driveOn };
+  }
+
+  appUrl(path: string) {
+    const base = loadConfig().APP_BASE_URL?.replace(/\/$/, '');
+    return base ? `${base}${path}` : null;
+  }
+
+  /**
+   * Строка договора в Google Таблице: ссылка прямо на строку (лист и диапазон), если договор есть в таблице.
+   * gid листа узнаётся один раз (из таблицы по ссылке или через Sheets API) и запоминается.
+   */
+  private gidMiss = new Map<string, number>();
+  async sheetRow(c: { sourceRow: number | null }): Promise<{ row: number; url: string; sheet: string } | null> {
+    if (!c.sourceRow) return null;
+    const src = await this.prisma.googleSource.findFirst({ orderBy: { createdAt: 'asc' } });
+    if (!src) return null;
+    let gid = src.sheetGid;
+    // Не нашли gid (таблица закрыта, нет сети) — 10 минут не пробуем снова, чтобы страница договора не ждала Google
+    if (!gid && (this.gidMiss.get(src.id) ?? 0) < Date.now() - 10 * 60_000) {
+      const cred = src.credentialId ? await this.prisma.googleCredential.findUnique({ where: { id: src.credentialId } }) : null;
+      const token = cred ? await this.google.accessToken(cred.refreshTokenEnc).catch(() => null) : null;
+      gid = await this.google.sheetGid(src, token).catch(() => null);
+      if (gid) await this.prisma.googleSource.update({ where: { id: src.id }, data: { sheetGid: gid } }).catch(() => undefined);
+      else this.gidMiss.set(src.id, Date.now());
+    }
+    const base = `https://docs.google.com/spreadsheets/d/${src.spreadsheetId}/edit`;
+    return { row: c.sourceRow, sheet: src.sheetName, url: gid ? `${base}#gid=${gid}&range=A${c.sourceRow}` : base };
   }
 
   publicUrl(token: string) {

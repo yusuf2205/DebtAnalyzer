@@ -230,6 +230,35 @@ export class CalendarController {
     return this.snap(p);
   }
 
+  /**
+   * План договора по неделям одной формой (сетка «месяц × W1–W4» в карточке договора): переданные ячейки создаются,
+   * меняются или удаляются (пустая сумма). Остальные недели не трогаются. Каждое изменение — в журнале.
+   */
+  @Put('contract/:contractId/plans')
+  @RequirePermission('plans.manage')
+  async setContractPlans(@CurrentUser() u: AuthUser, @Param('contractId', ParseUUIDPipe) contractId: string, @Body() body: unknown, @ClientIp() ip: string | null) {
+    const d = parse(z.object({ year: cell.year, cells: z.array(z.object({ month: cell.month, week: cell.week, amount: money2.nullable() })).max(48) }).strict(), body);
+    const c = await this.contract(contractId);
+    const logs: { action: string; entityId: string; before?: object; after?: object }[] = [];
+    await this.prisma.$transaction(async (tx) => {
+      for (const x of d.cells) {
+        const key = { contractId_year_month_week: { contractId: c.id, year: d.year, month: x.month, week: x.week } };
+        const cur = await tx.planEntry.findUnique({ where: key });
+        if (!x.amount || Number(x.amount) === 0) {
+          if (cur) { await tx.planEntry.delete({ where: { id: cur.id } }); logs.push({ action: 'plan.delete', entityId: cur.id, before: this.snap(cur) }); }
+        } else if (!cur) {
+          const p = await tx.planEntry.create({ data: { contractId: c.id, year: d.year, month: x.month, week: x.week, amount: x.amount, currency: c.currency, source: 'MANUAL' } });
+          logs.push({ action: 'plan.create', entityId: p.id, after: this.snap(p) });
+        } else if (!cur.amount.equals(x.amount)) {
+          const p = await tx.planEntry.update({ where: { id: cur.id }, data: { amount: x.amount, source: 'MANUAL' } });
+          logs.push({ action: 'plan.update', entityId: p.id, before: this.snap(cur), after: this.snap(p) });
+        }
+      }
+    });
+    for (const l of logs) await this.audit.log({ userId: u.id, userEmail: u.email, action: l.action, entity: 'PlanEntry', entityId: l.entityId, before: l.before, after: l.after, meta: { contractId: c.id, via: 'contract-form' }, ip });
+    return { changed: logs.length };
+  }
+
   /** Правка суммы/комментария. Импортированная запись становится ручной — повторный импорт её не перезапишет. */
   @Patch('plans/:id')
   @RequirePermission('plans.manage')

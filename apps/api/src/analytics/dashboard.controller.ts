@@ -56,6 +56,7 @@ export class DashboardController {
     const totalUsd = (k: 'amount' | 'paid' | 'debt' | 'overpaid' | 'planned') => usdSum(currencies.map((cur) => ({ currency: cur, v: sumBy(cur, k) })));
     const kpi = {
       contracts: facts.length, suppliers: new Set(facts.map((f) => f.supplier.id)).size, byCurrency: kpiRows,
+      paidFull: facts.filter((f) => dec(f.debt).lte(0)).length, withDebt: facts.filter((f) => dec(f.debt).gt(0)).length,
       totalUsd: { amount: totalUsd('amount'), paid: totalUsd('paid'), debt: totalUsd('debt'), overpaid: totalUsd('overpaid'), planned: totalUsd('planned') },
       totalUzs: Object.fromEntries((['amount', 'paid', 'debt', 'overpaid', 'planned'] as const).map((k) => [k, uzsSum(currencies.map((cur) => ({ currency: cur, v: sumBy(cur, k) })))])),
     };

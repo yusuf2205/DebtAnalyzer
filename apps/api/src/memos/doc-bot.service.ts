@@ -6,8 +6,8 @@ import { storeBuffer } from '../common/documents';
 import { loadConfig, type Config } from '../config';
 import { PrismaService } from '../prisma/prisma.service';
 import { extractContract, type Extracted, type FileKind } from './contract-extract';
-import { fmtAmount, fmtDateRu, fmtPercent, normContractNo, shownContractNo } from './memo-format';
-import { MemosService, type MemoChoice } from './memos.service';
+import { fmtAmount, fmtDateRu, fmtPercent, shownContractNo } from './memo-format';
+import { MEMO_MAX_LINES, MemosService, type MemoChoice } from './memos.service';
 
 type TgUser = { id: number; username?: string; first_name?: string };
 type TgMessage = {
@@ -20,19 +20,24 @@ type Button = { text: string; callback_data: string };
 
 /** Черновик в диалоге: найденные договоры, выбранный договор, данные из файла, ожидание своего ввода. */
 interface ChatState {
-  step: 'idle' | 'pick' | 'choose' | 'custom' | 'notfound';
+  step: 'idle' | 'pick' | 'choose' | 'custom' | 'notfound' | 'p_name' | 'p_phone' | 'p_start';
+  /** Выбор суммы, отложенный до заполнения данных сотрудника (ФИО, телефон, номер записки) */
+  pendingChoice?: MemoChoice | null;
   candidates?: string[];
   contractId?: string;
   extracted?: Extracted | null;
   method?: string;
   documentId?: string | null;
   file?: { filename: string; mime: string; size: number; sha256: string; path: string } | null;
+  /** Следующий договор добавляется в эту записку (кнопка «➕ Добавить ещё договор») */
+  appendTo?: string | null;
+  appendNumber?: string | null;
 }
 
 const KINDS: Record<string, { kind: FileKind; name: string }> = {
   pdf: { kind: 'pdf', name: 'pdf' }, docx: { kind: 'docx', name: 'docx' }, jpg: { kind: 'image', name: 'jpg' }, jpeg: { kind: 'image', name: 'jpg' }, png: { kind: 'image', name: 'png' },
 };
-const HELP = 'Пришлите договор (PDF, Word .docx или фото/скан) — я найду его в реестре, посчитаю, сколько платить, и подготовлю служебную записку на оплату.\nМожно просто написать номер договора, например: 1241Ш';
+const HELP = 'Пришлите договор (PDF, Word .docx или фото/скан) — я найду его в реестре, посчитаю, сколько платить, и подготовлю служебную записку на оплату.\nМожно просто написать номер договора, например: 1241Ш\n/me — мои ФИО, телефон и номер записок';
 
 /**
  * Бот документов (отдельный Telegram-бот, DOC_BOT_TOKEN): сотрудник присылает договор — бот читает его, находит договор
@@ -222,7 +227,8 @@ export class DocBotService {
     ].filter(Boolean);
     if (r.warning) await this.send(chatId, `⚠ ${r.warning}`);
     if (found.length) await this.send(chatId, `Из файла${r.method === 'ai' ? '' : ' (по тексту)'}:\n• ${found.join('\n• ')}`);
-    const base: ChatState = { step: 'idle', extracted: ex, method: r.method, file };
+    const prev = await this.state(chatId);
+    const base: ChatState = { step: 'idle', extracted: ex, method: r.method, file, appendTo: prev.appendTo ?? null, appendNumber: prev.appendNumber ?? null };
     if (!ex.contractNumber) { await this.setState(chatId, { ...base, step: 'notfound' }); return this.send(chatId, 'Номер договора не найден в файле. Напишите его сообщением, например: 1241Ш'); }
     return this.lookup(chatId, user, ex.contractNumber, base);
   }
@@ -230,9 +236,14 @@ export class DocBotService {
   private async onText(chatId: number, user: { id: string; email: string; name: string; permissions: readonly string[] }, text: string) {
     const st = await this.state(chatId);
     if (st.step === 'custom' && st.contractId) return this.createMemo(chatId, user, st, { custom: text });
+    if (text === '/me') return this.askProfile(chatId, user.id, { step: 'idle' }, true);
+    if (st.step === 'p_name' || st.step === 'p_phone' || st.step === 'p_start') {
+      if (text.startsWith('/')) { await this.setState(chatId, { step: 'idle' }); return this.send(chatId, HELP); }
+      return this.onProfileAnswer(chatId, user, st, text);
+    }
     if (text.startsWith('/')) return this.send(chatId, HELP);
     // Иначе — номер договора (данные из ранее присланного файла сохраняются для выбора поставщика и графика)
-    return this.lookup(chatId, user, text, { step: 'idle', extracted: st.step === 'notfound' || st.step === 'pick' ? st.extracted : null, method: st.method, file: st.step === 'notfound' || st.step === 'pick' ? st.file : null });
+    return this.lookup(chatId, user, text, { step: 'idle', extracted: st.step === 'notfound' || st.step === 'pick' ? st.extracted : null, method: st.method, file: st.step === 'notfound' || st.step === 'pick' ? st.file : null, appendTo: st.appendTo ?? null, appendNumber: st.appendNumber ?? null });
   }
 
   private async lookup(chatId: number, user: { id: string; email: string; name: string; permissions: readonly string[] }, number: string, base: ChatState) {
@@ -273,6 +284,7 @@ export class DocBotService {
     if (st.extracted?.amount && !c.amount.equals(st.extracted.amount)) warn.push(`⚠ В файле сумма ${fmtAmount(st.extracted.amount)}, в реестре ${fmtAmount(c.amount.toString())} — проверьте.`);
     if (st.extracted?.currency && st.extracted.currency !== c.currency) warn.push(`⚠ В файле валюта ${st.extracted.currency}, в реестре ${c.currency}.`);
     const lines = [
+      st.appendTo ? `➕ Добавляется в записку ${st.appendNumber ?? ''}`.trim() : null,
       `📄 Договор №${shownContractNo(c.number)}${c.contractDate ? ` от ${fmtDateRu(c.contractDate.toISOString().slice(0, 10))}` : ''}`,
       `Поставщик: ${c.supplier.name}${c.supplier.taxId ? `, ИНН ${c.supplier.taxId}` : ''}`,
       c.project ? `Заказ/проект: ${c.project}` : null,
@@ -304,6 +316,15 @@ export class DocBotService {
       await this.send(chatId, `Договор №${shownContractNo(c.number)} создан в реестре (проверьте его в приложении).`);
       return this.choose(chatId, { ...st, contractId: c.id }, user.id);
     }
+    if (data.startsWith('add:')) {
+      const memoId = data.slice(4);
+      const m = /^[0-9a-f-]{36}$/i.test(memoId) ? await this.prisma.paymentMemo.findUnique({ where: { id: memoId }, select: { id: true, number: true, status: true, createdById: true, _count: { select: { lines: true } } } }) : null;
+      if (!m || m.createdById !== user.id) return this.send(chatId, 'Записка не найдена.');
+      if (m.status !== 'ACTIVE') return this.send(chatId, `Записка ${m.number} отменена — пришлите договор, будет новая записка.`);
+      if (1 + m._count.lines >= MEMO_MAX_LINES) return this.send(chatId, `В записке ${m.number} уже ${MEMO_MAX_LINES} договоров — пришлите договор, будет новая записка.`);
+      await this.setState(chatId, { step: 'idle', appendTo: m.id, appendNumber: m.number });
+      return this.send(chatId, `Пришлите следующий договор (файл или номер) — он будет добавлен в записку ${m.number} отдельной строкой, со своей заявкой на оплату.\nПоставщик может быть другим. Передумали — /cancel.`);
+    }
     if (data === 'custom' && st.contractId && (st.step === 'choose' || st.step === 'custom')) {
       await this.setState(chatId, { ...st, step: 'custom' });
       return this.send(chatId, 'Напишите процент от суммы договора (например «30%») или сумму (например «15 000 000»).');
@@ -316,21 +337,97 @@ export class DocBotService {
     return this.send(chatId, 'Эта кнопка уже не действует — пришлите договор ещё раз.');
   }
 
+  // ───────── Данные сотрудника: спрашиваются один раз, перед первой запиской ─────────
+
+  private async askProfile(chatId: number, userId: string, st: ChatState, all = false) {
+    const p = await this.memos.memoProfile(userId);
+    const step: ChatState['step'] | null = all || !p.name ? 'p_name' : !p.phone ? 'p_phone' : !p.next ? 'p_start' : null;
+    if (!step) return null;
+    await this.setState(chatId, { ...st, step });
+    const intro = all ? `Сейчас: ${p.name ?? '—'}, ${p.phone ?? '—'}, следующая записка ${p.nextNumber ?? '—'}.\n` : '';
+    return this.send(chatId, intro + this.profileQuestion(step, p.suggestName));
+  }
+
+  private profileQuestion(step: ChatState['step'], suggest: string) {
+    if (step === 'p_name') return `Как вас указать в поле «Ответственный»? Напишите ФИО (например: ${suggest || 'Адилов Юсуф'}).`;
+    if (step === 'p_phone') return 'Ваш рабочий телефон? (например: +998 90 123 45 67)';
+    return 'С какого номера продолжить ваши служебные записки? Напишите номер полностью, например: CO-3081.\nДальше номера пойдут по порядку: CO-3082, CO-3083…';
+  }
+
+  private async onProfileAnswer(chatId: number, user: { id: string; email: string; name: string }, st: ChatState, text: string) {
+    const field = st.step === 'p_name' ? { name: text } : st.step === 'p_phone' ? { phone: text } : { start: text };
+    try { await this.memos.setMemoProfile(user.id, field, user.email); } catch (e) {
+      if (e instanceof BadRequestException) return this.send(chatId, `⚠ ${(e.getResponse() as { message?: string }).message ?? e.message}`);
+      throw e;
+    }
+    const p = await this.memos.memoProfile(user.id);
+    // При /me проходим все вопросы по порядку; иначе — только недостающие
+    const nextAll = st.pendingChoice === undefined || st.pendingChoice === null ? (st.step === 'p_name' ? 'p_phone' : st.step === 'p_phone' ? 'p_start' : null) : null;
+    const next = nextAll ?? (!p.name ? 'p_name' : !p.phone ? 'p_phone' : !p.next ? 'p_start' : null);
+    if (next) { await this.setState(chatId, { ...st, step: next }); return this.send(chatId, this.profileQuestion(next, p.suggestName)); }
+    await this.send(chatId, `Сохранено: ${p.name}, ${p.phone}. Следующая записка — ${p.nextNumber}.`);
+    if (st.pendingChoice && st.contractId) return this.createMemo(chatId, user, { ...st, step: 'choose', pendingChoice: null }, st.pendingChoice);
+    return this.setState(chatId, { step: 'idle' });
+  }
+
   private async createMemo(chatId: number, user: { id: string; email: string; name: string }, st: ChatState, choice: MemoChoice) {
+    if (!(await this.memos.memoProfile(user.id)).complete) {
+      // Свою сумму проверяем сразу, чтобы не спрашивать данные зря
+      if ('custom' in choice) {
+        try { this.memos.resolveChoice(await this.memos.contractState(st.contractId!), choice); } catch (e) {
+          if (e instanceof BadRequestException) return this.send(chatId, `⚠ ${(e.getResponse() as { message?: string }).message ?? e.message}\nПопробуйте ещё раз или нажмите /cancel.`);
+          throw e;
+        }
+      }
+      await this.send(chatId, 'Перед первой запиской — пара вопросов (один раз).');
+      return this.askProfile(chatId, user.id, { ...st, pendingChoice: choice });
+    }
     let memo;
     try {
-      memo = await this.memos.create({ contractId: st.contractId!, choice, userId: user.id, userName: user.name, userEmail: user.email, source: 'BOT', documentId: st.documentId, extracted: st.extracted ?? null });
+      memo = await this.memos.create({ contractId: st.contractId!, choice, userId: user.id, userName: user.name, userEmail: user.email, source: 'BOT', documentId: st.documentId, extracted: st.extracted ?? null, appendTo: st.appendTo ?? null });
     } catch (e) {
       // Ошибка ввода своей суммы — остаёмся в режиме ввода
       if (e instanceof BadRequestException && 'custom' in choice) return this.send(chatId, `⚠ ${(e.getResponse() as { message?: string }).message ?? e.message}\nПопробуйте ещё раз или нажмите /cancel.`);
       throw e;
     }
     await this.setState(chatId, { step: 'idle' });
+    const d = await this.memos.details(memo.id);
     const { buf, filename } = await this.memos.pdf(memo.id);
-    const url = this.memos.publicUrl(memo.viewToken);
-    await this.sendPdf(chatId, buf, filename, `Служебная записка ${memo.number}: ${fmtAmount(memo.amount.toString())} ${memo.currency}, ${memo.note}`);
-    return this.send(chatId, `✅ Служебная записка ${memo.number} готова, заявка на оплату создана (ждёт согласования).\nПосмотреть и распечатать: ${url}`);
+    const total = d.totals.map((t) => `${fmtAmount(t.amount)} ${t.currency}`).join(' + ');
+    await this.sendPdf(chatId, buf, filename, `Служебная записка ${memo.number}${d.rows.length > 1 ? ` (договоров: ${d.rows.length})` : ''}: ${total}`);
+    const buttons: Button[][] = d.rows.length < MEMO_MAX_LINES ? [[{ text: `➕ Добавить ещё договор в ${memo.number}`, callback_data: `add:${memo.id}` }]] : [];
+    return this.send(chatId, memoReport(d, memo.addedLine, this.memos.publicUrl(memo.viewToken)), buttons.length ? buttons : undefined);
   }
+}
+
+type MemoDetails = Awaited<ReturnType<MemosService['details']>>;
+const REQ_STATUS: Record<string, string> = { REQUESTED: 'ждёт согласования', APPROVED: 'согласована', REJECTED: 'отклонена', PAID: 'оплачена', CANCELLED: 'отменена' };
+
+/** Подробный ответ после записки: по каждому договору — сумма, остаток, файл (NAS и Google Drive), строка в Google Таблице, ссылки. */
+export function memoReport(d: MemoDetails, addedLine: number | null, printUrl: string): string {
+  const m = d.memo;
+  const out: string[] = [];
+  if (addedLine) out.push(`➕ В записку ${m.number} добавлен договор (строка ${addedLine}). Записка перевыпущена — распечатайте новый PDF.`);
+  else out.push(`✅ Служебная записка ${m.number} от ${fmtDateRu(m.memoDate.toISOString().slice(0, 10))} готова, заявка на оплату создана (ждёт согласования).`);
+  for (const r of d.rows) {
+    out.push('');
+    out.push(`${d.rows.length > 1 ? `${r.position}) ` : ''}📄 Договор №${r.number || '—'}${r.contractDate ? ` от ${fmtDateRu(r.contractDate)}` : ''}`);
+    out.push(`Поставщик: ${r.supplier}${r.inn ? `, ИНН/СТИР ${r.inn}` : ''}`);
+    out.push(`К оплате: ${fmtAmount(r.amount)} ${r.currency} — ${r.note}`);
+    out.push(`Останется после оплаты: ${fmtAmount(r.remaining)} ${r.currency}`);
+    if (r.requestStatus && d.rows.length > 1) out.push(`Заявка: ${REQ_STATUS[r.requestStatus] ?? r.requestStatus}`);
+    if (r.file) {
+      out.push(`📎 Файл «${r.file.filename}» — в «Документах» договора на сервере (файлов у договора: ${r.documents})`);
+      out.push(r.file.driveUrl ? `☁ Копия в Google Drive: ${r.file.driveUrl}` : d.driveOn ? '☁ Копия в Google Drive отправляется — ссылка будет в «Документах» договора' : '☁ Google Drive не подключён — файл хранится только на сервере');
+    } else out.push(`📎 Файлов у договора: ${r.documents}${r.documents ? '' : ' — пришлите договор файлом, он прикрепится сам'}`);
+    if (r.sheet) out.push(`📊 Google Таблица, лист «${r.sheet.sheet}», строка ${r.sheet.row}: ${r.sheet.url}`);
+    else out.push(r.sheetPending ? '📊 Договор будет добавлен строкой в Google Таблицу автоматически (в течение пары минут)' : '📊 Договора нет в Google Таблице — добавьте строку с этим номером, приложение свяжет её с договором само');
+    if (r.contractUrl) out.push(`🔗 Договор в приложении: ${r.contractUrl}`);
+  }
+  out.push('');
+  for (const t of d.totals) out.push(`${d.rows.length > 1 ? 'Итого' : 'Сумма'}: ${fmtAmount(t.amount)} ${t.currency}\nПрописью: ${t.words}`);
+  out.push(`🖨 Посмотреть и распечатать: ${printUrl}`);
+  return out.join('\n');
 }
 
 const dec0 = (s: string) => Number(s) === 0;

@@ -9,6 +9,7 @@ import { GoogleSyncService } from './google/google-sync.service';
 import { CbuService } from './fx/cbu.service';
 import { NotificationsService } from './notifications/notifications.service';
 import { DriveBackupService } from './system/drive-backup.service';
+import { DriveDocsService } from './system/drive-docs.service';
 import { OpsService } from './system/ops.service';
 import { SystemController } from './system/system.controller';
 import { DocBotService } from './memos/doc-bot.service';
@@ -70,6 +71,15 @@ async function main() {
   await boss.work('drive-backup', async () => {
     try { const r = await drive.run(); if (r.detail !== 'выключено' && r.detail !== 'нечего отправлять') console.log(`[worker] drive-backup: ${r.detail}`); }
     catch (e) { console.error('[worker] drive-backup', (e as Error).message); }
+  });
+
+  // Документы договоров — копией в Google Drive: каждые 5 минут то, что ещё не отправлено (сразу после прикрепления отправка идёт сама).
+  const driveDocs = ctx.get(DriveDocsService);
+  await boss.createQueue('drive-docs');
+  await boss.schedule('drive-docs', '*/5 * * * *');
+  await boss.work('drive-docs', async () => {
+    try { const r = await driveDocs.sweep(); if (r.ok || r.fail) console.log(`[worker] drive-docs: отправлено ${r.ok}, с ошибкой ${r.fail}`); }
+    catch (e) { console.error('[worker] drive-docs', (e as Error).message); }
   });
 
   // Внешний сторож: каждые 5 минут «я жив» (или «/fail» с проблемами). Нет пингов — внешний сервис сам пришлёт тревогу.

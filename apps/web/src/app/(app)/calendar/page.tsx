@@ -5,7 +5,7 @@ import { Suspense, useCallback, useEffect, useState } from 'react';
 import { api, money } from '@/lib/api';
 import { useSession } from '@/lib/session';
 import { useLiveRefresh } from '@/lib/live';
-import { CURRENCIES, Modal, compact, qs } from '@/lib/ui';
+import { CURRENCIES, ContractPicker, Modal, compact, qs, type PickedContract } from '@/lib/ui';
 
 const MONTHS = ['Январь', 'Февраль', 'Март', 'Апрель', 'Май', 'Июнь', 'Июль', 'Август', 'Сентябрь', 'Октябрь', 'Ноябрь', 'Декабрь'];
 const num = (v: any) => Number(v ?? 0);
@@ -287,33 +287,38 @@ function CellModal({ row, cell, year, month, manage, onClose, onDone }: any) {
 }
 
 function AddModal({ year, month, week, contract: preset, onClose, onDone }: any) {
-  const [contract, setContract] = useState<any>(preset ?? null);
-  const [search, setSearch] = useState('');
-  const [found, setFound] = useState<any[]>([]);
+  const [contract, setContract] = useState<PickedContract | null>(preset ? { id: preset.id, number: preset.number, supplier: preset.supplier?.name ?? preset.supplier ?? '', currency: preset.currency } : null);
   const [w, setW] = useState({ year, month, week: week ?? 1 });
   const [amount, setAmount] = useState('');
   const [note, setNote] = useState('');
   const [error, setError] = useState('');
-  useEffect(() => {
-    if (search.trim().length < 2) { setFound([]); return; }
-    const t = setTimeout(() => api('GET', `/contracts?q=${encodeURIComponent(search)}&status=ACTIVE&pageSize=8`).then((r) => setFound(r.items)).catch(() => {}), 200);
-    return () => clearTimeout(t);
-  }, [search]);
+  const [busy, setBusy] = useState(false);
+  const sum = amount.replace(/[\s\u00a0]/g, '').replace(',', '.');
+  const ok = !!contract && /^\d+(\.\d{1,2})?$/.test(sum) && Number(sum) > 0;
+  const submit = async () => {
+    setError(''); setBusy(true);
+    try { await api('POST', '/calendar/plans', { contractId: contract!.id, ...w, amount: sum, note: note.trim() || undefined }); onDone(); }
+    catch (e) { setError((e as Error).message); } finally { setBusy(false); }
+  };
   return (
     <Modal title="Новый плановый платёж" onClose={onClose}>
-      {error && <p role="alert" className="b-err text-sm">{error}</p>}
-      {contract ? <div className="flex gap-2 items-center"><b>{contract.number}</b><span className="muted text-sm">{contract.currency}</span><button className="btn" onClick={() => setContract(null)}>Изменить</button></div> : (<>
-        <input className="input w-full" placeholder="Договор: номер, поставщик…" value={search} onChange={(e) => setSearch(e.target.value)} autoFocus />
-        <ul>{found.map((c) => <li key={c.id}><button className="underline py-1 text-left" onClick={() => setContract({ id: c.id, number: c.number, currency: c.currency })}>{c.number} — {c.supplier.name} ({c.currency}, долг {money(c.debt)})</button></li>)}</ul></>)}
-      <div className="flex gap-1 flex-wrap items-center">
-        <input className="input w-20" type="number" value={w.year} onChange={(e) => setW({ ...w, year: Number(e.target.value) })} aria-label="Год" />
-        <select className="input" value={w.month} onChange={(e) => setW({ ...w, month: Number(e.target.value) })} aria-label="Месяц">{MONTHS.map((m, i) => <option key={m} value={i + 1}>{m}</option>)}</select>
-        <select className="input" value={w.week} onChange={(e) => setW({ ...w, week: Number(e.target.value) })} aria-label="Неделя">{[1, 2, 3, 4].map((x) => <option key={x} value={x}>W{x}</option>)}</select>
-      </div>
-      <input className="input w-full" placeholder={`Сумма${contract ? `, ${contract.currency}` : ''}`} inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)} />
-      <input className="input w-full" placeholder="Комментарий (необязательно)" value={note} onChange={(e) => setNote(e.target.value)} />
-      <button className="btn btn-primary" disabled={!contract || !/^\d+(\.\d{1,2})?$/.test(amount) || Number(amount) <= 0}
-        onClick={async () => { setError(''); try { await api('POST', '/calendar/plans', { contractId: contract.id, ...w, amount, note: note || undefined }); onDone(); } catch (e) { setError((e as Error).message); } }}>Запланировать</button>
+      <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); if (ok) submit(); }}>
+        <div className="fl"><span>Договор</span><ContractPicker value={contract} onChange={setContract} autoFocus={!contract} /></div>
+        <div className="grid grid-cols-3 gap-2">
+          <label className="fl"><span>Год</span><input className="input w-full" type="number" min={2000} max={2100} value={w.year} onChange={(e) => setW({ ...w, year: Number(e.target.value) })} /></label>
+          <label className="fl"><span>Месяц</span><select className="input w-full" value={w.month} onChange={(e) => setW({ ...w, month: Number(e.target.value) })}>{MONTHS.map((m, i) => <option key={m} value={i + 1}>{m}</option>)}</select></label>
+          <label className="fl"><span>Неделя</span><select className="input w-full" value={w.week} onChange={(e) => setW({ ...w, week: Number(e.target.value) })}>{[1, 2, 3, 4].map((x) => <option key={x} value={x}>W{x}</option>)}</select></label>
+        </div>
+        <label className="fl"><span>Сумма{contract ? `, ${contract.currency}` : ''}</span>
+          <input className="input w-full" inputMode="decimal" placeholder="Например: 15 000 000" value={amount} onChange={(e) => setAmount(e.target.value)} /></label>
+        {contract?.debt && <p className="muted text-xs">Долг по договору: {money(contract.debt)} {contract.currency}. План не уменьшает долг — это намерение оплатить.</p>}
+        <label className="fl"><span>Комментарий <span className="muted font-normal">(необязательно)</span></span><input className="input w-full" value={note} onChange={(e) => setNote(e.target.value)} /></label>
+        {error && <p role="alert" className="b-err text-sm">{error}</p>}
+        <div className="flex justify-end gap-2 pt-3" style={{ borderTop: '1px solid var(--border)' }}>
+          <button type="button" className="btn" onClick={onClose}>Отмена</button>
+          <button className="btn btn-primary" disabled={!ok || busy}>Запланировать</button>
+        </div>
+      </form>
     </Modal>
   );
 }

@@ -47,9 +47,16 @@ test.describe('Мгновенные обновления, договор из ф
     await dlg.getByLabel('Файл договора').setInputFiles({ name: `Договор ${no}.docx`, mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', buffer: await contractDocx(no) });
     await expect(dlg.getByText(`Файл прикреплён к договору №${no}`)).toBeVisible();
     await expect(dlg.getByText(/График: 30 % предоплата → 70 %/)).toBeVisible();
+    await expect(dlg.getByLabel('ФИО для записок').or(dlg.getByText(/Ответственный:/))).toBeVisible();   // данные загрузились
+    if (await dlg.getByLabel('ФИО для записок').isVisible()) {
+      await dlg.getByLabel('ФИО для записок').fill('Менеджер Е2Е');
+      await dlg.getByLabel('Рабочий телефон').fill('90 111 22 33');
+      await dlg.getByLabel('Номер следующей записки').fill('E2E-500');
+      await dlg.getByRole('button', { name: 'Сохранить' }).click();
+    }
     await dlg.getByRole('button', { name: /30 %.*300\s000/ }).click();
     await expect(dlg).toHaveCount(0);
-    await expect(m.page.getByRole('status')).toContainText(/Записка CO-\d+ создана/);
+    await expect(m.page.getByRole('status')).toContainText(/Записка E2E-\d+ создана/);
 
     await m.page.goto(`/contracts/${c.id}`);
     await expect(m.page.getByRole('heading', { name: 'Документы (1)' })).toBeVisible();

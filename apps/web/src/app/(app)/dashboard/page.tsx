@@ -6,6 +6,7 @@ import { api, money } from '@/lib/api';
 import { Icon, type IconName } from '@/lib/icons';
 import { MOOD_NAME, PLANT_RULE_TEXT, Plant, STAGE_NAME } from '@/lib/plant';
 import { useDataQualitySummary } from '@/lib/data-quality';
+import { DebtOverview } from '@/lib/debt-overview';
 import { useLiveRefresh } from '@/lib/live';
 import { useSession } from '@/lib/session';
 import type { PlantMood, PlantStage } from '@pf/shared';
@@ -81,6 +82,7 @@ export default function DashboardPage() {
           </div>)}
       </section>
       {error && <p role="alert" className="b-err">{error}</p>}
+      {d && <DebtOverview d={d} />}
 
       {/* Одна строка: «Фильтры» и (на телефоне) переключатель показателей; панель фильтров — под строкой */}
       <div className="flex gap-1.5 items-center overflow-x-auto">

@@ -1,4 +1,5 @@
 import { dec, money, type Dec } from '@pf/shared';
+import { BadRequestException } from '@nestjs/common';
 
 /** Этап оплаты в примечании записки: «30 % оплата (Аванс)». */
 export const STAGES = { ADVANCE: 'Аванс', INTERIM: 'Промежуточная', FINAL: 'Финальная', FULL: 'Полная' } as const;
@@ -162,4 +163,83 @@ export function contractNoKeys(raw: string | null | undefined): string[] {
 /** Номер для показа: «Договор №170» → «170» (в тексте уже есть «Договор №»). */
 export function shownContractNo(raw: string | null | undefined): string {
   return (raw ?? '').replace(/^\s*(?:договор|контракт)[а-яё]*\s*/i, '').replace(/^№\s*/, '').trim();
+}
+
+export interface MemoProfile { name: string | null; phone: string | null; prefix: string; next: number | null; nextNumber: string | null; complete: boolean; suggestName: string }
+
+const bad = (message: string) => new BadRequestException(message);
+
+/** ФИО для поля «Ответственный»: 2–60 символов, буквы. */
+export function checkMemoName(raw: string): string {
+  const s = raw.replace(/\s+/g, ' ').trim();
+  if (s.length < 2 || s.length > 60 || !/\p{L}/u.test(s)) throw bad('Напишите ФИО, например: Адилов Юсуф');
+  return s;
+}
+
+/** Рабочий телефон: узбекский номер приводится к виду «+998 90 123 45 67», другой — как написан (7–15 цифр). */
+export function checkPhone(raw: string): string {
+  const d = raw.replace(/\D/g, '');
+  const uz = d.length === 9 ? d : d.length === 12 && d.startsWith('998') ? d.slice(3) : null;
+  if (uz) return `+998 ${uz.slice(0, 2)} ${uz.slice(2, 5)} ${uz.slice(5, 7)} ${uz.slice(7)}`;
+  if (d.length < 7 || d.length > 15) throw bad('Напишите рабочий телефон, например: +998 90 123 45 67');
+  return raw.replace(/\s+/g, ' ').trim().slice(0, 30);
+}
+
+/** «CO-3081» → префикс «CO-» и номер 3081 (с этого номера продолжатся записки сотрудника). */
+export function parseMemoStart(raw: string): { prefix: string; seq: number } {
+  const m = /^\s*(.{0,20}?)\s*(\d{1,7})\s*$/.exec(raw.replace(/\s+/g, ' '));
+  const seq = m ? Number(m[2]) : 0;
+  if (!m || seq < 1) throw bad('Напишите номер, с которого продолжить, например: CO-3081');
+  return { prefix: m[1]!.toUpperCase().replace(/[^A-ZА-ЯЁ0-9\-/_.]/g, ''), seq };
+}
+
+// ───────── Сумма прописью ─────────
+
+type Forms = [string, string, string];   // 1 / 2–4 / 5–20
+const plural = (n: number, f: Forms) => { const a = n % 100, b = n % 10; return a >= 11 && a <= 19 ? f[2] : b === 1 ? f[0] : b >= 2 && b <= 4 ? f[1] : f[2]; };
+const ONES_M = ['', 'один', 'два', 'три', 'четыре', 'пять', 'шесть', 'семь', 'восемь', 'девять'];
+const ONES_F = ['', 'одна', 'две', 'три', 'четыре', 'пять', 'шесть', 'семь', 'восемь', 'девять'];
+const TEENS = ['десять', 'одиннадцать', 'двенадцать', 'тринадцать', 'четырнадцать', 'пятнадцать', 'шестнадцать', 'семнадцать', 'восемнадцать', 'девятнадцать'];
+const TENS = ['', '', 'двадцать', 'тридцать', 'сорок', 'пятьдесят', 'шестьдесят', 'семьдесят', 'восемьдесят', 'девяносто'];
+const HUNDREDS = ['', 'сто', 'двести', 'триста', 'четыреста', 'пятьсот', 'шестьсот', 'семьсот', 'восемьсот', 'девятьсот'];
+const triad = (n: number, fem: boolean) => {
+  const h = Math.floor(n / 100), t = Math.floor((n % 100) / 10), o = n % 10;
+  return [HUNDREDS[h], t === 1 ? TEENS[o] : TENS[t], t === 1 ? '' : (fem ? ONES_F : ONES_M)[o]].filter(Boolean).join(' ');
+};
+const SCALES: { forms: Forms; fem: boolean }[] = [
+  { forms: ['тысяча', 'тысячи', 'тысяч'], fem: true },
+  { forms: ['миллион', 'миллиона', 'миллионов'], fem: false },
+  { forms: ['миллиард', 'миллиарда', 'миллиардов'], fem: false },
+  { forms: ['триллион', 'триллиона', 'триллионов'], fem: false },
+];
+/** Целое число прописью (род единиц: fem — «одна», «две»). */
+export function numberInWords(n: bigint, fem = false): string {
+  if (n === 0n) return 'ноль';
+  const parts: string[] = [];
+  let i = -1;
+  while (n > 0n) {
+    const g = Number(n % 1000n); n /= 1000n;
+    if (g) {
+      if (i < 0) parts.unshift(triad(g, fem));
+      else { const s = SCALES[i]!; parts.unshift(`${triad(g, s.fem)} ${plural(g, s.forms)}`); }
+    }
+    i++;
+  }
+  return parts.join(' ');
+}
+const CUR_WORDS: Record<string, { major: Forms; minor: Forms; fem: boolean; minorFem: boolean }> = {
+  UZS: { major: ['сум', 'сум', 'сум'], minor: ['тийин', 'тийин', 'тийин'], fem: false, minorFem: false },
+  USD: { major: ['доллар США', 'доллара США', 'долларов США'], minor: ['цент', 'цента', 'центов'], fem: false, minorFem: false },
+  EUR: { major: ['евро', 'евро', 'евро'], minor: ['цент', 'цента', 'центов'], fem: false, minorFem: false },
+  RUB: { major: ['рубль', 'рубля', 'рублей'], minor: ['копейка', 'копейки', 'копеек'], fem: false, minorFem: true },
+};
+/** «7 269 800.00 UZS» → «Семь миллионов двести шестьдесят девять тысяч восемьсот сум 00 тийин». */
+export function amountInWords(amount: Dec | string, currency: string): string {
+  const s = dec(amount.toString()).abs().toFixed(2);
+  const [int, frac] = s.split('.') as [string, string];
+  const w = CUR_WORDS[currency] ?? { major: [currency, currency, currency] as Forms, minor: ['', '', ''] as Forms, fem: false, minorFem: false };
+  const n = BigInt(int), last = Number(n % 100n);
+  const words = numberInWords(n, w.fem);
+  const minor = w.minor[0] ? ` ${frac} ${plural(Number(frac), w.minor)}` : '';
+  return `${words[0]!.toUpperCase()}${words.slice(1)} ${plural(last, w.major)}${minor}`;
 }

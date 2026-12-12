@@ -3,33 +3,43 @@ import type { MemoTemplate } from './memo-format';
 
 const FONT = (f: string) => require.resolve(`dejavu-fonts-ttf/ttf/${f}`);
 
+export interface MemoRow {
+  contract: string;      // «ДОГ №1241Ш от 19.11.2026.»
+  supplier: string;      // «ООО "FERRUM METALL GROUP"\nИНН/СТИР: 311692313»
+  orderNo: string;       // № заказа/проект
+  amount: string;        // «191 839 900»
+  note: string;          // «76.98 % оплата (Финальная)»
+}
+
 export interface MemoPrint {
   number: string;
   date: string;          // ДД.ММ.ГГГГ
-  contract: string;      // «ДОГ №1241Ш от 19.11.2026.»
-  supplier: string;      // «ООО "FERRUM METALL GROUP" ИНН:311692313»
-  orderNo: string;       // № заказа/проект
-  amount: string;        // «191 839 900»
+  /** Строки таблицы: один или несколько договоров */
+  rows: MemoRow[];
   amountTitle: string;   // «Сумма оплаты в сумах»
-  note: string;          // «76.98 % оплата (Финальная)»
-  responsible: string;   // «Адилов Ю»
+  responsible: string;   // «Адилов Юсуф\n+998 90 123 45 67»
+  /** «Итого» (по валютам) — когда строк больше одной */
+  totals: string[];
+  /** Сумма прописью (по валютам) */
+  words: string[];
   cancelled?: boolean;
 }
 
 const COLS = [
   { title: '№', w: 18, align: 'center' as const },
-  { title: 'Договор/контракт', w: 86 },
-  { title: 'Поставщик', w: 113 },
-  { title: '№ Заказа/Проект', w: 66, align: 'center' as const },
+  { title: 'Договор/контракт', w: 84 },
+  { title: 'Поставщик', w: 115 },
+  { title: '№ Заказа/Проект', w: 60, align: 'center' as const },
   { title: 'Сумма оплаты', w: 78, align: 'center' as const, bold: true },
-  { title: 'Примечание', w: 90, align: 'center' as const },
-  { title: 'Ответственный', w: 84, align: 'center' as const },
+  { title: 'Примечание', w: 82, align: 'center' as const },
+  { title: 'Ответственный', w: 98, align: 'center' as const },
 ];
 
 /**
  * Печатная форма служебной записки: N одинаковых экземпляров на одном листе A4 (по умолчанию 3) с линией отреза.
  * Вёрстка повторяет бумажный образец: номер и дата слева курсивом с подчёркиванием, адресат справа жирным,
- * заголовок, просьба, таблица из одной строки и три подписи.
+ * заголовок, просьба, таблица (по строке на договор), итог, сумма прописью и подписи.
+ * Если записка с несколькими договорами не помещается в треть листа, экземпляров на листе становится меньше.
  */
 export function renderMemoPdf(m: MemoPrint, t: MemoTemplate): Promise<Buffer> {
   return new Promise((resolve, reject) => {
@@ -43,52 +53,85 @@ export function renderMemoPdf(m: MemoPrint, t: MemoTemplate): Promise<Buffer> {
     doc.on('error', reject);
 
     const W = doc.page.width, H = doc.page.height, X = 30, CW = W - 2 * X;
-    const copies = t.copiesPerPage, slot = H / copies;
     const cols = COLS.map((c) => ({ ...c, title: c.title === 'Сумма оплаты' ? m.amountTitle : c.title }));
     const scale = CW / cols.reduce((a, c) => a + c.w, 0);
+    const pad = 3;
+    // Телефон не разрывается на две строки («+998 90 123 45 / 67»): пробелы в строке с телефоном — неразрывные
+    const responsible = m.responsible.split('\n').map((l) => (/^\+?[\d\s()-]+$/.test(l) ? l.replace(/ /g, '\u00A0') : l)).join('\n');
+    const nbInn = (t: string) => t.replace(/ИНН\/СТИР: (\d+)/, 'ИНН/СТИР:\u00A0$1');
+    const rows = m.rows.map((r, i) => [String(i + 1), r.contract, nbInn(r.supplier), r.orderNo, r.amount, r.note, responsible]);
+    const cellH = (c: (typeof cols)[number], text: string) => { doc.font(c.bold ? 'B' : 'R').fontSize(8.5); return doc.heightOfString(text, { width: c.w * scale - 2 * pad, align: c.align ?? 'left' }); };
+    const hH = Math.max(...cols.map((c) => { doc.font('B').fontSize(8); return doc.heightOfString(c.title, { width: c.w * scale - 2 * pad, align: 'center' }); })) + 2 * pad;
+    const rHs = rows.map((cells) => Math.max(...cols.map((c, i) => cellH(c, cells[i]!))) + 2 * pad);
+    const footer = [...m.totals, ...m.words.map((w) => `Сумма прописью: ${w}`)];
 
-    for (let k = 0; k < copies; k++) {
-      const top = k * slot;
-      let y = top + (copies === 3 ? 18 : 30);
-      // Номер и дата: курсив с подчёркиванием, слева
-      doc.font('I').fontSize(9).fillColor('#000').text(`${m.number}  ${m.date}`, X, y, { underline: true, lineBreak: false });
-      // Адресат: справа, жирным
+    /** Рисует один экземпляр с верхней точки top (draw=false — только измеряет высоту). */
+    const copy = (top: number, draw: boolean) => {
+      let y = top;
+      if (draw) doc.font('I').fontSize(9).fillColor('#000').text(`${m.number}  ${m.date}`, X, y, { underline: true, lineBreak: false });
       doc.font('B').fontSize(9);
       const ax = X + CW * 0.55, aw = CW * 0.45;
       let ay = y;
-      for (const line of t.addressee) { doc.text(line, ax, ay, { width: aw, align: 'right' }); ay = doc.y; }
+      for (const line of t.addressee) { const h = doc.heightOfString(line, { width: aw, align: 'right' }); if (draw) doc.text(line, ax, ay, { width: aw, align: 'right' }); ay += h; }
       y = Math.max(ay, y + 12) + 6;
-      doc.font('B').fontSize(11).text('СЛУЖЕБНАЯ ЗАПИСКА', X, y, { width: CW, align: 'center' });
-      y = doc.y + 4;
-      doc.font('R').fontSize(8.5).text(t.intro, X, y, { width: CW });
-      y = doc.y + 5;
+      doc.font('B').fontSize(11);
+      if (draw) doc.text('СЛУЖЕБНАЯ ЗАПИСКА', X, y, { width: CW, align: 'center' });
+      y += doc.heightOfString('СЛУЖЕБНАЯ ЗАПИСКА', { width: CW }) + 4;
+      doc.font('R').fontSize(8.5);
+      if (draw) doc.text(t.intro, X, y, { width: CW });
+      y += doc.heightOfString(t.intro, { width: CW }) + 5;
 
-      // Таблица
-      const cells = ['1', m.contract, m.supplier, m.orderNo, m.amount, m.note, m.responsible];
-      const pad = 3;
-      const hH = Math.max(...cols.map((c) => { doc.font('B').fontSize(8); return doc.heightOfString(c.title, { width: c.w * scale - 2 * pad, align: 'center' }); })) + 2 * pad;
-      const rH = Math.max(...cols.map((c, i) => { doc.font(c.bold ? 'B' : 'R').fontSize(8.5); return doc.heightOfString(cells[i]!, { width: c.w * scale - 2 * pad, align: c.align ?? 'left' }); })) + 2 * pad;
-      let x = X;
-      doc.lineWidth(0.6).strokeColor('#000');
-      for (const [i, c] of cols.entries()) {
-        const w = c.w * scale;
-        doc.rect(x, y, w, hH).stroke();
-        doc.rect(x, y + hH, w, rH).stroke();
-        doc.font('B').fontSize(8).text(c.title, x + pad, y + pad, { width: w - 2 * pad, align: 'center' });
-        const txtH = (() => { doc.font(c.bold ? 'B' : 'R').fontSize(8.5); return doc.heightOfString(cells[i]!, { width: w - 2 * pad, align: c.align ?? 'left' }); })();
-        doc.text(cells[i]!, x + pad, y + hH + (rH - txtH) / 2, { width: w - 2 * pad, align: c.align ?? 'left' });
-        x += w;
+      // Таблица: шапка и строки договоров
+      if (draw) {
+        let x = X;
+        doc.lineWidth(0.6).strokeColor('#000');
+        for (const c of cols) { const w = c.w * scale; doc.rect(x, y, w, hH).stroke(); doc.font('B').fontSize(8).text(c.title, x + pad, y + pad, { width: w - 2 * pad, align: 'center' }); x += w; }
       }
-      y += hH + rH + 12;
+      y += hH;
+      rows.forEach((cells, r) => {
+        const rH = rHs[r]!;
+        if (draw) {
+          let x = X;
+          for (const [i, c] of cols.entries()) {
+            const w = c.w * scale;
+            doc.rect(x, y, w, rH).stroke();
+            const th = cellH(c, cells[i]!);
+            doc.text(cells[i]!, x + pad, y + (rH - th) / 2, { width: w - 2 * pad, align: c.align ?? 'left' });
+            x += w;
+          }
+        }
+        y += rH;
+      });
+      y += 4;
+      for (const f of footer) {
+        doc.font(f.startsWith('Итого') ? 'B' : 'I').fontSize(8.5);
+        if (draw) doc.text(f, X, y, { width: CW });
+        y += doc.heightOfString(f, { width: CW }) + 1;
+      }
+      y += 8;
 
       // Подписи: должность слева, место для подписи, фамилия справа
       for (const s of t.signers) {
-        doc.font('B').fontSize(8.5).text(s.title, X + 20, y, { width: CW * 0.45, lineBreak: false });
-        doc.moveTo(X + CW * 0.52, y + 9).lineTo(X + CW * 0.72, y + 9).lineWidth(0.4).stroke();
-        doc.font('B').text(s.name, X + CW * 0.75, y, { width: CW * 0.25 - 20, align: 'left', lineBreak: false });
+        if (draw) {
+          doc.font('B').fontSize(8.5).text(s.title, X + 20, y, { width: CW * 0.45, lineBreak: false });
+          doc.moveTo(X + CW * 0.52, y + 9).lineTo(X + CW * 0.72, y + 9).lineWidth(0.4).stroke();
+          doc.font('B').text(s.name, X + CW * 0.75, y, { width: CW * 0.25 - 20, align: 'left', lineBreak: false });
+        }
         y += 15;
       }
+      return y - top;
+    };
 
+    // Сколько экземпляров помещается на лист: не больше, чем в бланке
+    const need = copy(0, false);
+    let copies: number = t.copiesPerPage;
+    const topPad = (n: number) => (n === 3 ? 18 : 30);
+    while (copies > 1 && need + topPad(copies) + 6 > H / copies) copies--;
+    const slot = H / copies;
+    // Строк в записке не больше 8 (MEMO_MAX_LINES) — один экземпляр всегда помещается на лист A4
+    for (let k = 0; k < copies; k++) {
+      const top = k * slot;
+      copy(top + topPad(copies), true);
       if (m.cancelled) {
         doc.save().rotate(-18, { origin: [W / 2, top + slot / 2] }).font('B').fontSize(40).fillColor('#c00').opacity(0.25)
           .text('ОТМЕНЕНА', 0, top + slot / 2 - 20, { width: W, align: 'center', lineBreak: false }).restore();
