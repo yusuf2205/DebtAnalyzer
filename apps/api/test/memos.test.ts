@@ -109,7 +109,14 @@ describe('служебная записка: расчёт суммы', () => {
     const t = `Спецификация №4 от 12.12.2026\nШартнома №№54\nstroy Gorod" Savdo Kompleksi 2-Blok 281-282-Savdo Do\`konlari 27.11.2026\n(шартнома тузиш жойи) (шартнома тузиш сана)\n31.12.2026\n(шартнома шу вақтгача амал қилади)\n` +
       `"ZOKIR-BUSINESS-BARAKA" MCHJ (кейинги ўринларда "Сотувчи" деб юритилади) ва "NURA-HIGH-TECHNOLOGIES" MCHJ QK (кейинги ўринларда "Харидор" деб юритилади)\n` +
       `№ Маҳсулот номи Ўлчов бирлиги Миқдори Нархи Суммаси\n1 Цемент М400 қоп 100 60 000 6 000 000\nЖами: 6 000 000 сўм\nСТИР: 309555111`;
-    expect(parseContractText(t, '308824313')).toMatchObject({ contractNumber: '54', contractDate: '2026-11-27', supplierName: '"ZOKIR-BUSINESS-BARAKA" MCHJ', supplierInn: null, amount: '6000000', currency: 'UZS' });
+    expect(parseContractText(t, '308824313')).toMatchObject({ contractNumber: '54', contractDate: '2026-11-27', supplierName: '"ZOKIR-BUSINESS-BARAKA" MCHJ', supplierInn: '309555111', amount: '6000000', currency: 'UZS', goods: 'Цемент М400' });
+    // узбекский договор: «Бажарувчи»/«Буюртмачи», сумма «Шартноманинг умумий миқдори … сум 00 тийин (…), (17 000 000.00)», СТИР, товар из «Маҳсулот номи»
+    const f = `ДОГОВОР ПОСТАВКИ НЕФТЕПРОДУКТОВ\nШартнома №230\nОбласть Ташкент\n(шартнома тузиш жойи)\n11.12.2026\n(шартнома тузиш сана)\n` +
+      `"TEST NEFT" MCHJ(Савдо шохобча) (бундан буён - "Бажарувчи" деб аталади) номидан директор ALIEV A., бир томондан, ва ""NURA-HIGH-TECHNOLOGIES" MAS'ULIYATI CHEKLANGAN JAMIYAT QO\`SHMA KORXONA" (бундан буён – "Буюртмачи" деб аталади)\n` +
+      `№ Маҳсулот номи\n(хизматлар)\nбирлиги Миқдори Нарх\n1 Дизтопливо\n(1000 литр)\n02710003001000000 - Дизел\nёқилғиси tonna 0.83000 18 287 435.46 15 178 571.43 12 % 1 821 428.57 17 000 000.00\n` +
+      `Жами 15 178 571.43 1 821 428.57 17 000 000.00\nШартноманинг умумий миқдори Ўн етти миллион сум 00 тийин (сумма сўзлар билан), (17 000 000.00)\n` +
+      `Бажарувчи\nСТИР: 301234567\nБуюртмачи\nСТИР: 308824313`;
+    expect(parseContractText(f, '308824313')).toMatchObject({ contractNumber: '230', contractDate: '2026-12-11', supplierName: '"TEST NEFT" MCHJ', supplierInn: '301234567', amount: '17000000.00', currency: 'UZS', goods: 'Дизтопливо (1000 литр)' });
     // номер из названия файла, если в тексте его нет
     expect(parseFilename('Шартнома (СК)_ №54  27.11.2026 дан.pdf')).toEqual({ number: '54', date: '2026-11-27' });
     expect(parseFilename('Договор 1241Ш от 01.02.2026.docx')).toEqual({ number: '1241Ш', date: '2026-02-01' });
@@ -659,7 +666,7 @@ describe('бот документов', () => {
     calls.length = 0;
     await bot.handle(msg({ document: { file_id: 'F2', file_name: 'c.docx', file_size: docx.length } }));
     const last = calls.filter((c) => c.method === 'sendMessage').at(-1)!;
-    expect(last.body.text).toMatch(/не найден в реестре/);
+    expect(last.body.text).toMatch(/ещё нет в реестре — похоже, это новый договор[\s\S]*Создать его по данным файла/);
     expect(last.body.reply_markup.inline_keyboard[0][0].callback_data).toBe('newc');
     await bot.handle({ update_id: 5, callback_query: { id: 'q4', from: { id: chat }, data: 'newc', message: { message_id: 5, chat: { id: chat, type: 'private' } } } });
     const c = await prisma.contract.findFirstOrThrow({ where: { number: 'TB-77', status: 'ACTIVE' }, include: { supplier: true } });

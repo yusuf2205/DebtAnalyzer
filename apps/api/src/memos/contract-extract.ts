@@ -68,12 +68,20 @@ export function parseContractText(raw: string, ownInn?: string | null): Extracte
   }
   out.supplierName = parseSupplier(text);
   // ИНН бывает записан группами: «ИНН: 308 824 313»
-  const inns = [...new Set([...text.matchAll(/ИНН[:\s№]*(\d{3} ?\d{3} ?\d{3})(?!\d)/gi)].map((m) => m[1]!.replace(/ /g, '')))].filter((x) => x !== ownInn);
+  // ИНН по-узбекски — СТИР (STIR)
+  const inns = [...new Set([...text.matchAll(/(?<![A-Za-zА-Яа-яЁё])(?:ИНН|СТИР|STIR|INN)[:\s№]*(\d{3} ?\d{3} ?\d{3})(?!\d)/gi)].map((m) => m[1]!.replace(/ /g, '')))].filter((x) => x !== ownInn);
   out.supplierInns = inns;
   if (inns.length === 1) out.supplierInn = inns[0]!;
-  const sum = /(?:общая\s+)?сумма\s+(?:настоящего\s+)?(?:договора|контракта)[^0-9]{0,120}?(\d[\d ]{2,}(?:[.,]\d{1,2})?)/i.exec(text)
-    ?? /(?:шартнома(?:нинг)?\s+(?:умумий\s+)?суммаси|shartnoma(?:ning)?\s+(?:umumiy\s+)?summasi)[^0-9]{0,120}?(\d[\d ]{2,}(?:[.,]\d{1,2})?)/i.exec(text);
-  if (sum) out.amount = sum[1]!.replace(/ /g, '').replace(',', '.');
+  const MONEY = /\d{1,3}(?: \d{3})+(?:[.,]\d{1,2})?|\d{4,}(?:[.,]\d{1,2})?/;
+  // Узбекский: «Шартноманинг умумий миқдори Ўн етти миллион сўм 00 тийин (…), (17 000 000.00)» — после слов бывает сумма прописью
+  // с «00 тийин», поэтому берём первое число, похожее на деньги (с разрядами или от 4 цифр)
+  const uzSum = (): { 1: string; index: number } | null => {
+    const m = /(?:шартнома(?:нинг)?\s+(?:умумий\s+)?(?:суммаси|миқдори|қиймати)|shartnoma(?:ning)?\s+(?:umumiy\s+)?(?:summasi|miqdori|qiymati))([^\n]{0,300})/i.exec(text);
+    const n = m ? MONEY.exec(m[1]!) : null;
+    return m && n ? { 1: n[0], index: m.index } : null;
+  };
+  const sum = /(?:общая\s+)?сумма\s+(?:настоящего\s+)?(?:договора|контракта)[^0-9]{0,120}?(\d[\d ]{2,}(?:[.,]\d{1,2})?)/i.exec(text) ?? uzSum();
+  if (sum) out.amount = sum[1]!.trim().replace(/ /g, '').replace(',', '.');
   // Сумма договора не указана («определяется счетами-фактурами») — берём из спецификации: «Общая сумма спецификации …» или строка «ИТОГО»
   let sumAt = sum?.index ?? -1;
   if (!out.amount) {
@@ -108,9 +116,9 @@ export function parseContractText(raw: string, ownInn?: string | null): Extracte
 
 const FORMS = 'ООО|ОАО|АО|ЧП|ИП|МЧЖ|ХК|OOO|LLC|JV|MChJ|MCHJ|XK|QK|AJ|АЖ|ЧФ|XF|YaTT|ЯТТ';
 /** Слова-роли: «ПОСТАВЩИК», «Покупатель», «Сотувчи»… — это не название фирмы. */
-const ROLE_NAME = /^\s*(?:поставщик|покупатель|продавец|заказчик|исполнитель|подрядчик|сторона|стороны|получатель|грузополучатель|сотувчи|харидор|буюртмачи|етказиб\s+берувчи|sotuvchi|xaridor|buyurtmachi|yetkazib\s+beruvchi|supplier|buyer|seller)\s*$/i;
-const SUPPLIER_ROLE = /поставщик|продавец|исполнител|сотувчи|етказиб\s+берувчи|sotuvchi|yetkazib\s+beruvchi|supplier|seller/i;
-const BUYER_ROLE = /покупател|заказчик|харидор|буюртмачи|xaridor|buyurtmachi|buyer/i;
+const ROLE_NAME = /^\s*(?:поставщик|покупатель|продавец|заказчик|исполнитель|подрядчик|сторона|стороны|получатель|грузополучатель|сотувчи|харидор|буюртмачи|етказиб\s+берувчи|бажарувчи|ижрочи|мижоз|sotuvchi|xaridor|buyurtmachi|yetkazib\s+beruvchi|bajaruvchi|ijrochi|mijoz|supplier|buyer|seller)\s*$/i;
+const SUPPLIER_ROLE = /поставщик|продавец|исполнител|сотувчи|етказиб\s+берувчи|бажарувчи|ижрочи|sotuvchi|yetkazib\s+beruvchi|bajaruvchi|ijrochi|supplier|seller/i;
+const BUYER_ROLE = /покупател|заказчик|харидор|буюртмачи|мижоз|xaridor|buyurtmachi|mijoz|buyer/i;
 
 /**
  * Поставщик (продавец). По порядку надёжности:
@@ -160,7 +168,7 @@ export function parseFilename(name: string): { number: string | null; date: stri
 
 /** Первая строка таблицы спецификации («№ | Наименование изделия | Ед. изм | Кол-во…»): название, без единиц и чисел. */
 export function parseSpecRow(text: string): string | null {
-  for (const head of text.matchAll(/наименование\s+(?:изделия|изделий|товара|товаров|продукции|материала|оборудования)/gi)) {
+  for (const head of text.matchAll(/наименование\s+(?:изделия|изделий|товара|товаров|продукции|материала|оборудования)|маҳсулот\s+номи|mahsulot\s+nomi|товар\s+номи/gi)) {
     const r = specRowAt(text, head.index!);
     if (r) return r;
   }
@@ -173,11 +181,12 @@ function specRowAt(text: string, at: number): string | null {
   if (i < 0 || i > 15) return null;
   const UNIT = /^(?:пог|шт|кг|тн?|м[23²³]?|компл|комп|л|упак|рул|пар|лист|набор|кв)\.?(?:\s|$)|^\d[\d.,]*(?:\s+\d[\d.,]*)*$/i;   // единица или чистые числа — конец названия («8732-78» из ГОСТа — продолжение)
   const parts = [lines[i]!.replace(/^\s*1[.)]?\s+/, '')];
-  for (const l of lines.slice(i + 1, i + 3)) { if (UNIT.test(l.trim()) || /^\s*2[.)]?\s/.test(l)) break; parts.push(l.trim()); }
-  let name = parts.join(' ').split(/\s+(?:пог\.?\s*м|шт|кг|тн?|м[23²³]?|компл)\.?\s+\d/i)[0]!.replace(/\s+\d[\d\s.,]*$/, '').replace(/\s+/g, ' ').trim();
+  // Код каталога («02710003001000000 - Дизел») — уже не название
+  for (const l of lines.slice(i + 1, i + 3)) { if (UNIT.test(l.trim()) || /^\s*2[.)]?\s/.test(l) || /^\s*\d{8,}/.test(l)) break; parts.push(l.trim()); }
+  let name = parts.join(' ').split(/\s+(?:пог\.?\s*м|шт|кг|тн?|м[23²³]?|компл|қоп|дона|литр|тонна|tonna|dona)\.?\s+\d/i)[0]!.replace(/\s+\d[\d\s.,]*$/, '').replace(/\s+/g, ' ').trim();
   if (name.length < 3) return null;
   const rest = lines.slice(i + 1, i + 60);
-  const end = rest.findIndex((l) => /итого|всего/i.test(l));
+  const end = rest.findIndex((l) => /итого|всего|жами|jami/i.test(l));
   const more = rest.slice(0, end < 0 ? 40 : end).some((l) => /^\s*2[.)]?\s+\p{L}/u.test(l));
   if (name.length > 200) name = name.slice(0, 200).replace(/\s+\S*$/, '') + '…';
   return more ? `${name} и др.` : name;
@@ -226,7 +235,7 @@ const PROMPT = `Это договор поставки, спецификация
 Правила:
 - Номер договора переписывай полностью, как в документе, включая буквы и части через пробел или дефис: «к Договору № 266 М4 от 10.07.2026» → «266 М4»; «№№54» → «54».
 - Если это спецификация или приложение «к договору № X» — нужен номер и дата ДОГОВОРА (X), а не номер спецификации/приложения.
-- Узбекские слова: «шартнома/shartnoma» = договор, «сотувчи/sotuvchi», «етказиб берувчи» = поставщик, «харидор/xaridor», «буюртмачи» = покупатель, «жами/jami» = итого, «сўм/so'm» = UZS, «шартнома тузиш санаси» = дата договора, «МЧЖ/MChJ» = ООО.
+- Узбекские слова: «шартнома/shartnoma» = договор, «сотувчи/sotuvchi», «етказиб берувчи», «бажарувчи/bajaruvchi», «ижрочи» = поставщик, «харидор/xaridor», «буюртмачи», «мижоз» = покупатель, «жами/jami» = итого, «шартноманинг умумий миқдори/суммаси/қиймати» = общая сумма договора, «сўм/so'm» = UZS, «шартнома тузиш санаси» = дата договора, «маҳсулот номи» = наименование товара, «СТИР/STIR» = ИНН, «МЧЖ/MChJ» = ООО.
 - Слова-роли («ПОСТАВЩИК», «Покупатель», «Сотувчи») — не название организации. Название — то, что в кавычках рядом с формой (ООО/МЧЖ/MChJ…).
 - ИНН (СТИР) поставщика — 9 цифр из реквизитов поставщика, не покупателя.
 График оплаты — проценты от общей суммы договора по порядку (например предоплата 30 %, затем 70 % после поставки).

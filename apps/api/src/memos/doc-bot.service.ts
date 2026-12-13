@@ -292,9 +292,20 @@ export class DocBotService {
       return this.send(chatId, head, buttons);
     }
     await this.setState(chatId, { ...base, step: 'notfound', extracted: ex ? { ...ex, contractNumber: ex.contractNumber ?? number } : null });
-    const canCreate = user.permissions.includes('contracts.manage') && !!(ex?.supplierName && ex.amount && ex.currency);
-    return this.send(chatId, `Договор «${number}» не найден в реестре. Если он записан под другим номером — напишите номер так, как он в таблице.${canCreate ? '\nИли создайте договор по данным файла:' : ''}`,
-      canCreate ? [[{ text: '➕ Создать договор из файла', callback_data: 'newc' }], [{ text: '✖ Отмена', callback_data: 'cancel' }]] : undefined);
+    const may = user.permissions.includes('contracts.manage');
+    const missing = ex ? [!ex.supplierName && 'поставщик', !ex.amount && 'сумма', !ex.currency && 'валюта'].filter(Boolean) as string[] : [];
+    const canCreate = may && !!ex && !missing.length;
+    // Новый договор из файла — сразу предлагаем создать (одна кнопка), а не просим номер
+    if (canCreate) {
+      return this.send(chatId, [
+        `Договора №${number}${ex!.contractDate ? ` от ${fmtDateRu(ex!.contractDate)}` : ''} ещё нет в реестре — похоже, это новый договор.`,
+        `Создать его по данным файла: ${ex!.supplierName}, ${fmtAmount(ex!.amount!)} ${ex!.currency}?`,
+        'Если он уже есть в таблице под другим номером — просто напишите этот номер.',
+      ].join('\n'), [[{ text: '➕ Создать договор из файла', callback_data: 'newc' }], [{ text: '✖ Отмена', callback_data: 'cancel' }]]);
+    }
+    const why = ex && may && missing.length ? `\nСоздать договор из файла нельзя: в файле не найдено — ${missing.join(', ')}.`
+      : ex && !may ? '\nНовый договор в реестр добавляет сотрудник с правом вести договоры.' : '';
+    return this.send(chatId, `Договор «${number}» не найден в реестре. Если он записан под другим номером — напишите номер так, как он в таблице.${why}`);
   }
 
   /** Карточка договора с расчётом и вариантами суммы. */
