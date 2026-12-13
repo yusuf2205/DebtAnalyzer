@@ -37,6 +37,12 @@ export class DriveDocsService {
     return { folderUrl: st.rootId ? DriveDocsService.folderUrl(st.rootId) : null, owner: st.owner ?? null, sent, pending };
   }
 
+  /** Папки поставщиков в Google Drive (id поставщика → ссылка) и корневая папка — для мини-приложения Telegram. */
+  async folders(): Promise<{ root: string | null; bySupplier: Map<string, string> }> {
+    const st = await this.state();
+    return { root: st.rootId ? DriveDocsService.folderUrl(st.rootId) : null, bySupplier: new Map(Object.entries(st.folders ?? {}).map(([k, v]) => [k, DriveDocsService.folderUrl(v)])) };
+  }
+
   /** Подключён ли Google с доступом к Drive (то же подключение, что для резервных копий). */
   async connected() { return !!(await this.backup.credential()); }
 

@@ -19,7 +19,8 @@ export function middleware(req: NextRequest) {
     "object-src 'none'",
     "base-uri 'self'",
     "form-action 'self'",
-    "frame-ancestors 'none'",
+    // мини-приложение Telegram (/tg) в веб-версии Telegram открывается во фрейме web.telegram.org
+    req.nextUrl.pathname === '/tg' || req.nextUrl.pathname.startsWith('/tg/') ? 'frame-ancestors https://web.telegram.org https://*.telegram.org' : "frame-ancestors 'none'",
     ...(dev ? [] : ['upgrade-insecure-requests']),
   ].join('; ');
 

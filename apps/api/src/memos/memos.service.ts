@@ -612,7 +612,7 @@ export class MemosService {
       else this.gidMiss.set(src.id, Date.now());
     }
     const base = `https://docs.google.com/spreadsheets/d/${src.spreadsheetId}/edit`;
-    return { row: c.sourceRow, sheet: src.sheetName, url: gid ? `${base}#gid=${gid}&range=A${c.sourceRow}` : base };
+    return { row: c.sourceRow, sheet: src.sheetName, url: gid ? `${base}#gid=${gid}&range=${c.sourceRow}:${c.sourceRow}` : base };
   }
 
   publicUrl(token: string) {

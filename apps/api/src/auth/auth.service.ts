@@ -92,12 +92,29 @@ export class AuthService implements OnApplicationBootstrap {
     if (weak) await this.audit.log({ userId: user.id, userEmail: email, action: 'auth.weak_password', entity: 'User', entityId: user.id, ip });
     await this.prisma.user.update({ where: { id: user.id }, data: { failedLogins: 0, lockedUntil: null, ...(weak ? { mustChangePassword: true } : {}) } });
     if (weak) user.mustChangePassword = true;
+    const { token, csrfToken, session } = await this.newSession(user.id, ip, userAgent, this.cfg.SESSION_TTL_HOURS);
+    await this.audit.log({ userId: user.id, userEmail: email, action: 'auth.login', entity: 'Session', entityId: session.id, ip });
+    return { token, expiresAt: session.expiresAt, user: await this.toAuthUser(user, session.id, csrfToken) };
+  }
+
+  private async newSession(userId: string, ip: string | null, userAgent: string | null, hours: number) {
     const token = randomBytes(32).toString('base64url');
     const csrfToken = randomBytes(24).toString('base64url');
     const session = await this.prisma.session.create({
-      data: { userId: user.id, tokenHash: sha256(token), csrfToken, ip, userAgent: userAgent?.slice(0, 300), expiresAt: new Date(Date.now() + this.cfg.SESSION_TTL_HOURS * 3600_000) },
+      data: { userId, tokenHash: sha256(token), csrfToken, ip, userAgent: userAgent?.slice(0, 300), expiresAt: new Date(Date.now() + hours * 3600_000) },
     });
-    await this.audit.log({ userId: user.id, userEmail: email, action: 'auth.login', entity: 'Session', entityId: session.id, ip });
+    return { token, csrfToken, session };
+  }
+
+  /**
+   * Вход в мини-приложение Telegram: подпись initData уже проверена (TgAppController), пользователь найден по привязке Telegram.
+   * Сессия короче обычной (12 ч) — мини-приложение каждый раз входит заново по подписи Telegram.
+   */
+  async loginTelegram(userId: string, telegramUserId: string, ip: string | null, userAgent: string | null) {
+    const user = await this.prisma.user.findUnique({ where: { id: userId }, include: { customRole: true } });
+    if (!user || !user.isActive) throw new UnauthorizedException('Пользователь отключён');
+    const { token, csrfToken, session } = await this.newSession(user.id, ip, userAgent, Math.min(12, this.cfg.SESSION_TTL_HOURS));
+    await this.audit.log({ userId: user.id, userEmail: user.email, action: 'auth.login', entity: 'Session', entityId: session.id, meta: { via: 'telegram-mini-app', telegramUserId }, ip });
     return { token, expiresAt: session.expiresAt, user: await this.toAuthUser(user, session.id, csrfToken) };
   }
 

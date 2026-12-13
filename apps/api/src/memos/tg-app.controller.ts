@@ -1,0 +1,187 @@
+import { Body, Controller, ForbiddenException, Get, HttpCode, Post, Put, Query, Req, UnauthorizedException } from '@nestjs/common';
+import { Throttle } from '@nestjs/throttler';
+import { createHmac, timingSafeEqual } from 'node:crypto';
+import type { Request } from 'express';
+import { z } from 'zod';
+import { DEFAULT_WEEK_BOUNDS, fuzzyFilter, validateBounds, weekOfDate, type WeekBounds } from '@pf/shared';
+import { AuthService } from '../auth/auth.service';
+import { ClientIp, CurrentUser, Public, RequirePermission } from '../auth/decorators';
+import type { AuthUser } from '../common/types';
+import { parse } from '../common/zod';
+import { loadConfig } from '../config';
+import { PrismaService } from '../prisma/prisma.service';
+import { DriveDocsService } from '../system/drive-docs.service';
+import { nextWeek, tashkentToday, weekLabel } from './doc-bot.service';
+import { MemosService } from './memos.service';
+
+/**
+ * Подпись initData мини-приложения Telegram (https://core.telegram.org/bots/webapps#validating-data-received-via-the-mini-app):
+ * secret = HMAC-SHA256(ключ «WebAppData», токен бота); hash = HMAC-SHA256(secret, строки «ключ=значение» по алфавиту через \n).
+ * Возвращает id пользователя Telegram или null (подпись неверна / данные старше maxAgeSec).
+ */
+export function verifyInitData(initData: string, botToken: string, maxAgeSec = 24 * 3600, now = Date.now()): { id: string; username: string | null } | null {
+  const p = new URLSearchParams(initData);
+  const hash = p.get('hash');
+  if (!hash || !/^[0-9a-f]{64}$/.test(hash)) return null;
+  p.delete('hash');
+  const check = [...p.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([k, v]) => `${k}=${v}`).join('\n');
+  const secret = createHmac('sha256', 'WebAppData').update(botToken).digest();
+  const calc = createHmac('sha256', secret).update(check).digest();
+  if (!timingSafeEqual(calc, Buffer.from(hash, 'hex'))) return null;
+  const at = Number(p.get('auth_date'));
+  if (!at || now / 1000 - at > maxAgeSec) return null;
+  try {
+    const u = JSON.parse(p.get('user') ?? 'null') as { id?: number; username?: string } | null;
+    return u?.id ? { id: String(u.id), username: u.username ?? null } : null;
+  } catch { return null; }
+}
+
+/**
+ * Мини-приложение Telegram (страница /tg): вход по подписи Telegram (без пароля — по привязке бота), сводка, поиск, долги,
+ * план недели, мои записки, папки поставщиков в Google Drive, «Исполнитель». Записки создаются обычным POST /api/memos.
+ */
+@Controller('tg')
+export class TgAppController {
+  constructor(private prisma: PrismaService, private auth: AuthService, private memos: MemosService, private drive: DriveDocsService) {}
+
+  @Public()
+  @Throttle({ default: { limit: 20, ttl: 60_000 } })
+  @Post('auth')
+  @HttpCode(200)
+  async login(@Body() body: unknown, @Req() req: Request, @ClientIp() ip: string | null) {
+    const { initData } = parse(z.object({ initData: z.string().min(10).max(4096) }), body);
+    const token = loadConfig().DOC_BOT_TOKEN;
+    if (!token) throw new UnauthorizedException('Бот не настроен');
+    const tg = verifyInitData(initData, token);
+    if (!tg) throw new UnauthorizedException('Откройте приложение из Telegram-бота');
+    const link = await this.prisma.telegramLink.findUnique({ where: { telegramUserId: BigInt(tg.id) } });
+    if (!link) throw new ForbiddenException({ message: 'Этот Telegram ещё не привязан. На сайте: «Служебные записки» → «Подключить Telegram».', code: 'NOT_LINKED' });
+    const r = await this.auth.loginTelegram(link.userId, tg.id, ip, req.headers['user-agent'] ?? null);
+    const u = r.user;
+    return { token: r.token, expiresAt: r.expiresAt, user: { id: u.id, email: u.email, name: u.name, role: u.role, customRole: u.customRole, permissions: u.permissions, mustChangePassword: u.mustChangePassword, csrfToken: u.csrfToken } };
+  }
+
+  private async bounds(): Promise<WeekBounds> {
+    const raw = (await this.prisma.appSetting.findUnique({ where: { key: 'weekBounds' } }))?.value as WeekBounds | undefined;
+    return raw && !validateBounds(raw) ? raw : DEFAULT_WEEK_BOUNDS;
+  }
+
+  /** Главный экран: долг по валютам, план этой недели, последние записки, запомненный «Исполнитель». */
+  @Get('home')
+  async home(@CurrentUser() u: AuthUser) {
+    const can = (p: string) => u.permissions.includes(p as never);
+    const out: Record<string, unknown> = { name: u.name, appUrl: this.memos.appUrl('/dashboard') };
+    if (can('contracts.view')) {
+      const list = (await this.memos.botSearch(null)).filter((c) => Number(c.debt) > 0);
+      const by = new Map<string, number>();
+      for (const c of list) by.set(c.currency, (by.get(c.currency) ?? 0) + Number(c.debt));
+      out.debt = { contracts: list.length, suppliers: new Set(list.map((c) => c.supplier.id)).size, totals: [...by].map(([currency, v]) => ({ currency, amount: v.toFixed(2) })) };
+    }
+    if (can('plans.view')) out.week = await this.weekData(false);
+    if (can('payments.view')) out.memos = (await this.memos.botMyMemos(u.id, 3)).map((m) => ({ ...m, memoDate: m.memoDate.toISOString().slice(0, 10) }));
+    out.executor = (await this.memos.executorChoices(u.id)).remembered;
+    return out;
+  }
+
+  private async weekData(next: boolean) {
+    const b = await this.bounds();
+    let w = weekOfDate(tashkentToday(), b);
+    if (next) w = nextWeek(w);
+    const plans = await this.memos.botWeek(w.year, w.month, w.week);
+    const by = new Map<string, number>();
+    for (const p of plans) by.set(p.currency, (by.get(p.currency) ?? 0) + Number(p.amount));
+    return { label: weekLabel(w, b), count: plans.length, totals: [...by].map(([currency, v]) => ({ currency, amount: v.toFixed(2) })), items: plans };
+  }
+
+  @Get('week')
+  @RequirePermission('plans.view')
+  week(@Query('next') next?: string) { return this.weekData(next === '1'); }
+
+  /** Поиск «как угодно» (Шариф стил = Sharif Steel = Ырфкша Ыеууд): сначала договоры с долгом. */
+  @Get('search')
+  @RequirePermission('contracts.view')
+  async search(@Query('q') q = '') {
+    const t = q.trim().slice(0, 100);
+    if (t.length < 2) return { total: 0, items: [] };
+    const all = (await this.memos.botSearch(t)).sort((a, b) => Number(Number(b.debt) > 0) - Number(Number(a.debt) > 0));
+    return { total: all.length, items: all.slice(0, 40).map((c) => ({ ...c, contractDate: c.contractDate?.toISOString().slice(0, 10) ?? null })) };
+  }
+
+  /** Долги по поставщикам (с поиском). */
+  @Get('debt')
+  @RequirePermission('contracts.view')
+  async debt(@Query('q') q = '') {
+    const list = (await this.memos.botSearch(q.trim().length >= 2 ? q.trim().slice(0, 100) : null)).filter((c) => Number(c.debt) > 0);
+    const sups = new Map<string, { id: string; name: string; contracts: number; totals: Map<string, number> }>();
+    const all = new Map<string, number>();
+    for (const c of list) {
+      const s = sups.get(c.supplier.id) ?? { id: c.supplier.id, name: c.supplier.name, contracts: 0, totals: new Map() };
+      s.contracts++; s.totals.set(c.currency, (s.totals.get(c.currency) ?? 0) + Number(c.debt)); sups.set(c.supplier.id, s);
+      all.set(c.currency, (all.get(c.currency) ?? 0) + Number(c.debt));
+    }
+    const fmt = (m: Map<string, number>) => [...m].map(([currency, v]) => ({ currency, amount: v.toFixed(2) }));
+    const rows = [...sups.values()].sort((a, b) => b.contracts - a.contracts).slice(0, 100).map((s) => ({ id: s.id, name: s.name, contracts: s.contracts, totals: fmt(s.totals) }));
+    return { contracts: list.length, totals: fmt(all), suppliers: rows };
+  }
+
+  @Get('memos')
+  @RequirePermission('payments.view')
+  async myMemos(@CurrentUser() u: AuthUser) {
+    return { items: (await this.memos.botMyMemos(u.id, 30)).map((m) => ({ ...m, memoDate: m.memoDate.toISOString().slice(0, 10) })) };
+  }
+
+  /** Папки поставщиков в Google Drive («Procurement Finance — договоры / Поставщик»): открываются прямо из Telegram. */
+  @Get('folders')
+  @RequirePermission('contracts.view')
+  async folders(@Query('q') q = '') {
+    const f = await this.drive.folders();
+    const ids = [...f.bySupplier.keys()];
+    const sups = await this.prisma.supplier.findMany({ where: { id: { in: ids } }, select: { id: true, name: true, taxId: true, aliases: { select: { alias: true } }, _count: { select: { contracts: true } } } });
+    let rows = sups.map((s) => ({ id: s.id, name: s.name, taxId: s.taxId, contracts: s._count.contracts, url: f.bySupplier.get(s.id)!, aliases: s.aliases.map((a) => a.alias) }));
+    rows = q.trim() ? fuzzyFilter(rows, q.trim().slice(0, 100), (r) => [r.name, r.taxId, ...r.aliases], { sort: true }) : rows.sort((a, b) => a.name.localeCompare(b.name, 'ru'));
+    return { root: f.root, connected: await this.drive.connected(), items: rows.map(({ aliases: _a, ...r }) => r) };
+  }
+
+  /** Папка поставщика договора (для карточки договора). */
+  @Get('folder')
+  @RequirePermission('contracts.view')
+  async folder(@Query('supplierId') supplierId = '') {
+    return { url: (await this.drive.folders()).bySupplier.get(supplierId) ?? null };
+  }
+
+  /** Срок оплаты после записки: эта/следующая/через неделю или дата → план (календарь и колонка недели в Google Таблице). */
+  @Get('plan-weeks')
+  @RequirePermission('plans.manage')
+  async planWeeks() {
+    const b = await this.bounds();
+    const w0 = weekOfDate(tashkentToday(), b), w1 = nextWeek(w0), w2 = nextWeek(w1);
+    return { weeks: [w0, w1, w2].map((w) => ({ ...w, label: weekLabel(w, b) })) };
+  }
+
+  @Post('plan')
+  @RequirePermission('plans.manage')
+  async plan(@CurrentUser() u: AuthUser, @Body() body: unknown) {
+    const d = parse(z.object({ contractId: z.string().uuid(), amount: z.string().regex(/^\d+(\.\d{1,2})?$/), note: z.string().trim().max(200).default(''),
+      date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(), week: z.object({ year: z.number().int(), month: z.number().int().min(1).max(12), week: z.number().int().min(1).max(4) }).optional() })
+      .refine((x) => !!x.date !== !!x.week, 'Укажите неделю или дату'), body);
+    const b = await this.bounds();
+    const w = d.week ?? weekOfDate(d.date!, b);
+    await this.memos.planPayment(d.contractId, w, d.amount, d.note, u.id, u.email);
+    return { label: weekLabel(w, b) };
+  }
+
+  @Get('executor')
+  @RequirePermission('payments.create')
+  async executor(@CurrentUser() u: AuthUser) {
+    const ch = await this.memos.executorChoices(u.id);
+    return { current: ch.remembered, choices: ch.list };
+  }
+
+  @Put('executor')
+  @RequirePermission('payments.create')
+  async setExecutor(@CurrentUser() u: AuthUser, @Body() body: unknown) {
+    const { name } = parse(z.object({ name: z.string().trim().min(1).max(100) }), body);
+    await this.memos.rememberExecutor(u.id, name);
+    return { current: name };
+  }
+}

@@ -561,7 +561,7 @@ describe('документы договоров в Google Drive, строка в
     const c1 = (await get(admin, `/api/contracts/${id}`)).body;
     expect(c1.driveConnected).toBe(true);
     expect(c1.documents.every((d: any) => /^https:\/\/drive\.google\.com\/file\/d\/FILE\d+\/view$/.test(d.driveUrl))).toBe(true);
-    expect(c1.sheet).toEqual({ row: 714, sheet: sheetName, url: `https://docs.google.com/spreadsheets/d/${src.spreadsheetId}/edit#gid=1647756487&range=A714` });
+    expect(c1.sheet).toEqual({ row: 714, sheet: sheetName, url: `https://docs.google.com/spreadsheets/d/${src.spreadsheetId}/edit#gid=1647756487&range=714:714` });
     expect((await prisma.googleSource.findUniqueOrThrow({ where: { id: src.id } })).sheetGid).toBe('1647756487');
   });
 
@@ -574,7 +574,7 @@ describe('документы договоров в Google Drive, строка в
       const batch = await prisma.importBatch.create({ data: { status: 'COMMITTED', committedAt: new Date(), sheetName: 'Склад', filename: 'gs2', fileSha256: uniq(), filePath: '', createdById: rootUser.id, sourceId: second.id } });
       const id = await contract(`T2-${uniq()}`, '500', '0');
       await prisma.contract.update({ where: { id }, data: { sourceRow: 9, sourceBatchId: batch.id } });
-      expect((await get(admin, `/api/contracts/${id}`)).body.sheet).toEqual({ row: 9, sheet: 'Склад', url: `https://docs.google.com/spreadsheets/d/${sid}/edit#gid=42&range=A9` });
+      expect((await get(admin, `/api/contracts/${id}`)).body.sheet).toEqual({ row: 9, sheet: 'Склад', url: `https://docs.google.com/spreadsheets/d/${sid}/edit#gid=42&range=9:9` });
 
       // Статус для администратора: где лежат копии договоров, резервные копии; менеджеру — без папок
       const st = (await get(admin, '/api/google/status')).body;
@@ -900,6 +900,73 @@ describe('бот документов', () => {
     expect(texts().at(-1)).not.toMatch(/Создать из файла нельзя/);
   });
 
+  it('мини-приложение Telegram: вход по подписи initData (без пароля), сводка, поиск, папки Drive, «Исполнитель»; /app — кнопка приложения', async () => {
+    const { verifyInitData } = await import('../src/memos/tg-app.controller');
+    const { createHmac } = await import('node:crypto');
+    const sign = (fields: Record<string, string>, token = 'DOCTOKEN') => {
+      const check = Object.keys(fields).sort().map((k) => `${k}=${fields[k]}`).join('\n');
+      const hash = createHmac('sha256', createHmac('sha256', 'WebAppData').update(token).digest()).update(check).digest('hex');
+      return new URLSearchParams({ ...fields, hash }).toString();
+    };
+    const now = String(Math.floor(Date.now() / 1000));
+    const good = sign({ auth_date: now, query_id: 'AAE', user: JSON.stringify({ id: chat, first_name: 'T', username: 'tester' }) });
+    expect(verifyInitData(good, 'DOCTOKEN')).toEqual({ id: String(chat), username: 'tester' });
+    expect(verifyInitData(good, 'OTHER')).toBeNull();                                                          // чужой бот
+    expect(verifyInitData(good.replace('tester', 'hacker'), 'DOCTOKEN')).toBeNull();                          // подменили данные
+    expect(verifyInitData(sign({ auth_date: String(Math.floor(Date.now() / 1000) - 3 * 86400), user: JSON.stringify({ id: chat }) }), 'DOCTOKEN')).toBeNull();   // старая подпись
+
+    const anon = () => request(app.getHttpServer());
+    expect((await anon().post('/api/tg/auth').send({ initData: good.replace('tester', 'hacker') })).status).toBe(401);
+    const stranger = await anon().post('/api/tg/auth').send({ initData: sign({ auth_date: now, user: JSON.stringify({ id: 999000111 }) }) });
+    expect(stranger.status).toBe(403);
+    expect(stranger.body.code).toBe('NOT_LINKED');
+    const a = await anon().post('/api/tg/auth').send({ initData: good });
+    expect(a.status, JSON.stringify(a.body)).toBe(200);
+    expect(a.body.user).toMatchObject({ name: 'Адилов Юсуф' });
+    const tok = a.body.token as string, csrf = a.body.user.csrfToken as string;
+    const g = (u: string) => anon().get(u).set('authorization', `Bearer ${tok}`);
+    expect((await anon().get('/api/tg/home')).status).toBe(401);
+    expect((await anon().get('/api/tg/home').set('authorization', 'Bearer xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx')).status).toBe(401);
+
+    const home = await g('/api/tg/home');
+    expect(home.status, JSON.stringify(home.body)).toBe(200);
+    expect(home.body).toMatchObject({ name: 'Адилов Юсуф', appUrl: 'https://pf.example.test/dashboard' });
+    expect(home.body.debt.totals.length).toBeGreaterThan(0);
+
+    // Поиск «как угодно» и папка поставщика в Google Drive
+    const lt = uniq().replace(/\d/g, (d) => 'kmnprstvxz'[Number(d)]!);
+    const sup = await post(admin, '/api/suppliers').send({ name: `"MINIAPP STEEL ${lt}" MCHJ` });
+    const c = await post(admin, '/api/contracts').send({ supplierId: sup.body.id, number: `MA-${lt}`, project: '1', amount: '1000', currency: 'UZS', openingPaid: '0' });
+    expect(c.status).toBe(201);
+    const s = await g(`/api/tg/search?q=${encodeURIComponent(`Миниапп стил ${lt}`)}`);
+    expect(s.body.items.map((x: any) => x.id)).toEqual([c.body.id]);
+    const prev = await prisma.appSetting.findUnique({ where: { key: 'driveDocs' } });
+    await prisma.appSetting.upsert({ where: { key: 'driveDocs' }, create: { key: 'driveDocs', value: { rootId: 'ROOT1', folders: { [sup.body.id]: 'FOLDER1' } } }, update: { value: { ...((prev?.value as object) ?? {}), folders: { ...(((prev?.value as any)?.folders) ?? {}), [sup.body.id]: 'FOLDER1' } } } });
+    try {
+      const f = await g(`/api/tg/folders?q=${encodeURIComponent(`miniapp ${lt}`)}`);
+      expect(f.body.items).toEqual([expect.objectContaining({ id: sup.body.id, url: 'https://drive.google.com/drive/folders/FOLDER1', contracts: 1 })]);
+      expect((await g(`/api/tg/folder?supplierId=${sup.body.id}`)).body.url).toBe('https://drive.google.com/drive/folders/FOLDER1');
+    } finally {
+      if (prev) await prisma.appSetting.update({ where: { key: 'driveDocs' }, data: { value: prev.value as object } }); else await prisma.appSetting.delete({ where: { key: 'driveDocs' } });
+    }
+    // Расчёт записки и договор — обычными API сайта по той же сессии
+    expect((await g(`/api/memos/suggest?contractId=${c.body.id}`)).body.remaining).toBe('1000.00');
+    expect((await g(`/api/contracts/${c.body.id}`)).status).toBe(200);
+    // «Исполнитель»: изменение — с CSRF-токеном
+    expect((await anon().put('/api/tg/executor').set('authorization', `Bearer ${tok}`).send({ name: 'Тест' })).status).toBe(403);
+    expect((await anon().put('/api/tg/executor').set('authorization', `Bearer ${tok}`).set('x-csrf-token', csrf).send({ name: 'Юсуф' })).body).toEqual({ current: 'Юсуф' });
+    expect((await g('/api/tg/executor')).body.current).toBe('Юсуф');
+    expect((await g('/api/tg/plan-weeks')).body.weeks).toHaveLength(3);
+    expect((await g('/api/tg/week')).status).toBe(200);
+    expect((await g('/api/tg/debt')).status).toBe(200);
+    expect((await g('/api/tg/memos')).status).toBe(200);
+
+    // Бот: /app — кнопка мини-приложения
+    calls.length = 0;
+    await (await bot()).handle(msg({ text: '/app' }));
+    expect(lastBody().reply_markup.inline_keyboard[0][0]).toEqual({ text: '📱 Открыть приложение', web_app: { url: 'https://pf.example.test/tg' } });
+  });
+
   it('команды: /find, /debt, /week, /memos и кнопка «📝 Записка» из поиска; меню команд в Telegram', async () => {
     const { DocBotService, BOT_COMMANDS } = await import('../src/memos/doc-bot.service');
     const bot = app.get(DocBotService);
@@ -907,7 +974,7 @@ describe('бот документов', () => {
     const a = await contract(`FIND-${tag}-1`, '1000', '400', '301000111');
     const b = await contract(`FIND-${tag}-2`, '2000', '2000');
     await prisma.contract.update({ where: { id: a }, data: { goods: `Арматура ${tag}` } });
-    expect(BOT_COMMANDS.map((c) => c.command)).toEqual(['find', 'debt', 'week', 'memos', 'me', 'exec', 'cancel', 'help']);
+    expect(BOT_COMMANDS.map((c) => c.command)).toEqual(['app', 'find', 'debt', 'week', 'memos', 'me', 'exec', 'cancel', 'help']);
 
     calls.length = 0;
     await bot.handle(msg({ text: `/find FIND-${tag}` }));

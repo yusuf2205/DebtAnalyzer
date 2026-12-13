@@ -13,8 +13,8 @@ export default {
   // Браузер ходит только на свой origin; /api проксируется на backend — cookie same-site, CORS не нужен.
   async rewrites() { return [{ source: '/api/:path*', destination: `${API}/api/:path*` }]; },
   async headers() {
-    return [{ source: '/(.*)', headers: [
-      { key: 'X-Frame-Options', value: 'DENY' },
+    // /tg — мини-приложение Telegram: в веб-версии Telegram открывается во фрейме (разрешено только telegram.org — см. middleware)
+    return [{ source: '/((?!tg$|tg/).*)', headers: [{ key: 'X-Frame-Options', value: 'DENY' }] }, { source: '/(.*)', headers: [
       { key: 'X-Content-Type-Options', value: 'nosniff' },
       { key: 'Referrer-Policy', value: 'same-origin' },
       { key: 'Permissions-Policy', value: 'camera=(), microphone=(), geolocation=(), payment=()' },

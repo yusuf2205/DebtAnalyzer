@@ -8,7 +8,7 @@ export const SPLASH_KEY = 'pf-splash-v1';
  * Скрипт в <head>, выполняется до первой отрисовки: выбирает тему (чтобы заставка не мигала чужим цветом)
  * и решает, показывать ли заставку: при каждой загрузке и обновлении страницы (кроме «уменьшения анимаций» в системе).
  */
-export const SPLASH_BOOT_SCRIPT = `(function(){var d=document.documentElement;try{var t=localStorage.getItem('pf-theme');if(t==='dark')d.classList.add('dark');else if(t==='light')d.classList.add('light');var rm=window.matchMedia&&window.matchMedia('(prefers-reduced-motion: reduce)').matches;d.dataset.splash=rm?'off':'on';}catch(e){d.dataset.splash='off';}})();`;
+export const SPLASH_BOOT_SCRIPT = `(function(){var d=document.documentElement;try{var t=localStorage.getItem('pf-theme');if(t==='dark')d.classList.add('dark');else if(t==='light')d.classList.add('light');var rm=window.matchMedia&&window.matchMedia('(prefers-reduced-motion: reduce)').matches;d.dataset.splash=(rm||location.pathname.indexOf('/tg')===0)?'off':'on';}catch(e){d.dataset.splash='off';}})();`;
 
 /**
  * Заставка при входе на сайт: знак на весь экран (две «руки» сближаются и смыкаются), затем он поворачивается и

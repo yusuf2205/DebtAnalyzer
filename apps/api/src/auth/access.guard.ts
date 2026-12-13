@@ -24,7 +24,9 @@ export class AccessGuard implements CanActivate {
     const handlers = [ctx.getHandler(), ctx.getClass()];
     if (this.reflector.getAllAndOverride<boolean>(IS_PUBLIC, handlers)) return true;
     const req = ctx.switchToHttp().getRequest<AuthedRequest>();
-    const token = (req as any).cookies?.[sessionCookieName()] as string | undefined;
+    // Cookie (сайт) или «Authorization: Bearer» (мини-приложение Telegram: в веб-версии Telegram оно во фрейме, где cookie сайта не отправляются)
+    const bearer = /^Bearer ([A-Za-z0-9_-]{20,100})$/.exec(String(req.headers.authorization ?? ''))?.[1];
+    const token = bearer ?? ((req as any).cookies?.[sessionCookieName()] as string | undefined);
     const user = token ? await this.auth.validate(token) : null;
     if (!user) throw new UnauthorizedException('Требуется вход в систему');
     if (!SAFE.has(req.method)) {

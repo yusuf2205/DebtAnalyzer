@@ -6,7 +6,7 @@ import { api, ApiError, setCsrf, type Me } from './api';
 
 interface Ctx { me: Me | null; loading: boolean; can: (p: Permission) => boolean; logout: () => Promise<void>; refresh: () => Promise<void> }
 /** Страницы без входа: вход и «Установить приложение» (ссылку можно переслать сотруднику до первого входа). */
-const PUBLIC_PATHS = ['/login', '/install'];
+const PUBLIC_PATHS = ['/login', '/install', '/tg'];   // /tg — мини-приложение Telegram, входит само по подписи Telegram
 const SessionCtx = createContext<Ctx>(null as unknown as Ctx);
 export const useSession = () => useContext(SessionCtx);
 

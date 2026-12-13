@@ -17,7 +17,7 @@ type TgMessage = {
   photo?: { file_id: string; file_size?: number; width: number; height: number }[];
 };
 type TgUpdate = { update_id: number; message?: TgMessage; callback_query?: { id: string; from: TgUser; data?: string; message?: TgMessage } };
-type Button = { text: string; callback_data: string };
+type Button = { text: string; callback_data: string } | { text: string; web_app: { url: string } };
 
 /** Черновик в диалоге: найденные договоры, выбранный договор, данные из файла, ожидание своего ввода. */
 interface ChatState {
@@ -53,6 +53,8 @@ const KINDS: Record<string, { kind: FileKind; name: string }> = {
   pdf: { kind: 'pdf', name: 'pdf' }, docx: { kind: 'docx', name: 'docx' }, jpg: { kind: 'image', name: 'jpg' }, jpeg: { kind: 'image', name: 'jpg' }, png: { kind: 'image', name: 'png' },
 };
 const HELP = [
+  '📱 /app — приложение: поиск, долги, план недели, записки, папки Google Drive (или кнопка «Приложение» слева от поля ввода).',
+  '',
   'Пришлите договор (PDF, Word .docx или фото/скан) — я найду его в реестре, посчитаю, сколько платить, и подготовлю служебную записку на оплату.',
   'Можно просто написать номер договора, например: 1241Ш',
   '',
@@ -68,6 +70,7 @@ const HELP = [
 
 /** Меню команд в Telegram (кнопка «Меню» рядом с полем ввода). */
 export const BOT_COMMANDS = [
+  { command: 'app', description: 'Открыть приложение (поиск, долги, папки Drive)' },
   { command: 'find', description: 'Найти договор: номер, поставщик, ИНН, товар' },
   { command: 'debt', description: 'Долг поставщику (без названия — общий)' },
   { command: 'week', description: 'Платежи по плану на эту неделю' },
@@ -79,7 +82,7 @@ export const BOT_COMMANDS = [
 ];
 const MONTHS_GEN = ['января', 'февраля', 'марта', 'апреля', 'мая', 'июня', 'июля', 'августа', 'сентября', 'октября', 'ноября', 'декабря'];
 const MEMO_STATUS: Record<string, string> = { ACTIVE: 'действует', CANCELLED: 'отменена' };
-const tashkentToday = () => new Intl.DateTimeFormat('en-CA', { timeZone: process.env.APP_TZ || 'Asia/Tashkent', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+export const tashkentToday = () => new Intl.DateTimeFormat('en-CA', { timeZone: process.env.APP_TZ || 'Asia/Tashkent', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
 type BotUser = { id: string; email: string; name: string; permissions: readonly string[] };
 
 /**
@@ -96,6 +99,8 @@ export class DocBotService {
   private cfg(): Config { return loadConfig(); }
   private base() { const c = this.cfg(); return `${(c.NODE_ENV === 'test' && c.DOC_BOT_API_BASE) || 'https://api.telegram.org'}`; }
   configured() { return !!this.cfg().DOC_BOT_TOKEN; }
+  /** Адрес мини-приложения (только https — иначе Telegram его не откроет). */
+  appUrl(): string | null { const u = this.memos.appUrl('/tg'); return u && u.startsWith('https://') ? u : null; }
 
   /**
    * Запрос к Telegram с повтором при сетевом сбое («fetch failed», обрыв соединения): разовый обрыв не должен
@@ -153,6 +158,9 @@ export class DocBotService {
     this.log.log('бот документов запущен');
     try { await this.api('deleteWebhook', { drop_pending_updates: false }); } catch (e) { this.log.warn((e as Error).message); }
     try { await this.api('setMyCommands', { commands: BOT_COMMANDS }); } catch (e) { this.log.warn((e as Error).message); }
+    // Кнопка «Приложение» слева от поля ввода — мини-приложение /tg (Telegram открывает только https)
+    const app = this.appUrl();
+    if (app) { try { await this.api('setChatMenuButton', { menu_button: { type: 'web_app', text: 'Приложение', web_app: { url: app } } }); } catch (e) { this.log.warn((e as Error).message); } }
     while (!this.stopped) {
       try { await this.pollOnce(25); }
       catch (e) { this.log.warn((e as Error).message); await new Promise((r) => setTimeout(r, 5000)); }
@@ -212,7 +220,11 @@ export class DocBotService {
     try {
       if (cq?.data) return await this.onButton(chatId, user, cq.data);
       if (u.message?.document || u.message?.photo) return await this.onFile(chatId, user, u.message);
-      if (text === '/start' || text === '/help') return await this.send(chatId, `Здравствуйте, ${user.name}!\n${HELP}`);
+      if (text === '/start' || text === '/help') return await this.send(chatId, `Здравствуйте, ${user.name}!\n${HELP}`, this.appUrl() ? [[{ text: '📱 Открыть приложение', web_app: { url: this.appUrl()! } }]] : undefined);
+      if (/^\/app(?:@\w+)?$/i.test(text)) {
+        const app = this.appUrl();
+        return await this.send(chatId, app ? '📱 Приложение: поиск договоров, долги, план недели, мои записки, папки поставщиков в Google Drive, «Исполнитель».' : 'Приложение недоступно: на сервере не задан адрес сайта (APP_BASE_URL с https).', app ? [[{ text: '📱 Открыть приложение', web_app: { url: app } }]] : undefined);
+      }
       if (text === '/cancel') { await this.setState(chatId, { step: 'idle' }); return await this.send(chatId, 'Отменено.'); }
       const cmd = /^\/(find|debt|week|memos)(?:@\w+)?(?:\s+([\s\S]*))?$/i.exec(text);
       if (cmd) return await this.command(chatId, user, cmd[1]!.toLowerCase(), (cmd[2] ?? '').trim());
@@ -726,11 +738,11 @@ export function memoReport(d: MemoDetails, addedLine: number | null, printUrl: s
 const dec0 = (s: string) => Number(s) === 0;
 
 /** Следующая неделя месяца (после W4 — W1 следующего месяца). */
-function nextWeek(w: { year: number; month: number; week: Week }): { year: number; month: number; week: Week } {
+export function nextWeek(w: { year: number; month: number; week: Week }): { year: number; month: number; week: Week } {
   return w.week < 4 ? { ...w, week: (w.week + 1) as Week } : w.month < 12 ? { year: w.year, month: w.month + 1, week: 1 } : { year: w.year + 1, month: 1, week: 1 };
 }
 /** «W2 декабря (08.12–14.12)». */
-function weekLabel(w: { year: number; month: number; week: number }, b: WeekBounds): string {
+export function weekLabel(w: { year: number; month: number; week: number }, b: WeekBounds): string {
   const r = weekRange(w.year, w.month, w.week as Week, b);
   const mm = String(w.month).padStart(2, '0'), dd = (n: number) => String(n).padStart(2, '0');
   return `W${w.week} ${MONTHS_GEN[w.month - 1]} (${dd(r.from)}.${mm}–${dd(r.to)}.${mm})`;

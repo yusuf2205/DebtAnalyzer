@@ -2,6 +2,9 @@ export interface Me { id: string; email: string; name: string; role: 'SUPER_ADMI
 
 let csrf = '';
 export const setCsrf = (t: string) => { csrf = t; };
+/** Мини-приложение Telegram: сессия передаётся заголовком (во фрейме веб-версии Telegram cookie сайта не отправляются). */
+let bearer = '';
+export const setBearer = (t: string) => { bearer = t; };
 
 export class ApiError extends Error {
   constructor(public status: number, message: string, public code?: string) { super(message); }
@@ -11,7 +14,7 @@ export async function api<T = any>(method: string, url: string, body?: unknown):
   const isForm = typeof FormData !== 'undefined' && body instanceof FormData;
   const res = await fetch(`/api${url}`, {
     method, credentials: 'same-origin',
-    headers: { ...(method !== 'GET' && csrf ? { 'x-csrf-token': csrf } : {}), ...(body && !isForm ? { 'content-type': 'application/json' } : {}) },
+    headers: { ...(bearer ? { authorization: `Bearer ${bearer}` } : {}), ...(method !== 'GET' && csrf ? { 'x-csrf-token': csrf } : {}), ...(body && !isForm ? { 'content-type': 'application/json' } : {}) },
     body: body ? (isForm ? (body as FormData) : JSON.stringify(body)) : undefined,
   });
   if (res.status === 204) return undefined as T;
