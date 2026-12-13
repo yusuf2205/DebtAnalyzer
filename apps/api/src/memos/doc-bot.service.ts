@@ -21,7 +21,7 @@ type Button = { text: string; callback_data: string };
 
 /** Черновик в диалоге: найденные договоры, выбранный договор, данные из файла, ожидание своего ввода. */
 interface ChatState {
-  step: 'idle' | 'pick' | 'choose' | 'custom' | 'notfound' | 'c_project' | 'p_name' | 'p_phone' | 'p_start';
+  step: 'idle' | 'pick' | 'choose' | 'custom' | 'notfound' | 'c_project' | 'c_exec' | 'plan' | 'plan_date' | 'p_name' | 'p_phone' | 'p_start';
   /** Выбор суммы, отложенный до заполнения данных сотрудника (ФИО, телефон, номер записки) */
   pendingChoice?: MemoChoice | null;
   candidates?: string[];
@@ -39,6 +39,12 @@ interface ChatState {
   manual?: boolean;
   /** Договор найден по прошлому выбору */
   remembered?: boolean;
+  /** Создание договора: ответ про «№ Заказа/Проект» и варианты «Исполнителя» */
+  pendingProject?: string | null;
+  execList?: string[];
+  /** Срок оплаты по записке: что планировать и предложенные недели */
+  planFor?: { contractId: string; amount: string; currency: string; memoNumber: string } | null;
+  planWeeks?: { year: number; month: number; week: number }[];
 }
 
 const KINDS: Record<string, { kind: FileKind; name: string }> = {
@@ -273,7 +279,14 @@ export class DocBotService {
   private async onText(chatId: number, user: { id: string; email: string; name: string; permissions: readonly string[] }, text: string) {
     const st = await this.state(chatId);
     if (st.step === 'custom' && st.contractId) return this.createMemo(chatId, user, st, { custom: text });
-    if (st.step === 'c_project' && st.extracted && !text.startsWith('/')) return this.createFromFile(chatId, user, st, text);
+    if (st.step === 'c_project' && st.extracted && !text.startsWith('/')) return this.askExecutor(chatId, user.id, st, text);
+    if (st.step === 'c_exec' && st.extracted && !text.startsWith('/')) return this.createFromFile(chatId, user, st, st.pendingProject ?? null, text);
+    // Срок оплаты: дата «25.12.2026» / «25.12» — в план; иначе это уже новый запрос (номер договора и т. п.)
+    if ((st.step === 'plan' || st.step === 'plan_date') && st.planFor) {
+      const d = parseDayRu(text);
+      if (d) return this.planAt(chatId, user, st, weekOfDate(d, await this.bounds()));
+      if (st.step === 'plan_date') return this.send(chatId, 'Напишите дату оплаты, например 25.12.2026, или нажмите «Не планировать».');
+    }
     if (text === '/me') return this.askProfile(chatId, user.id, { step: 'idle' }, true);
     if (st.step === 'p_name' || st.step === 'p_phone' || st.step === 'p_start') {
       if (text.startsWith('/')) { await this.setState(chatId, { step: 'idle' }); return this.send(chatId, HELP); }
@@ -339,12 +352,38 @@ export class DocBotService {
   }
 
   /** Создание договора из файла (после вопроса про «№ Заказа/Проект»). */
-  private async createFromFile(chatId: number, user: { id: string; email: string; permissions: readonly string[] }, st: ChatState, project: string | null) {
+  /** Перед созданием договора — «Исполнитель» (ответственный; колонка «Исполнитель» в Google Таблице). */
+  private async askExecutor(chatId: number, userId: string, st: ChatState, project: string | null) {
+    const ch = await this.memos.executorChoices(userId);
+    await this.setState(chatId, { ...st, step: 'c_exec', pendingProject: project?.trim().slice(0, 300) || null, execList: ch.list });
+    const buttons: Button[][] = ch.list.map((n, i) => [{ text: `${n === ch.suggested ? '✅ ' : ''}${n.slice(0, 40)}`, callback_data: `exe:${i}` }]);
+    buttons.push([{ text: 'Пропустить', callback_data: 'nexe' }], [{ text: '✖ Отмена', callback_data: 'cancel' }]);
+    return this.send(chatId, `Кто «Исполнитель» (ответственный) по ${st.extracted?.specNo ? `спецификации №${st.extracted.specNo}` : `договору №${st.extracted?.contractNumber ?? ''}`}? Выберите или напишите имя${ch.suggested ? ` (в прошлый раз: ${ch.suggested})` : ''}.`, buttons);
+  }
+
+  /** Создание договора из файла (после вопросов про «№ Заказа/Проект» и «Исполнителя»). */
+  private async createFromFile(chatId: number, user: { id: string; email: string; permissions: readonly string[] }, st: ChatState, project: string | null, executor: string | null) {
     if (!user.permissions.includes('contracts.manage')) return this.send(chatId, 'Нет права создавать договоры.');
     const orderNo = project?.trim().slice(0, 300) || null;
-    const c = await this.memos.createContractFromExtract({ ...st.extracted!, orderNo }, user.id, user.email, st.supplierHint);
-    await this.send(chatId, `${st.extracted!.specNo ? '' : 'Договор №'}${shownContractNo(c.number)} — создан в реестре${orderNo ? `, заказ/проект: ${orderNo}` : ''}. Он появится и в Google Таблице — новой строкой после последнего договора.`);
-    return this.choose(chatId, { ...st, step: 'idle', contractId: c.id, supplierHint: null }, user.id);
+    const exec = executor?.trim().slice(0, 100) || null;
+    if (exec) await this.memos.rememberExecutor(user.id, exec);
+    const c = await this.memos.createContractFromExtract({ ...st.extracted!, orderNo }, user.id, user.email, st.supplierHint, exec);
+    await this.send(chatId, `${st.extracted!.specNo ? '' : 'Договор №'}${shownContractNo(c.number)} — создан в реестре${orderNo ? `, заказ/проект: ${orderNo}` : ''}${exec ? `, исполнитель: ${exec}` : ''}. Он появится и в Google Таблице — новой строкой после последнего договора.`);
+    return this.choose(chatId, { ...st, step: 'idle', contractId: c.id, supplierHint: null, pendingProject: null, execList: undefined }, user.id);
+  }
+
+  private async bounds(): Promise<WeekBounds> {
+    const raw = (await this.prisma.appSetting.findUnique({ where: { key: 'weekBounds' } }))?.value as WeekBounds | undefined;
+    return raw && !validateBounds(raw) ? raw : DEFAULT_WEEK_BOUNDS;
+  }
+
+  /** Записывает срок оплаты в план (неделя месяца) — в Google Таблице это колонка недели. */
+  private async planAt(chatId: number, user: { id: string; email: string; permissions: readonly string[] }, st: ChatState, w: { year: number; month: number; week: number }) {
+    if (!user.permissions.includes('plans.manage')) return this.send(chatId, 'У вашей роли нет права планировать платежи.');
+    const f = st.planFor!;
+    await this.memos.planPayment(f.contractId, w, f.amount, `Служебная записка ${f.memoNumber}`, user.id, user.email);
+    await this.setState(chatId, { step: 'idle', appendTo: st.appendTo ?? null, appendNumber: st.appendNumber ?? null });
+    return this.send(chatId, `📅 Оплата запланирована: ${weekLabel(w, await this.bounds())} — ${fmtAmount(f.amount)} ${f.currency}.\nВ календаре платежей и в Google Таблице — в колонке этой недели.`);
   }
 
   /** Карточка договора с расчётом и вариантами суммы. */
@@ -401,12 +440,26 @@ export class DocBotService {
     if (data === 'newc' && (st.step === 'notfound' || st.step === 'pick') && st.extracted) {
       if (!user.permissions.includes('contracts.manage')) return this.send(chatId, 'Нет права создавать договоры.');
       // Перед созданием — «№ Заказа/Проект» (в файле его обычно нет, а в реестре это отдельная колонка)
-      if (st.extracted.orderNo) return this.createFromFile(chatId, user, st, st.extracted.orderNo);
+      if (st.extracted.orderNo) return this.askExecutor(chatId, user.id, st, st.extracted.orderNo);
       await this.setState(chatId, { ...st, step: 'c_project' });
       return this.send(chatId, `Какой «№ Заказа/Проект» указать для ${st.extracted.specNo ? `спецификации №${st.extracted.specNo} к договору` : 'договора'} №${st.extracted.contractNumber ?? ''}? Напишите номер заказа или проект (например: Завод учун или 10260274/6).`,
         [[{ text: 'Пропустить', callback_data: 'nproj' }], [{ text: '✖ Отмена', callback_data: 'cancel' }]]);
     }
-    if (data === 'nproj' && st.step === 'c_project' && st.extracted) return this.createFromFile(chatId, user, st, null);
+    if (data === 'nproj' && st.step === 'c_project' && st.extracted) return this.askExecutor(chatId, user.id, st, null);
+    if (data.startsWith('exe:') && st.step === 'c_exec' && st.extracted) {
+      const name = st.execList?.[Number(data.slice(4))];
+      if (!name) return this.send(chatId, 'Список устарел — напишите имя исполнителя сообщением.');
+      return this.createFromFile(chatId, user, st, st.pendingProject ?? null, name);
+    }
+    if (data === 'nexe' && st.step === 'c_exec' && st.extracted) return this.createFromFile(chatId, user, st, st.pendingProject ?? null, null);
+    if (data.startsWith('plan:') && (st.step === 'plan' || st.step === 'plan_date') && st.planFor) {
+      const k = data.slice(5);
+      if (k === 'no') { await this.setState(chatId, { step: 'idle', appendTo: st.appendTo ?? null, appendNumber: st.appendNumber ?? null }); return this.send(chatId, 'Хорошо, срок оплаты не планирую. Его можно поставить позже в «Календаре платежей».'); }
+      if (k === 'date') { await this.setState(chatId, { ...st, step: 'plan_date' }); return this.send(chatId, 'Напишите дату оплаты, например 25.12.2026.'); }
+      const w = st.planWeeks?.[Number(k)];
+      if (!w) return this.send(chatId, 'Эта кнопка уже не действует.');
+      return this.planAt(chatId, user, st, w);
+    }
     if (data.startsWith('memo:')) {
       const id = data.slice(5);
       if (!/^[0-9a-f-]{36}$/i.test(id)) return;
@@ -563,7 +616,19 @@ export class DocBotService {
     const total = d.totals.map((t) => `${fmtAmount(t.amount)} ${t.currency}`).join(' + ');
     await this.sendPdf(chatId, buf, filename, `Служебная записка ${memo.number}${d.rows.length > 1 ? ` (договоров: ${d.rows.length})` : ''}: ${total}`);
     const buttons: Button[][] = d.rows.length < MEMO_MAX_LINES ? [[{ text: `➕ Добавить ещё договор в ${memo.number}`, callback_data: `add:${memo.id}` }]] : [];
-    return this.send(chatId, memoReport(d, memo.addedLine, this.memos.publicUrl(memo.viewToken)), buttons.length ? buttons : undefined);
+    let text = memoReport(d, memo.addedLine, this.memos.publicUrl(memo.viewToken));
+    // Срок оплаты: неделя попадёт в календарь платежей и в колонку недели Google Таблицы
+    const line = d.rows.find((r) => r.position === (memo.addedLine ?? 1)) ?? d.rows[0];
+    if (line && (user as { permissions?: readonly string[] }).permissions?.includes('plans.manage')) {
+      const b = await this.bounds();
+      const w0 = weekOfDate(tashkentToday(), b), w1 = nextWeek(w0), w2 = nextWeek(w1);
+      const weeks = [w0, w1, w2];
+      await this.setState(chatId, { step: 'plan', planFor: { contractId: line.contractId, amount: line.amount, currency: line.currency, memoNumber: memo.number }, planWeeks: weeks, appendTo: null, appendNumber: null });
+      text += `\n\n📅 Когда должна пройти оплата ${fmtAmount(line.amount)} ${line.currency}? Неделя попадёт в календарь платежей и в Google Таблицу. Можно написать дату, например 25.12.2026.`;
+      buttons.push(...[['Эта неделя', w0], ['Следующая неделя', w1], ['Через неделю', w2]].map(([t, w], i) => [{ text: `${t as string}: ${weekLabel(w as { year: number; month: number; week: Week }, b)}`, callback_data: `plan:${i}` }]),
+        [{ text: '📆 Другая дата', callback_data: 'plan:date' }, { text: 'Не планировать', callback_data: 'plan:no' }]);
+    }
+    return this.send(chatId, text, buttons.length ? buttons : undefined);
   }
 }
 
@@ -598,3 +663,26 @@ export function memoReport(d: MemoDetails, addedLine: number | null, printUrl: s
 }
 
 const dec0 = (s: string) => Number(s) === 0;
+
+/** Следующая неделя месяца (после W4 — W1 следующего месяца). */
+function nextWeek(w: { year: number; month: number; week: Week }): { year: number; month: number; week: Week } {
+  return w.week < 4 ? { ...w, week: (w.week + 1) as Week } : w.month < 12 ? { year: w.year, month: w.month + 1, week: 1 } : { year: w.year + 1, month: 1, week: 1 };
+}
+/** «W2 декабря (08.12–14.12)». */
+function weekLabel(w: { year: number; month: number; week: number }, b: WeekBounds): string {
+  const r = weekRange(w.year, w.month, w.week as Week, b);
+  const mm = String(w.month).padStart(2, '0'), dd = (n: number) => String(n).padStart(2, '0');
+  return `W${w.week} ${MONTHS_GEN[w.month - 1]} (${dd(r.from)}.${mm}–${dd(r.to)}.${mm})`;
+}
+/** «25.12.2026», «25.12.26», «25.12» (текущий год, а если дата уже прошла — следующий) → YYYY-MM-DD. */
+export function parseDayRu(text: string, today = tashkentToday()): string | null {
+  const m = /^\s*(\d{1,2})[./,-](\d{1,2})(?:[./,-](\d{2}|\d{4}))?\s*(?:г\.?|года)?\s*$/.exec(text);
+  if (!m) return null;
+  const d = Number(m[1]), mo = Number(m[2]);
+  if (d < 1 || d > 31 || mo < 1 || mo > 12) return null;
+  let y = m[3] ? Number(m[3].length === 2 ? `20${m[3]}` : m[3]) : Number(today.slice(0, 4));
+  const iso = (yy: number) => `${yy}-${String(mo).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+  if (!m[3] && iso(y) < today) y++;
+  const dt = new Date(`${iso(y)}T00:00:00Z`);
+  return dt.getUTCDate() === d ? iso(y) : null;
+}

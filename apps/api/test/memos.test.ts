@@ -7,7 +7,9 @@ import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { docSpec, findAmount, parseContractText, parseFilename, parseSupplier, wordsToAmount } from '../src/memos/contract-extract';
 import { numberHasDate, specOf, splitSupplierInn } from '../src/memos/memo-format';
-import { specContractNo } from '../src/memos/memos.service';
+import { MemosService, specContractNo } from '../src/memos/memos.service';
+import { parseDayRu } from '../src/memos/doc-bot.service';
+const MemosServiceRef = () => MemosService;
 import { encryptSecret } from '../src/google/google-client.service';
 import { amountInWords, contractNoKeys, DEFAULT_TEMPLATE, shownContractNo, fmtAmount, memoNote, normContractNo, parseCustom, shortName, suggest } from '../src/memos/memo-format';
 
@@ -148,6 +150,17 @@ describe('служебная записка: расчёт суммы', () => {
   });
 });
 
+describe('узбекский счёт-договор Didox', () => {
+  it('«"X" OK (… filiali) (бундан буён - "Бажарувчи" деб аталади)»: поставщик с формой OK, СТИР, сумма прописью и в скобках', () => {
+    const t = 'Шартнома №77\nУста Ширин 1\n(шартнома тузиш жойи)\n26.11.2026\n(шартнома тузиш сана)\n' +
+      '"TEST-ELECTRO" OK(Test filiali) (бундан буён - "Бажарувчи" деб аталади) номидан ҳаракат қилувчи директор TESTOV T., бир томондан, ва ""NURA-HIGH-TECHNOLOGIES" MAS\'ULIYATI CHEKLANGAN JAMIYAT QO`SHMA KORXONA" (бундан буён – "Буюртмачи" деб\nаталади) номидан\n' +
+      '№ Маҳсулот номи\n(хизматлар)\n1\nФитинги для\nшлангов XPL\n10-01\n07307001006000000 - Муфта\nсоединительная шт. 20.00000 8 500.00 170 000.00 12 % 20 400.00 190 400.00\n' +
+      'Жами 170 000.00 20 400.00 190 400.00\nШартноманинг умумий миқдори Бир юз тўқсон минг тўрт юз сум 00 тийин (сумма сўзлар билан), (190 400.00)\n' +
+      '10. Томонларни юридик манзиллари ва реквизитлари\nБажарувчи\nНоми: "TEST-ELECTRO" OK (00002-Test\nfiliali)\nСТИР: 301234999\nБуюртмачи\nНоми: "NURA-HIGH-TECHNOLOGIES"\nСТИР: 308824313';
+    expect(parseContractText(t, '308824313')).toMatchObject({ contractNumber: '77', contractDate: '2026-11-26', supplierName: '"TEST-ELECTRO" OK', supplierInn: '301234999', amount: '190400.00', currency: 'UZS', goods: 'Фитинги для шлангов XPL 10-01' });
+  });
+});
+
 describe('спецификации к договору', () => {
   it('номер и дата спецификации — в реестре, в шапке файла, в протоколе Didox, в имени файла', () => {
     expect(specOf('Спецификация\n№10 от13.08.2026 по договору № 131\nот 09.06.2026')).toEqual({ no: '10', date: '2026-08-13' });
@@ -180,6 +193,10 @@ describe('спецификации к договору', () => {
     // Упоминание спецификации в тексте договора — не спецификация
     expect(docSpec('ДОГОВОР ПОСТАВКИ № 5 от 01.12.2026\n1.1. Поставщик поставляет товар согласно Спецификации (Приложение №1).')).toBeNull();
     expect(parseFilename('Произвольный_документ_30_от_11_12_2026_.pdf')).toEqual({ number: '30', date: '2026-12-11' });
+    expect(parseDayRu('25.12.2026')).toBe('2026-12-25');
+    expect(parseDayRu('5.1', '2026-12-13')).toBe('2027-01-05');      // без года и уже прошла — следующий год
+    expect(parseDayRu('31.02.2026')).toBeNull();
+    expect(parseDayRu('1241Ш')).toBeNull();
     expect(specContractNo({ specNo: '30', specDate: '2026-12-11', contractNumber: '131', contractDate: '2026-06-09' })).toBe('Спецификация №30 от 11.12.2026 к договору №131 от 09.06.2026');
   });
 });
@@ -727,11 +744,29 @@ describe('бот документов', () => {
     // Сначала — «№ Заказа/Проект», одним вопросом с примером
     expect(texts().at(-1)).toMatch(/Какой «№ Заказа\/Проект» указать для договора №TB-77\? Напишите номер заказа или проект \(например: Завод учун/);
     await bot.handle(msg({ text: 'Завод учун' }));
+    // Затем — «Исполнитель» (колонка в Google Таблице): кнопки с именами из реестра или своё имя сообщением
+    expect(texts().at(-1)).toMatch(/Кто «Исполнитель» \(ответственный\) по договору №TB-77\? Выберите или напишите имя/);
+    await bot.handle(msg({ text: 'Юсуф' }));
     const c = await prisma.contract.findFirstOrThrow({ where: { number: { startsWith: 'Договор №TB-77' }, status: 'ACTIVE' }, include: { supplier: true } });
     expect(c.project).toBe('Завод учун');
+    expect(c.executor).toBe('Юсуф');
+    expect(texts().join('\n')).toMatch(/создан в реестре, заказ\/проект: Завод учун, исполнитель: Юсуф/);
     expect(c.supplier).toMatchObject({ taxId: '399000111' });
     expect(c.amount.toFixed(2)).toBe('100000000.00');
     expect(texts().at(-1)).toMatch(/Сколько оплачиваем/);
+    // Записка → «Когда должна пройти оплата?»: неделя уходит в план (календарь и колонка недели в таблице)
+    await bot.handle({ update_id: 6, callback_query: { id: 'q5', from: { id: chat }, data: 'opt:term', message: { message_id: 6, chat: { id: chat, type: 'private' } } } });
+    const rep = calls.filter((x) => x.method === 'sendMessage').at(-1)!.body;
+    expect(rep.text).toMatch(/📅 Когда должна пройти оплата 30 000 000 UZS\?/);
+    const kb = rep.reply_markup.inline_keyboard.flat().map((b: any) => b.callback_data);
+    expect(kb).toEqual(expect.arrayContaining(['plan:0', 'plan:1', 'plan:2', 'plan:date', 'plan:no']));
+    await bot.handle(msg({ text: '25.12.2026' }));
+    expect(texts().at(-1)).toMatch(/📅 Оплата запланирована: W4 декабря \(\d\d\.12–31\.12\) — 30 000 000 UZS/);
+    const plan = await prisma.planEntry.findFirstOrThrow({ where: { contractId: c.id, year: 2026, month: 12, week: 4 } });
+    expect(plan.amount.toFixed(2)).toBe('30000000.00');
+    expect(plan.note).toMatch(/Служебная записка /);
+    // В следующий раз «Юсуф» предлагается первым (запомнен)
+    expect((await app.get(MemosServiceRef()).executorChoices(mgr.id)).suggested).toBe('Юсуф');
   });
   const asDocx = async (...lines: string[]) => {
     const zip = new JSZip();
@@ -771,6 +806,8 @@ describe('бот документов', () => {
     await press('newc');
     expect(texts().at(-1)).toMatch(new RegExp(`Какой «№ Заказа/Проект» указать для спецификации №30 к договору №${no}\\?`));
     await press('nproj');
+    expect(texts().at(-1)).toMatch(new RegExp(`Кто «Исполнитель» \\(ответственный\\) по спецификации №30\\?`));
+    await press('nexe');
     const c = await prisma.contract.findFirstOrThrow({ where: { number: `Спецификация №30 от 11.12.2026 к договору №${no} от 09.06.2026` } });
     expect(c.supplierId).toBe(sup.body.id);
     expect(c.contractDate?.toISOString().slice(0, 10)).toBe('2026-12-11');

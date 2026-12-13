@@ -260,6 +260,44 @@ export class MemosService {
     return { hits: hits.slice(0, 8).map(({ supplier: { aliases: _a, ...supplier }, ...c }) => ({ ...c, supplier })), newSpec, remembered: false };
   }
 
+  // ───────── «Исполнитель» и срок оплаты (колонки Google Таблицы) ─────────
+
+  /**
+   * Варианты для «Исполнителя»: имена из реестра (чаще встречающиеся — первыми). Предлагаемый — тот, кого этот
+   * сотрудник выбирал в прошлый раз, иначе имя из реестра, которое есть в его ФИО («Юсуф» в «Адилов Юсуф»).
+   */
+  async executorChoices(userId: string): Promise<{ suggested: string | null; list: string[] }> {
+    const rows = await this.prisma.contract.groupBy({ by: ['executor'], where: { status: 'ACTIVE', executor: { not: null } }, _count: { _all: true } });
+    const list = rows.filter((r) => r.executor && r.executor.trim()).sort((a, b) => b._count._all - a._count._all).map((r) => r.executor!.trim());
+    const mem = ((await this.prisma.appSetting.findUnique({ where: { key: 'docBotExecutor' } }))?.value as Record<string, string> | null)?.[userId] ?? null;
+    let suggested = mem;
+    if (!suggested) {
+      const u = await this.prisma.user.findUnique({ where: { id: userId }, select: { name: true, memoName: true } });
+      const words = `${u?.memoName ?? ''} ${u?.name ?? ''}`.toLowerCase().split(/\s+/).filter((w) => w.length >= 3);
+      suggested = list.find((e) => words.includes(e.toLowerCase().split(/\s+/)[0]!)) ?? null;
+    }
+    const top = [...new Set([...(suggested ? [suggested] : []), ...list])].slice(0, 8);
+    return { suggested, list: top };
+  }
+
+  async rememberExecutor(userId: string, name: string) {
+    const row = await this.prisma.appSetting.findUnique({ where: { key: 'docBotExecutor' } });
+    const m = { ...((row?.value as Record<string, string> | null) ?? {}), [userId]: name };
+    await this.prisma.appSetting.upsert({ where: { key: 'docBotExecutor' }, create: { key: 'docBotExecutor', value: m }, update: { value: m } });
+  }
+
+  /** Плановый платёж на неделю (календарь платежей → колонка недели в Google Таблице). Если на эту неделю уже есть план — сумма добавляется. */
+  async planPayment(contractId: string, w: { year: number; month: number; week: number }, amount: string, note: string, userId: string, userEmail: string) {
+    const c = await this.prisma.contract.findUniqueOrThrow({ where: { id: contractId }, select: { id: true, currency: true } });
+    const key = { contractId_year_month_week: { contractId, year: w.year, month: w.month, week: w.week } };
+    const before = await this.prisma.planEntry.findUnique({ where: key });
+    const p = before
+      ? await this.prisma.planEntry.update({ where: key, data: { amount: money(before.amount.toString()).plus(amount).toFixed(2), note: [before.note, note].filter(Boolean).join('; ').slice(0, 500), source: 'MANUAL' } })
+      : await this.prisma.planEntry.create({ data: { contractId, year: w.year, month: w.month, week: w.week, amount: money(amount).toFixed(2), currency: c.currency, source: 'MANUAL', note } });
+    await this.audit.log({ userId, userEmail, action: before ? 'plan.update' : 'plan.create', entity: 'PlanEntry', entityId: p.id, before: before ? { amount: before.amount.toFixed(2) } : undefined, after: { year: p.year, month: p.month, week: p.week, amount: p.amount.toFixed(2) }, meta: { contractId, via: 'doc-bot' } });
+    return p;
+  }
+
   // ───────── Самообучение бота: что пользователь выбрал вручную, запоминается ─────────
 
   private memKey(q: FileQuery) {
@@ -319,7 +357,7 @@ export class MemosService {
   }
 
   /** Находит или создаёт поставщика (по ИНН, затем по названию) и создаёт договор из данных файла. */
-  async createContractFromExtract(ex: Extracted, userId: string, userEmail: string, supplierId?: string | null) {
+  async createContractFromExtract(ex: Extracted, userId: string, userEmail: string, supplierId?: string | null, executor?: string | null) {
     if (!ex.contractNumber || !ex.supplierName || !ex.amount || !ex.currency) throw new BadRequestException('Не хватает данных: нужны номер, поставщик, сумма и валюта договора');
     const amount = money(ex.amount);
     if (amount.lte(0)) throw new BadRequestException('Сумма договора должна быть больше нуля');
@@ -341,7 +379,7 @@ export class MemosService {
         // Спецификация — как в реестре: «Спецификация №30 от 11.12.2026 к договору №131 от 09.06.2026», дата — дата спецификации
         supplierId: sup.id, number: ex.specNo ? specContractNo(ex) : fullContractNo(ex.contractNumber, ex.contractDate),
         contractDate: isoDate(ex.specNo ? ex.specDate : ex.contractDate) ? new Date((ex.specNo ? ex.specDate : ex.contractDate)!) : null,
-        project: ex.orderNo, goods: ex.goods?.slice(0, 500) ?? null, amount: amount.toFixed(2), currency: ex.currency, openingPaid: '0',
+        project: ex.orderNo, executor: executor?.trim().slice(0, 100) || null, goods: ex.goods?.slice(0, 500) ?? null, amount: amount.toFixed(2), currency: ex.currency, openingPaid: '0',
         identityKey: `manual:${randomBytes(16).toString('hex')}`, paymentTerms: ex.paymentTerms.length ? (ex.paymentTerms as object[]) : undefined,
       },
     });
