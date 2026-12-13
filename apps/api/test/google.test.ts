@@ -245,6 +245,18 @@ describe('Google Sheets: закрытая таблица через OAuth', () =
     expect((await admin.agent.get('/api/google/status')).body.connection.email).toBe('owner@gmail.test');
   });
 
+  it('возврат от Google без cookie входа (другое окно/профиль браузера) работает по state; повтор state не принимается', async () => {
+    const start = await admin.agent.get('/api/google/oauth/start');
+    const state = new URL(start.body.url).searchParams.get('state')!;
+    const fresh = request.agent(app.getHttpServer()); // без сессии и без cookie state
+    const ok = await fresh.get(`/api/google/oauth/callback?code=abc&state=${state}`);
+    expect(ok.status).toBe(302); expect(ok.headers.location).toBe('/google?connected=1');
+    const again = await fresh.get(`/api/google/oauth/callback?code=abc&state=${state}`);
+    expect(again.headers.location).toMatch(/error=/);
+    const none = await fresh.get('/api/google/oauth/callback?code=abc&state=forged');
+    expect(none.headers.location).toMatch(/error=/);
+  });
+
   it('закрытая таблица читается через Sheets API; тот же движок проверок; токены не попадают в ответы', async () => {
     mock.privateRows = [apiRow('GS-PRIV LLC', 'П-1 от 05.03.2026', 3000, 1000, 'USD'), apiRow('GS-PRIV2 LLC', 'П-2', 50, 0, '')];
     const insp = await post(admin, '/api/google/sources/inspect').send({ url: url(PRIV) });

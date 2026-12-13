@@ -3,7 +3,7 @@ import type { Request, Response } from 'express';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
 import { AuditService } from '../audit/audit.service';
-import { ClientIp, CurrentUser, RequirePermission } from '../auth/decorators';
+import { ClientIp, CurrentUser, Public, RequirePermission } from '../auth/decorators';
 import type { AuthUser } from '../common/types';
 import { parse } from '../common/zod';
 import { loadConfig } from '../config';
@@ -14,6 +14,13 @@ import { DriveBackupService } from '../system/drive-backup.service';
 import { DriveDocsService } from '../system/drive-docs.service';
 
 const STATE_COOKIE = 'pf_oauth_state';
+/**
+ * Начатые подключения Google: state → кто начал. Возврат от Google не зависит от cookie входа
+ * (вход в Google часто завершается в другом окне/профиле браузера, где сессии нет). state — 24 случайных байта,
+ * действует 10 минут и только один раз.
+ */
+const PENDING = new Map<string, { userId: string; email: string; exp: number }>();
+const STATE_TTL = 10 * 60_000;
 const sourceView = (s: any, batchStatus?: string | null) => ({
   id: s.id, name: s.name, url: s.url, mode: s.mode, sheetName: s.sheetName, planYear: s.planYear, autoSync: s.autoSync, intervalMinutes: s.intervalMinutes, liveSync: s.liveSync, writeBack: s.writeBack, writePaid: s.writePaid, lastPush: s.lastPush, hasHook: !!s.hookTokenHash,
   lastSyncAt: s.lastSyncAt, nextSyncAt: s.nextSyncAt, lastStatus: s.lastStatus, lastError: s.lastError, lastBatchId: s.lastBatchId, lastBatchStatus: batchStatus ?? null,
@@ -58,22 +65,32 @@ export class GoogleController {
   // ---- OAuth (закрытые таблицы) ----
   @Get('oauth/start')
   @RequirePermission('integrations.manage')
-  start(@Res({ passthrough: true }) res: Response, @Query('write') write?: string) {
+  start(@Res({ passthrough: true }) res: Response, @CurrentUser() u: AuthUser, @Query('write') write?: string) {
+    const now = Date.now();
+    for (const [k, v] of PENDING) if (v.exp < now) PENDING.delete(k);
     const state = randomBytes(24).toString('base64url');
+    PENDING.set(state, { userId: u.id, email: u.email, exp: now + STATE_TTL });
     const url = this.client.authUrl(state, write === '1'); // write=1 — просим право записи (для «приложение → таблица»)
     res.cookie(STATE_COOKIE, state, { httpOnly: true, secure: loadConfig().cookieSecure, sameSite: 'lax', path: '/api/google/oauth', maxAge: 10 * 60_000 });
     return { url };
   }
 
   @Get('oauth/callback')
-  @RequirePermission('integrations.manage')
-  async callback(@Query() q: Record<string, string>, @Req() req: Request, @Res() res: Response, @CurrentUser() u: AuthUser, @ClientIp() ip: string | null) {
+  @Public() // пользователь определяется по state, выданному при «Подключить Google» (см. PENDING)
+  async callback(@Query() q: Record<string, string>, @Req() req: Request, @Res() res: Response, @ClientIp() ip: string | null) {
     const fail = (m: string) => res.redirect(`/google?error=${encodeURIComponent(m)}`);
-    const saved = (req as any).cookies?.[STATE_COOKIE] as string | undefined;
     res.clearCookie(STATE_COOKIE, { path: '/api/google/oauth' });
+    // Проверка state защищает от подмены ответа (CSRF на этапе OAuth): state одноразовый и привязан к тому, кто начал подключение.
+    const st = typeof q.state === 'string' ? q.state : '';
+    const p = st ? PENDING.get(st) : undefined;
+    if (p) PENDING.delete(st);
     if (q.error) return fail(q.error === 'access_denied' ? 'Доступ не предоставлен' : `Google: ${q.error}`);
-    // Проверка state защищает от подмены ответа (CSRF на этапе OAuth).
-    if (!saved || !q.state || saved.length !== q.state.length || !timingSafeEqual(Buffer.from(saved), Buffer.from(q.state)) || !q.code) return fail('Недействительный ответ авторизации — повторите подключение');
+    if (!p || p.exp < Date.now() || !q.code) return fail('Недействительный или устаревший ответ авторизации — нажмите «Подключить Google» ещё раз');
+    const saved = (req as any).cookies?.[STATE_COOKIE] as string | undefined;
+    if (saved && (saved.length !== st.length || !timingSafeEqual(Buffer.from(saved), Buffer.from(st)))) return fail('Недействительный ответ авторизации — повторите подключение');
+    const user = await this.prisma.user.findUnique({ where: { id: p.userId }, select: { isActive: true } });
+    if (!user?.isActive) return fail('Пользователь отключён');
+    const u = { id: p.userId, email: p.email };
     try {
       const t = await this.client.exchangeCode(q.code);
       const data = { email: t.email, refreshTokenEnc: encryptSecret(t.refreshToken), scope: t.scope, canWrite: t.canWrite };
