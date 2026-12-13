@@ -21,6 +21,8 @@ describe('умный поиск', () => {
     expect(fuzzyMatch('cement', 'Ташкент Цемент')).toBe(true);
     expect(fuzzyMatch('краской', 'ООО Краска-Плюс')).toBe(true);
     expect(fuzzyMatch('стил', 'TEST-ELECTRO OK')).toBe(false);
+    expect(fuzzyMatch('Тестов', 'TESTOV ALI VALIYEVICH')).toBe(true);   // фамилия на «-ов»: окончание не отрезается насовсем
+    expect(fuzzyMatch('Testov', 'ТЕСТОВ АЛИ')).toBe(true);
   });
   it('числа и номера', () => {
     expect(fuzzyFilter(['Договор 131', 'Договор 96'], '131', (s) => [s])).toEqual(['Договор 131']);

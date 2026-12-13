@@ -52,21 +52,28 @@ export function haystack(...parts: (string | null | undefined)[]): Haystack {
   return { lat: words.join(' '), compact: words.join(''), skel: words.map(skeleton).join(' '), cskel: skeleton(words.join('')) };
 }
 
-type QWord = { lat: string; skel: string };
+type QForm = { lat: string; skel: string };
+/** Слово запроса: как написано и без окончания («краской» → «краск»; фамилия «Тайпов» — и как есть, и «Тайп»). */
+type QWord = QForm[];
 function queryWords(q: string): QWord[] {
-  return q.toLowerCase().split(/[\s,;]+/).filter(Boolean).slice(0, 6).map(stem)
-    .map((w) => latinWords(w).join('')).filter(Boolean).map((lat) => ({ lat, skel: skeleton(lat) }));
+  const form = (w: string): QForm | null => { const lat = latinWords(w).join(''); return lat ? { lat, skel: skeleton(lat) } : null; };
+  return q.toLowerCase().split(/[\s,;]+/).filter(Boolean).slice(0, 6)
+    .map((w) => [form(w), stem(w) !== w ? form(stem(w)) : null].filter((f): f is QForm => !!f)).filter((f) => f.length > 0);
 }
 
 /** 0 — не подходит; больше — точнее (буквами > по звучанию). */
 function score(words: QWord[], h: Haystack): number {
   if (!words.length) return 0;
   let s = 0;
-  for (const w of words) {
-    if (h.lat.includes(w.lat) || (w.lat.length >= 4 && h.compact.includes(w.lat))) s += 3;
-    else if (w.skel.length >= 3 && h.skel.includes(w.skel)) s += 1;
-    else if (w.skel.length >= 5 && h.cskel.includes(w.skel)) s += 1; // слитно: «шарифстил» = «Sharif Steel»
-    else return 0;
+  for (const forms of words) {
+    let best = 0;
+    for (const w of forms) {
+      if (h.lat.includes(w.lat) || (w.lat.length >= 4 && h.compact.includes(w.lat))) best = Math.max(best, 3);
+      else if (w.skel.length >= 3 && h.skel.includes(w.skel)) best = Math.max(best, 1);
+      else if (w.skel.length >= 5 && h.cskel.includes(w.skel)) best = Math.max(best, 1); // слитно: «шарифстил» = «Sharif Steel»
+    }
+    if (!best) return 0;
+    s += best;
   }
   return s;
 }
