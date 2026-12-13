@@ -297,26 +297,26 @@ export class DocBotService {
       : ex && !may ? 'Новый договор в реестр добавляет сотрудник с правом вести договоры.' : '';
     const pickButtons = (prefix: string): Button[][] => hits.map((h, i) => [{ text: `${prefix}${shownContractNo(h.number).replace(/\s+/g, ' ').slice(0, 25)} · ${h.supplier.name.slice(0, 30)} · ${fmtAmount(h.amount.toString())} ${h.currency}`, callback_data: `pick:${i}` }]);
     const exd = ex?.contractDate ?? null;
-    // Номер совпал, но поставщик другой и дата другая — это другой (новый) договор: у разных поставщиков номера повторяются
+    // Номер совпал, а поставщик в файле другой — это другой (новый) договор: у разных поставщиков номера повторяются.
+    // Чужие договоры не предлагаем; список показываем, только если пользователь сам написал номер (значит, ищет именно его).
     const other = hits.length > 0 && hits.every((h) => !h.sure);
-    const newLikely = other && !!ex?.supplierName && !hits.some((h) => exd && h.contractDate?.toISOString().slice(0, 10) === exd);
+    const newLikely = other && !!ex?.supplierName && !base.manual;
     if (hits.length && !newLikely) {
       await this.setState(chatId, { ...base, step: 'pick', candidates: hits.map((h) => h.id) });
       const head = other
-        ? `В реестре есть договор «${number}», но у другого поставщика${ex?.supplierName ? ` (в файле — ${ex.supplierName})` : ''}. Если это он — выберите; если нет — нажмите «Отмена».`
+        ? `В реестре договор «${number}» есть только у другого поставщика${ex?.supplierName ? ` (в файле — ${ex.supplierName})` : ''}. Если это он — выберите; если нет — нажмите «Отмена».`
         : `Нашлось несколько договоров «${number}». Выберите:`;
       return this.send(chatId, head, [...pickButtons(''), [{ text: '✖ Отмена', callback_data: 'cancel' }]]);
     }
     const title = `№${number}${exd ? ` от ${fmtDateRu(exd)}` : ''}`;
     const offer = (what: string) => (canCreate ? `Создать ${what} по данным файла: ${ex!.supplierName}, ${fmtAmount(ex!.amount!)} ${ex!.currency}?` : why);
     if (newLikely) {
-      await this.setState(chatId, { ...base, step: 'pick', candidates: hits.map((h) => h.id), extracted: { ...ex!, contractNumber: ex!.contractNumber ?? number } });
-      const buttons: Button[][] = canCreate ? [[{ text: '➕ Создать договор из файла', callback_data: 'newc' }]] : [];
+      await this.setState(chatId, { ...base, step: 'notfound', extracted: { ...ex!, contractNumber: ex!.contractNumber ?? number } });
       return this.send(chatId, [
-        `Договора ${title} с ${ex!.supplierName} в реестре нет — похоже, это новый договор.`,
-        `Под номером «${number}» в реестре есть договоры других поставщиков (ниже) — это не ошибка, у разных поставщиков номера совпадают.`,
-        offer('новый договор'), 'Если всё же это один из них — выберите его.',
-      ].filter(Boolean).join('\n'), [...buttons, ...pickButtons('Это он: '), [{ text: '✖ Отмена', callback_data: 'cancel' }]]);
+        `Договора ${title} с ${ex!.supplierName} в реестре нет — это новый договор (номер «${number}» в реестре есть только у других поставщиков).`,
+        offer('его'),
+        canCreate ? 'Если он уже есть в таблице под другим номером — просто напишите этот номер.' : '',
+      ].filter(Boolean).join('\n'), canCreate ? [[{ text: '➕ Создать договор из файла', callback_data: 'newc' }], [{ text: '✖ Отмена', callback_data: 'cancel' }]] : undefined);
     }
     await this.setState(chatId, { ...base, step: 'notfound', supplierHint: r.newSpec?.supplierId ?? null, extracted: ex ? { ...ex, contractNumber: ex.contractNumber ?? number } : null });
     if (r.newSpec && ex?.specNo) {

@@ -782,7 +782,7 @@ describe('бот документов', () => {
     expect(await prisma.contract.count({ where: { number: { contains: no }, status: 'ACTIVE' } })).toBe(3);
   });
 
-  it('тот же номер у другого поставщика и с другой датой — это новый договор: «Создать» и «Это он»; выбор вручную запоминается', async () => {
+  it('тот же номер только у другого поставщика — это новый договор: только «Создать», чужие не предлагаются; номер вручную — выбор, он запоминается', async () => {
     const tag = uniq().toUpperCase(), no = `96${tag}`;
     const other = await contract(`Договор № ${no} от 28.10.2026`, '9200000', '0');
     const file = await asDocx(`Договор-счет №${no}`, 'г. Ташкент 11 декабря 2026 г.', `"INTRAST ${tag}" MCHJ (именуемое в дальнейшем – ПОСТАВЩИК), и "NURA-HIGH-TECHNOLOGIES" MCHJ (ПОКУПАТЕЛЬ)`,
@@ -790,12 +790,11 @@ describe('бот документов', () => {
     calls.length = 0;
     await sendFile(file, 'Произвольный_документ.docx');
     const b = lastBody();
-    expect(b.text).toMatch(new RegExp(`Договора №${no} от 11\\.12\\.2026 с "INTRAST ${tag}" MCHJ в реестре нет — похоже, это новый договор`));
-    expect(b.text).toMatch(/это не ошибка, у разных поставщиков номера совпадают/);
-    const kb = b.reply_markup.inline_keyboard.flat();
-    expect(kb[0]).toEqual({ text: '➕ Создать договор из файла', callback_data: 'newc' });
-    expect(kb[1].text).toMatch(/^Это он: /);
-    // Пользователь говорит «это он» — бот запоминает и в следующий раз узнаёт договор сам
+    expect(b.text).toMatch(new RegExp(`Договора №${no} от 11\\.12\\.2026 с "INTRAST ${tag}" MCHJ в реестре нет — это новый договор \\(номер «${no}» в реестре есть только у других поставщиков\\)`));
+    expect(b.reply_markup.inline_keyboard.flat()).toEqual([{ text: '➕ Создать договор из файла', callback_data: 'newc' }, { text: '✖ Отмена', callback_data: 'cancel' }]);
+    // Пользователь сам пишет номер — значит, ищет именно его: показываем список, выбор запоминается
+    await (await bot()).handle(msg({ text: no }));
+    expect(lastBody().text).toMatch(/есть только у другого поставщика/);
     await press('pick:0');
     expect(lastBody().text).toMatch(new RegExp(`🧠 Запомнил: «"INTRAST ${tag}" MCHJ» — это ООО "MEMO`));
     await sendFile(file, 'Произвольный_документ.docx');
