@@ -21,7 +21,7 @@ type Button = { text: string; callback_data: string };
 
 /** Черновик в диалоге: найденные договоры, выбранный договор, данные из файла, ожидание своего ввода. */
 interface ChatState {
-  step: 'idle' | 'pick' | 'choose' | 'custom' | 'notfound' | 'c_project' | 'c_exec' | 'plan' | 'plan_date' | 'p_name' | 'p_phone' | 'p_start';
+  step: 'idle' | 'find' | 'pick' | 'choose' | 'custom' | 'notfound' | 'c_project' | 'c_exec' | 'plan' | 'plan_date' | 'p_name' | 'p_phone' | 'p_start';
   /** Выбор суммы, отложенный до заполнения данных сотрудника (ФИО, телефон, номер записки) */
   pendingChoice?: MemoChoice | null;
   candidates?: string[];
@@ -265,6 +265,8 @@ export class DocBotService {
       ex.specNo && `Спецификация №${ex.specNo}${ex.specDate ? ` от ${fmtDateRu(ex.specDate)}` : ''}`,
       ex.contractNumber && `Договор № ${ex.contractNumber}${ex.contractDate ? ` от ${fmtDateRu(ex.contractDate)}` : ''}${r.fromFilename ? ' (из названия файла)' : ''}`,
       ex.supplierName && `${ex.supplierName}${ex.supplierInn ? `, ИНН ${ex.supplierInn}` : ''}`,
+      ex.requisites && [ex.requisites.mfo && `МФО ${ex.requisites.mfo}`, ex.requisites.account && `р/с ${ex.requisites.account}`, ex.requisites.bank].filter(Boolean).length
+        ? `реквизиты: ${[ex.requisites.mfo && `МФО ${ex.requisites.mfo}`, ex.requisites.account && `р/с ${ex.requisites.account}`, ex.requisites.bank?.slice(0, 80)].filter(Boolean).join(', ')}` : null,
       ex.amount && `сумма ${fmtAmount(ex.amount)} ${ex.currency ?? ''}`.trim(),
       ex.paymentTerms.length && `график: ${ex.paymentTerms.map((t) => `${fmtPercent(t.percent)} %${t.label ? ` ${t.label}` : ''}`).join(' → ')}`,
     ].filter(Boolean);
@@ -293,12 +295,19 @@ export class DocBotService {
       return this.onProfileAnswer(chatId, user, st, text);
     }
     if (text.startsWith('/')) return this.send(chatId, HELP);
+    // После «/find» без слов — следующее сообщение и есть запрос
+    if (st.step === 'find') { await this.setState(chatId, { step: 'idle', appendTo: st.appendTo ?? null, appendNumber: st.appendNumber ?? null }); return this.command(chatId, user, 'find', text); }
+    // Без цифр — это не номер договора, а название/товар: сразу ищем («Sharif», «Шариф стил», «Ырфкша»)
+    if (!/\d/.test(text) && text.trim().length >= 2 && user.permissions.includes('contracts.view')) {
+      const found = await this.memos.botSearch(text);
+      if (found.length) return this.showFound(chatId, text.trim(), found);
+    }
     // Иначе — номер договора (данные из ранее присланного файла сохраняются для выбора поставщика и графика)
     const keep = st.step === 'notfound' || st.step === 'pick';
-    return this.lookup(chatId, user, text, { step: 'idle', extracted: keep ? st.extracted : null, method: st.method, file: keep ? st.file : null, appendTo: st.appendTo ?? null, appendNumber: st.appendNumber ?? null, manual: keep && !!st.extracted });
+    return this.lookup(chatId, user, text, { step: 'idle', extracted: keep ? st.extracted : null, method: st.method, file: keep ? st.file : null, appendTo: st.appendTo ?? null, appendNumber: st.appendNumber ?? null, manual: keep && !!st.extracted }, true);
   }
 
-  private async lookup(chatId: number, user: { id: string; email: string; name: string; permissions: readonly string[] }, number: string, base: ChatState) {
+  private async lookup(chatId: number, user: { id: string; email: string; name: string; permissions: readonly string[] }, number: string, base: ChatState, typed = false) {
     const ex = base.extracted;
     const r = await this.memos.matchFile({ number, inn: ex?.supplierInn, inns: ex?.supplierInns, supplierName: ex?.supplierName, specNo: ex?.specNo, specDate: ex?.specDate, date: ex?.contractDate });
     const hits = r.hits;
@@ -347,6 +356,11 @@ export class DocBotService {
         offer('его'),
         'Если он уже есть в таблице под другим номером — просто напишите этот номер.',
       ].join('\n'), [[{ text: '➕ Создать договор из файла', callback_data: 'newc' }], [{ text: '✖ Отмена', callback_data: 'cancel' }]]);
+    }
+    // Написали сами и это не номер договора — может, название или товар: показываем найденное
+    if (typed && user.permissions.includes('contracts.view')) {
+      const found = await this.memos.botSearch(number);
+      if (found.length) return this.showFound(chatId, number.trim(), found);
     }
     return this.send(chatId, `Договор «${number}» не найден в реестре. Если он записан под другим номером — напишите номер так, как он в таблице.${why ? `\n${why}` : ''}`);
   }
@@ -492,21 +506,36 @@ export class DocBotService {
     const deny = (perm: string) => !user.permissions.includes(perm);
     if (cmd === 'find') {
       if (deny('contracts.view')) return this.send(chatId, 'У вашей роли нет права смотреть договоры.');
-      if (arg.length < 2) return this.send(chatId, 'Напишите, что искать: /find 1241Ш или /find Sharif или /find арматура');
-      const all = (await this.memos.botSearch(arg)).sort((a, b) => Number(Number(b.debt) > 0) - Number(Number(a.debt) > 0));
-      if (!all.length) return this.send(chatId, `По «${arg}» ничего не нашлось.`);
-      const shown = all.slice(0, 8);
-      const lines = [`🔎 «${arg}»: найдено ${all.length}${all.length > shown.length ? `, показаны ${shown.length} (сначала с долгом)` : ''}`];
-      shown.forEach((c, i) => {
-        lines.push('', `${i + 1}) №${shownContractNo(c.number) || '—'}${c.contractDate ? ` от ${fmtDateRu(c.contractDate.toISOString().slice(0, 10))}` : ''} · ${c.supplier.name}`);
-        if (c.goods) lines.push(`   ${c.goods.slice(0, 80)}`);
-        lines.push(`   Сумма ${fmtAmount(c.amount)} · оплачено ${fmtAmount(c.paid)} · ${Number(c.debt) > 0 ? `долг ${fmtAmount(c.debt)}` : 'оплачен полностью'} ${c.currency}`);
-        const url = this.memos.appUrl(`/contracts/${c.id}`);
-        if (url) lines.push(`   🔗 ${url}`);
-      });
-      const buttons: Button[][] = shown.filter((c) => Number(c.debt) > 0).map((c) => [{ text: `📝 Записка: №${shownContractNo(c.number).slice(0, 20)} · ${c.supplier.name.slice(0, 25)}`, callback_data: `memo:${c.id}` }]);
-      return this.send(chatId, lines.join('\n'), buttons.length ? buttons : undefined);
+      if (arg.length < 2) {
+        const st = await this.state(chatId);
+        await this.setState(chatId, { step: 'find', appendTo: st.appendTo ?? null, appendNumber: st.appendNumber ?? null });
+        return this.send(chatId, 'Что найти? Напишите номер договора, поставщика, ИНН или товар — например: 1241Ш, Sharif, Шариф стил, арматура.');
+      }
+      const found = await this.memos.botSearch(arg);
+      if (!found.length) return this.send(chatId, `По «${arg}» ничего не нашлось.`);
+      return this.showFound(chatId, arg, found);
     }
+    return this.commandRest(chatId, user, cmd, arg);
+  }
+
+  /** Результаты поиска: сначала договоры с долгом (внутри — лучшие совпадения), до 8 штук, кнопки «Записка». */
+  private async showFound(chatId: number, arg: string, found: Awaited<ReturnType<MemosService['botSearch']>>) {
+    const all = [...found].sort((a, b) => Number(Number(b.debt) > 0) - Number(Number(a.debt) > 0));
+    const shown = all.slice(0, 8);
+    const lines = [`🔎 «${arg}»: найдено ${all.length}${all.length > shown.length ? `, показаны ${shown.length} (сначала с долгом)` : ''}`];
+    shown.forEach((c, i) => {
+      lines.push('', `${i + 1}) №${shownContractNo(c.number) || '—'}${c.contractDate ? ` от ${fmtDateRu(c.contractDate.toISOString().slice(0, 10))}` : ''} · ${c.supplier.name}`);
+      if (c.goods) lines.push(`   ${c.goods.slice(0, 80)}`);
+      lines.push(`   Сумма ${fmtAmount(c.amount)} · оплачено ${fmtAmount(c.paid)} · ${Number(c.debt) > 0 ? `долг ${fmtAmount(c.debt)}` : 'оплачен полностью'} ${c.currency}`);
+      const url = this.memos.appUrl(`/contracts/${c.id}`);
+      if (url) lines.push(`   🔗 ${url}`);
+    });
+    const buttons: Button[][] = shown.filter((c) => Number(c.debt) > 0).map((c) => [{ text: `📝 Записка: №${shownContractNo(c.number).slice(0, 20)} · ${c.supplier.name.slice(0, 25)}`, callback_data: `memo:${c.id}` }]);
+    return this.send(chatId, lines.join('\n'), buttons.length ? buttons : undefined);
+  }
+
+  private async commandRest(chatId: number, user: BotUser, cmd: string, arg: string) {
+    const deny = (perm: string) => !user.permissions.includes(perm);
     if (cmd === 'debt') {
       if (deny('contracts.view')) return this.send(chatId, 'У вашей роли нет права смотреть договоры.');
       if (arg && arg.length < 2) return this.send(chatId, 'Напишите название поставщика: /debt Sharif');

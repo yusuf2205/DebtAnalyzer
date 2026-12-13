@@ -15,6 +15,7 @@ import { sendXlsx } from '../common/xlsx';
 import { parse } from '../common/zod';
 import { PeriodService } from '../period/period.service';
 import { PrismaService } from '../prisma/prisma.service';
+import { fuzzyContractIds } from '../common/fuzzy-search';
 
 const money2 = z.string().regex(/^\d{1,20}(\.\d{1,2})?$/, 'Сумма: число не более чем с 2 знаками после запятой').refine((s) => Number(s) > 0, 'Сумма должна быть больше нуля');
 const dateStr = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine((s) => !Number.isNaN(Date.parse(s)), 'Некорректная дата');
@@ -85,13 +86,15 @@ export class PaymentsController {
   }
 
   // ---- чтение ----
-  private where(q: z.infer<typeof listQuery>): Prisma.PaymentWhereInput {
+  private async where(q: z.infer<typeof listQuery>): Promise<Prisma.PaymentWhereInput> {
+    // Договор/поставщик ищется «как угодно» (Шариф стил = Sharif Steel = Ырфкша Ыеууд), реквизиты платежа — как написано
+    const ids = q.q ? await fuzzyContractIds(this.prisma, q.q) : [];
     return {
       status: q.status, kind: q.kind, contractId: q.contractId, currency: q.currency,
       ...(q.supplierId ? { contract: { supplierId: q.supplierId } } : {}),
       ...(q.from || q.to ? { paymentDate: { ...(q.from ? { gte: new Date(q.from) } : {}), ...(q.to ? { lte: new Date(q.to) } : {}) } } : {}),
       ...(q.q ? { OR: [{ bankDocument: { contains: q.q, mode: 'insensitive' } }, { transactionNo: { contains: q.q, mode: 'insensitive' } }, { comment: { contains: q.q, mode: 'insensitive' } },
-        { contract: { number: { contains: q.q, mode: 'insensitive' } } }, { contract: { supplier: { name: { contains: q.q, mode: 'insensitive' } } } }] } : {}),
+        { contractId: { in: ids } }] } : {}),
     };
   }
 
@@ -99,7 +102,7 @@ export class PaymentsController {
   @RequirePermission('payments.view')
   async list(@Query() raw: Record<string, string>) {
     const q = parse(listQuery, raw);
-    const where = this.where(q);
+    const where = await this.where(q);
     const [total, items, byStatus, sums] = await Promise.all([
       this.prisma.payment.count({ where }),
       this.prisma.payment.findMany({ where, include, orderBy: [{ paymentDate: 'desc' }, { createdAt: 'desc' }], skip: (q.page - 1) * q.pageSize, take: q.pageSize }),
@@ -122,7 +125,7 @@ export class PaymentsController {
   @RequirePermission('reports.export')
   async export(@Query() raw: Record<string, string>, @Res() res: Response, @CurrentUser() u: AuthUser, @ClientIp() ip: string | null) {
     const q = parse(listQuery, raw);
-    const items = await this.enrich(await this.prisma.payment.findMany({ where: this.where(q), include, orderBy: [{ paymentDate: 'desc' }, { createdAt: 'desc' }], take: 20000 }));
+    const items = await this.enrich(await this.prisma.payment.findMany({ where: await this.where(q), include, orderBy: [{ paymentDate: 'desc' }, { createdAt: 'desc' }], take: 20000 }));
     await this.audit.log({ userId: u.id, userEmail: u.email, action: 'export.payments', entity: 'Payment', meta: { filters: q, rows: items.length }, ip });
     const ST: Record<string, string> = { DRAFT: 'Черновик', PENDING: 'Ожидает подтверждения', APPROVED: 'Подтверждён', REJECTED: 'Отклонён', CANCELLED: 'Отменён' };
     const KD: Record<string, string> = { PAYMENT: 'Оплата', REFUND: 'Возврат', REVERSAL: 'Сторно' };

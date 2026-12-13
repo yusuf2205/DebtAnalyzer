@@ -1,7 +1,7 @@
 /**
  * Предложение «местный / зарубежный» для договора. Это ТОЛЬКО подсказка: значение в договоре фиксирует пользователь.
  * Признаки, от самого надёжного к менее надёжному:
- *   1) ИНН поставщика (9 цифр, узбекский) или узбекская форма собственности в названии (MCHJ, YaTT/ЯТТ, XK/ХК, AJ) → местный;
+ *   1) ИНН поставщика (9 цифр, узбекский; у ИП — ПИНФЛ 14 цифр) или узбекская форма собственности в названии (MCHJ, YaTT/ЯТТ, XK/ХК, AJ) → местный;
  *   2) валюта UZS → местный;
  *   3) иначе валюта не UZS и нет местных признаков → зарубежный;
  *   4) не хватает данных → предложения нет.
@@ -15,7 +15,7 @@ const INN = /(^|\D)\d{9}(\D|$)/;
 export function suggestOrigin(input: { currency: string; supplierName?: string | null; supplierTaxId?: string | null }): Origin | null {
   const name = input.supplierName ?? '';
   const taxId = (input.supplierTaxId ?? '').replace(/\D/g, '');
-  if (taxId.length === 9 || INN.test(name) || LOCAL_FORMS.test(name)) return 'LOCAL';
+  if (taxId.length === 9 || taxId.length === 14 || INN.test(name) || LOCAL_FORMS.test(name)) return 'LOCAL';
   if (input.currency === 'UZS') return 'LOCAL';
   if (input.currency && input.currency !== 'UZS' && name.trim()) return 'FOREIGN';
   return null;

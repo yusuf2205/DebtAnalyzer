@@ -1,4 +1,4 @@
-import { uniqueExecutors } from '@pf/shared';
+import { fuzzyFilter, uniqueExecutors } from '@pf/shared';
 import { BadRequestException, Body, ConflictException, Controller, Delete, Get, NotFoundException, Param, ParseUUIDPipe, Patch, Post, Query, Res } from '@nestjs/common';
 import type { Response } from 'express';
 import { Prisma } from '@prisma/client';
@@ -64,13 +64,10 @@ export class SuppliersController {
     if (q.q) {
       // Поиск по названию, написаниям, ИНН, «что продаёт» и «Товару» договоров. Сравнение — здесь, а не в БД:
       // регистр кириллицы в БД зависит от её локали, а слово ищется в любой форме («краской» → «краск»).
-      const stems = searchStems(q.q);
       const goods = new Map<string, string[]>();
       for (const c of await this.prisma.contract.findMany({ where: { supplierId: { in: suppliers.map((s) => s.id) }, goods: { not: null } }, select: { supplierId: true, goods: true } })) goods.set(c.supplierId, [...(goods.get(c.supplierId) ?? []), c.goods!]);
-      suppliers = suppliers.filter((s) => {
-        const hay = [s.name, s.taxId, s.products, ...s.aliases.map((a) => a.alias), ...(goods.get(s.id) ?? [])].filter(Boolean).join('\n').toLowerCase();
-        return stems.every((w) => hay.includes(w));
-      });
+      // «Как угодно»: Шариф стил = Sharif Steel = Ырфкша Ыеууд = Ifhba cnbk (см. @pf/shared fuzzy)
+      suppliers = fuzzyFilter(suppliers, q.q, (s) => [s.name, s.taxId, s.products, ...s.aliases.map((a) => a.alias), ...(goods.get(s.id) ?? [])]);
     }
     const ids = suppliers.map((s) => s.id);
     const contracts = await this.prisma.contract.findMany({ where: { supplierId: { in: ids }, status: 'ACTIVE' }, select: { id: true, supplierId: true, currency: true, amount: true, openingPaid: true, executor: true, goods: true } });

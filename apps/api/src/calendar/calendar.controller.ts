@@ -11,6 +11,7 @@ import { contractDebt, netPaidMap } from '../common/metrics';
 import { parse } from '../common/zod';
 import { aggregate, buildCells, cellKey, fmtAgg, overdueByCell, type Cell } from './plan-fact';
 import { PrismaService } from '../prisma/prisma.service';
+import { fuzzyContractIds } from '../common/fuzzy-search';
 
 const BOUNDS_KEY = 'weekBounds';
 const money2 = z.string().regex(/^\d{1,20}(\.\d{1,2})?$/, 'Сумма: число не более чем с 2 знаками после запятой').refine((s) => Number(s) > 0, 'Сумма должна быть больше нуля');
@@ -56,11 +57,13 @@ export class CalendarController {
   }
 
   // ---------- выборки ----------
-  private contractWhere(q: z.infer<typeof filters>): Prisma.ContractWhereInput {
+  private async contractWhere(q: z.infer<typeof filters>): Promise<Prisma.ContractWhereInput> {
+    // Поиск «как угодно»: Шариф стил = Sharif Steel = Ырфкша Ыеууд (см. @pf/shared fuzzy)
+    const ids = q.q ? await fuzzyContractIds(this.prisma, q.q, { status: 'ACTIVE' }) : null;
     return {
-      status: 'ACTIVE', currency: q.currency, supplierId: q.supplierId, id: q.contractId,
+      status: 'ACTIVE', currency: q.currency, supplierId: q.supplierId,
+      ...(ids ? { AND: [{ id: { in: ids } }, ...(q.contractId ? [{ id: q.contractId }] : [])] } : { id: q.contractId }),
       ...(q.executor ? { executor: { contains: q.executor, mode: 'insensitive' } } : {}),
-      ...(q.q ? { OR: [{ number: { contains: q.q, mode: 'insensitive' } }, { project: { contains: q.q, mode: 'insensitive' } }, { supplier: { name: { contains: q.q, mode: 'insensitive' } } }] } : {}),
     };
   }
 
@@ -84,7 +87,7 @@ export class CalendarController {
     const b = await this.bounds();
     const last = new Date(Date.UTC(q.year, q.month, 0)).getUTCDate();
     const from = `${q.year}-${String(q.month).padStart(2, '0')}-01`, to = `${q.year}-${String(q.month).padStart(2, '0')}-${last}`;
-    const { map } = await this.cells(from, to, { year: q.year, month: q.month }, this.contractWhere(q), b);
+    const { map } = await this.cells(from, to, { year: q.year, month: q.month }, await this.contractWhere(q), b);
     const today = todayIso();
     const weeks = ([1, 2, 3, 4] as Week[]).map((w) => ({ week: w, ...weekRange(q.year, q.month, w, b), past: isWeekPast(q.year, q.month, w, today, b) }));
 
@@ -144,7 +147,7 @@ export class CalendarController {
     const last = new Date(Date.UTC(q.year, q.month, 0)).getUTCDate();
     const from = `${q.year}-${String(q.month).padStart(2, '0')}-01`, to = `${q.year}-${String(q.month).padStart(2, '0')}-${last}`;
     const rows = await this.prisma.payment.findMany({
-      where: { status: 'APPROVED', paymentDate: { gte: new Date(from), lte: new Date(to) }, contract: this.contractWhere(q) },
+      where: { status: 'APPROVED', paymentDate: { gte: new Date(from), lte: new Date(to) }, contract: await this.contractWhere(q) },
       orderBy: [{ paymentDate: 'asc' }, { createdAt: 'asc' }], take: 2000,
       select: { id: true, paymentDate: true, currency: true, kind: true, signedAmount: true, contract: { select: { id: true, number: true, supplier: { select: { name: true } } } } },
     });
@@ -159,7 +162,7 @@ export class CalendarController {
   async year(@Query() raw: Record<string, string>) {
     const q = parse(yearQuery, raw);
     const b = await this.bounds();
-    const { map } = await this.cells(`${q.year}-01-01`, `${q.year}-12-31`, { year: q.year }, this.contractWhere(q), b);
+    const { map } = await this.cells(`${q.year}-01-01`, `${q.year}-12-31`, { year: q.year }, await this.contractWhere(q), b);
     const today = todayIso();
     const ids = [...new Set([...map.values()].map((c) => c.contractId))];
     const contracts = await this.prisma.contract.findMany({ where: { id: { in: ids } } });
@@ -191,7 +194,7 @@ export class CalendarController {
     const q = parse(filters, raw);
     const b = await this.bounds();
     const today = todayIso();
-    const contracts = await this.prisma.contract.findMany({ where: this.contractWhere(q), include: { supplier: { select: { id: true, name: true } }, plans: true } });
+    const contracts = await this.prisma.contract.findMany({ where: await this.contractWhere(q), include: { supplier: { select: { id: true, name: true } }, plans: true } });
     const net = await netPaidMap(this.prisma, contracts.map((c) => c.id));
     const rows = contracts.map((c) => ({ c, d: contractDebt({ ...c, newPaid: net.get(c.id) }) }))
       .filter(({ c, d }) => d.debt.gt(0) && !c.plans.some((p) => p.amount.gt(0) && !isWeekPast(p.year, p.month, p.week as Week, today, b)));

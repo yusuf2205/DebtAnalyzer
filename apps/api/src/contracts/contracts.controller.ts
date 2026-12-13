@@ -23,6 +23,7 @@ import { sendXlsx } from '../common/xlsx';
 import { parse } from '../common/zod';
 import { loadConfig } from '../config';
 import { PrismaService } from '../prisma/prisma.service';
+import { fuzzyContractIds } from '../common/fuzzy-search';
 
 const cfg = loadConfig();
 const money2 = z.string().regex(/^\d{1,20}(\.\d{1,2})?$/, 'Сумма: число не более чем с 2 знаками после запятой');
@@ -81,12 +82,10 @@ export class ContractsController {
       ...(q.status !== 'ALL' ? { status: q.status } : {}), supplierId: q.supplierId, currency: q.currency,
       ...(q.project ? { project: { contains: q.project, mode: 'insensitive' } } : {}),
       ...(q.executor ? { executor: { contains: q.executor, mode: 'insensitive' } } : {}),
-      ...(q.q ? { OR: [
-        { number: { contains: q.q, mode: 'insensitive' } }, { goods: { contains: q.q, mode: 'insensitive' } }, { project: { contains: q.q, mode: 'insensitive' } },
-        { supplier: { name: { contains: q.q, mode: 'insensitive' } } }, { supplier: { aliases: { some: { alias: { contains: q.q, mode: 'insensitive' } } } } },
-      ] } : {}),
     };
-    const all = await this.prisma.contract.findMany({ where, include: { supplier: { select: { id: true, name: true, taxId: true } }, plans: { select: { amount: true } } } });
+    let all = await this.prisma.contract.findMany({ where, include: { supplier: { select: { id: true, name: true, taxId: true } }, plans: { select: { amount: true } } } });
+    // Поиск «как угодно»: Шариф стил = Sharif Steel = Ырфкша Ыеууд = Ifhba cnbk (см. @pf/shared fuzzy)
+    if (q.q) { const ids = new Set(await fuzzyContractIds(this.prisma, q.q, where)); all = all.filter((c) => ids.has(c.id)); }
     const net = await netPaidMap(this.prisma, all.map((c) => c.id));
     // Долг в USD (по подтверждённым курсам на сегодня) — для сортировки «сначала крупный долг» по всем валютам сразу
     const book = await this.analytics.book(), set = book.asOf(todayIso());

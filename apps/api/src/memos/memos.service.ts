@@ -3,7 +3,8 @@ import { Prisma } from '@prisma/client';
 import { randomBytes } from 'node:crypto';
 import { unlink } from 'node:fs/promises';
 import { z } from 'zod';
-import { dec, money, supplierExactKey, supplierMatchKey } from '@pf/shared';
+import { dec, fuzzyFilter, money, supplierExactKey, supplierMatchKey } from '@pf/shared';
+import { contractSearchText } from '../common/fuzzy-search';
 /** Дата записки — по времени компании (Ташкент, UTC+5): после полуночи по Ташкенту уже новый день, хотя по UTC ещё вчера. */
 const memoToday = () => new Intl.DateTimeFormat('en-CA', { timeZone: process.env.APP_TZ || 'Asia/Tashkent', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
 import { AuditService } from '../audit/audit.service';
@@ -96,7 +97,7 @@ export class MemosService {
    * с поставщиком договора и этот ИНН не принадлежит другому поставщику.
    */
   async fillSupplierInn(supplierId: string, ex: Extracted, userId: string, userEmail: string) {
-    if (!ex.supplierInn || !/^\d{9}$/.test(ex.supplierInn)) return;
+    if (!ex.supplierInn || !/^(?:\d{9}|\d{14})$/.test(ex.supplierInn)) return;
     const sup = await this.prisma.supplier.findUnique({ where: { id: supplierId } });
     if (!sup || sup.taxId) return;
     const a = ex.supplierName ? supplierMatchKey(ex.supplierName) : '', b = supplierMatchKey(sup.name);
@@ -165,12 +166,9 @@ export class MemosService {
     const q = (text ?? '').trim().slice(0, 100);
     if (text !== null && q.length < 2) return [];
     // Регистр кириллицы в базе не сравнивается — ищем здесь: каждое слово должно встретиться в номере, товаре, проекте, поставщике или ИНН
-    const words = q.toLowerCase().split(/\s+/).filter(Boolean);
+    // «Как угодно»: Шариф стил = Sharif Steel = Ырфкша Ыеууд = Ifhba cnbk; лучшие совпадения — первыми
     const all = await this.prisma.contract.findMany({ where: { status: 'ACTIVE' }, include: { supplier: { select: { id: true, name: true, taxId: true, aliases: { select: { alias: true } } } } }, orderBy: { createdAt: 'desc' } });
-    const list = words.length ? all.filter((c) => {
-      const hay = [c.number, c.goods, c.project, c.supplier.name, c.supplier.taxId, ...c.supplier.aliases.map((a) => a.alias)].filter(Boolean).join(' ').toLowerCase();
-      return words.every((w) => hay.includes(w));
-    }) : all;
+    const list = fuzzyFilter(all, q, contractSearchText, { sort: true });
     const net = await netPaidMap(this.prisma, list.map((c) => c.id));
     return list.map((c) => {
       const d = contractDebt({ ...c, newPaid: net.get(c.id) ?? null });
@@ -335,7 +333,7 @@ export class MemosService {
       }
     }
     // (2) ИНН
-    if (ex.supplierInn && !c.supplier.taxId && /^\d{9}$/.test(ex.supplierInn)) {
+    if (ex.supplierInn && !c.supplier.taxId && /^(?:\d{9}|\d{14})$/.test(ex.supplierInn)) {
       const busy = await this.prisma.supplier.findFirst({ where: { taxId: ex.supplierInn, id: { not: c.supplierId } }, select: { id: true } });
       if (!busy) {
         await this.prisma.supplier.update({ where: { id: c.supplierId }, data: { taxId: ex.supplierInn } });

@@ -10,7 +10,7 @@ export const ExtractedSchema = z.object({
   contractNumber: z.string().nullable().describe('Номер договора/контракта как в документе, без «№» (например «1241Ш»)'),
   contractDate: z.string().nullable().describe('Дата договора в формате YYYY-MM-DD'),
   supplierName: z.string().nullable().describe('Наименование поставщика/продавца/исполнителя (НЕ покупателя), с организационной формой, например ООО "FERRUM METALL GROUP"'),
-  supplierInn: z.string().nullable().describe('ИНН поставщика (9 цифр), не покупателя'),
+  supplierInn: z.string().nullable().describe('ИНН поставщика (9 цифр; у ИП — ПИНФЛ 14 цифр), не покупателя'),
   amount: z.string().nullable().describe('Общая сумма договора числом без пробелов, точка — разделитель дробной части, например "249210000.00"'),
   currency: z.enum(['UZS', 'USD', 'EUR', 'RUB']).nullable().describe('Валюта суммы договора; сум = UZS'),
   orderNo: z.string().nullable().describe('Номер заказа или проекта, если указан в договоре'),
@@ -22,7 +22,9 @@ export const ExtractedSchema = z.object({
     label: z.string().nullable().describe('Кратко: когда платится этап, например «предоплата», «после поставки»'),
   })).describe('График оплаты по порядку этапов; пустой массив, если не указан'),
 });
-export type Extracted = z.infer<typeof ExtractedSchema> & { supplierInns?: string[] };
+/** Реквизиты поставщика из блока «Юридические адреса и реквизиты сторон» в конце договора (чего нет — null). */
+export interface Requisites { name: string | null; inn: string | null; mfo: string | null; account: string | null; bank: string | null; address: string | null; phone: string | null }
+export type Extracted = z.infer<typeof ExtractedSchema> & { supplierInns?: string[]; requisites?: Requisites | null };
 export interface ExtractResult { data: Extracted; method: 'ai' | 'text' | 'none'; warning?: string; /** номер взят из имени файла */ fromFilename?: boolean }
 
 export type FileKind = 'pdf' | 'docx' | 'image';
@@ -74,6 +76,11 @@ export function parseContractText(raw: string, ownInn?: string | null): Extracte
   const inns = [...new Set([...text.matchAll(/(?<![A-Za-zА-Яа-яЁё])(?:ИНН|СТИР|STIR|INN)[:\s№]*(\d{3} ?\d{3} ?\d{3})(?!\d)/gi)].map((m) => m[1]!.replace(/ /g, '')))].filter((x) => x !== ownInn);
   out.supplierInns = inns;
   if (inns.length === 1) out.supplierInn = inns[0]!;
+  // Самое надёжное — реквизиты поставщика в конце договора: название и ИНН (ПИНФЛ у ИП — 14 цифр) берём оттуда
+  const req = parseRequisites(text, ownInn);
+  out.requisites = req;
+  if (req?.name && !sameName(req.name, out.supplierName)) out.supplierName = req.name;
+  if (req?.inn) { out.supplierInn = req.inn; out.supplierInns = [req.inn, ...inns.filter((x) => x !== req.inn)]; }
   const found = findAmount(text);
   if (found) out.amount = found.amount;
   const sumAt = found?.at ?? -1;
@@ -200,11 +207,16 @@ export function parseSupplier(text: string): string | null {
   const org = new RegExp(`(?:СП\\s+)?(?:${FORMS})[ \\t]*[«"“]([^»"”\\n]{2,80})[»"”]|[«"“]([^»"”\\n]{2,80})[»"”][ \\t]*(?:${FORMS})(?![A-Za-zА-Яа-яЁё])(?:\\s+Qk)?`, 'g');
   const tidy = (m: RegExpMatchArray) => m[0]!.trim().replace(/[«“]/g, '"').replace(/[»”]/g, '"');
   const all = [...text.matchAll(org)];
-  const orgs = all.filter((m) => !/NURA/i.test(m[0]) && !ROLE_NAME.test(m[1] ?? m[2] ?? ''));
-  const party = /([^\n]{0,200}?)\s*,?\s*именуем[а-яё]*\s+(?:в\s+дальнейшем\s+)?[«"“]?\s*(?:поставщик|продавец|исполнитель)/i.exec(text);
+  // Банк в реквизитах («Банк: … "КАПИТАЛБАНК" АТ») — не сторона договора
+  const onBankLine = (m: RegExpMatchArray) => /банк|bank/i.test(m[1] ?? m[2] ?? '') || /(?:^|\s)(?:банк|bank)[а-яa-z]*\s*:/i.test(text.slice(text.lastIndexOf('\n', m.index!) + 1, m.index!));
+  const orgs = all.filter((m) => !/NURA/i.test(m[0]) && !ROLE_NAME.test(m[1] ?? m[2] ?? '') && !onBankLine(m));
+  const party = /([^\n]{0,200}?)\s*,?\s*\(?\s*именуем[а-яё]*\s+(?:в\s+дальнейшем\s+)?[–—-]?\s*[«"“]?\s*(?:поставщик|продавец|исполнитель|подрядчик)/i.exec(text);
   if (party) {
     const m = [...party[1]!.matchAll(org)].filter((x) => !ROLE_NAME.test(x[1] ?? x[2] ?? '')).pop();
     if (m && !/NURA/i.test(m[0])) return tidy(m);
+    // ИП / физлицо без формы и кавычек: «TESTOV ALI VALIYEVICH (именуемое в дальнейшем – Исполнитель)»
+    const plain = /([A-ZА-ЯЁЎҚҒҲ][A-Za-zА-Яа-яЁёЎўҚқҒғҲҳʻʼ'`‘’.-]+(?:\s+[A-ZА-ЯЁЎҚҒҲ][A-Za-zА-Яа-яЁёЎўҚқҒғҲҳʻʼ'`‘’.-]+){1,4})\s*$/.exec(party[1]!.split(/[,;:]|\n/).pop()!.trim());
+    if (plain && !/NURA|договор|шартнома/i.test(plain[1]!)) return plain[1]!;
   }
   // Что сказано сразу после организации (до следующей): «именуемое «Поставщик»», «деб юритилади», «Sotuvchi»
   const roleAfter = (m: RegExpMatchArray) => {
@@ -225,6 +237,70 @@ export function parseSupplier(text: string): string | null {
   }
   const first = named.find(([, r]) => r !== 'B');
   return first ? tidy(first[0]) : null;
+}
+
+const SUP_HEAD = /^(?:поставщик|продавец|исполнитель|подрядчик|сотувчи|етказиб\s+берувчи|бажарувчи|ижрочи|пудратчи|sotuvchi|yetkazib\s+beruvchi|bajaruvchi|ijrochi|pudratchi|supplier|seller)(?![а-яёa-zўқғҳ])/i;
+const BUY_HEAD = /^(?:покупатель|заказчик|харидор|буюртмачи|мижоз|xaridor|buyurtmachi|mijoz|buyer|customer)(?![а-яёa-zўқғҳ])/i;
+const FORM_START = new RegExp(`^(?:[«"“]|(?:${FORMS})\\s)`);
+const LABEL = /^\s*([A-Za-zА-Яа-яЁёЎўҚқҒғҲҳʻʼ'`./ ]{2,40}?)\s*:\s*(.*)$/;
+
+/** Одно и то же название, записанное по-разному (кавычки, форма, регистр) — оставляем как было. */
+function sameName(a: string, b: string | null): boolean {
+  if (!b) return false;
+  const k = (x: string) => x.toLowerCase().replace(new RegExp(`(?<![a-zа-яё])(?:${FORMS.toLowerCase()})(?![a-zа-яё])`, 'g'), ' ').replace(/[^a-zа-яё0-9ўқғҳ]+/g, '');
+  const x = k(a), y = k(b);
+  return !!x && !!y && (x === y || x.includes(y) || y.includes(x));
+}
+
+/**
+ * Реквизиты поставщика из конца договора: «7. Юридические адреса и реквизиты сторон → Исполнитель → Наименование: …, ИНН: …, МФО: …».
+ * Ищется заголовок роли поставщика отдельной строкой (или «ПОСТАВЩИК: ООО "…"»), блок — до заголовка другой стороны.
+ * Если блок принадлежит нам (наш ИНН / NURA) или колонки слиты в одну строку («Поставщик Покупатель») — null.
+ */
+export function parseRequisites(text: string, ownInn?: string | null): Requisites | null {
+  const lines = text.split('\n').map((l) => l.trim());
+  let start = -1;
+  lines.forEach((l, i) => { if (/реквизит|rekvizit|юридические\s+адреса|манзил(?:лар)?и?\s+ва|manzil(?:lar)?i?\s+va/i.test(l)) start = i; });
+  if (start < 0) start = Math.floor(lines.length * 0.55);
+  const head = (l: string) => {
+    const m = SUP_HEAD.exec(l) ?? BUY_HEAD.exec(l);
+    if (!m || l.length > 160) return null;
+    const rest = l.slice(m[0].length).trim();
+    if (rest && !/^[:–—-]/.test(rest) && !FORM_START.test(rest)) return null;   // «Поставщик обязуется…» — это текст, а не заголовок
+    return { sup: SUP_HEAD.test(l), inline: rest.replace(/^[:–—-]\s*/, '') };
+  };
+  let at = -1, inline = '';
+  for (let i = start; i < lines.length; i++) { const h = head(lines[i]!); if (h?.sup) { at = i; inline = h.inline; break; } }
+  if (at < 0) return null;
+  if (BUY_HEAD.test(inline)) return null;   // две колонки в одной строке — не разобрать
+  const block: string[] = [];
+  for (let i = at + 1; i < lines.length && block.length < 30; i++) { if (head(lines[i]!)) break; block.push(lines[i]!); }
+  // Значение поля и его продолжение на следующих строках (до следующего «Поле:»)
+  const field = (re: RegExp, more = 2): string | null => {
+    for (let i = 0; i < block.length; i++) {
+      const m = LABEL.exec(block[i]!);
+      if (!m || !re.test(m[1]!.trim())) continue;
+      const parts = [m[2]!.trim()];
+      for (let j = i + 1; j < block.length && j <= i + more && block[j] && !LABEL.test(block[j]!); j++) parts.push(block[j]!);
+      const v = parts.join(' ').replace(/\s+/g, ' ').trim();
+      return v || null;
+    }
+    return null;
+  };
+  const all = block.join('\n');
+  let name = field(/^(?:наименование|название|организация|полное\s+наименование|номи|nomi|корхона|korxona|компания|фирма|ф\.?и\.?о\.?)/i) || inline || null;
+  if (!name) name = block.find((l) => l && !LABEL.test(l) && /[A-Za-zА-Яа-яЁё]{3}/.test(l) && !/^\d|г\.|ул\.|улица|район|tumani|ko.chasi/i.test(l) && l.length < 120) ?? null;
+  name = name ? name.replace(/[«“]/g, '"').replace(/[»”]/g, '"').replace(/\s*,?\s*(?:ИНН|СТИР|STIR|INN)\b.*$/i, '').replace(/\s*\(\s*\d{3,6}\s*-[^)]*\)\s*$/, '').replace(/\s+/g, ' ').trim() || null : null;
+  const innM = /(?:ИНН|СТИР|STIR|INN|ПИНФЛ|JSHSHIR|ЖШШИР)[^\d\n]{0,8}(\d{3} ?\d{3} ?\d{3}(?: ?\d{5})?)(?!\d)/i.exec(all);
+  const inn = innM ? innM[1]!.replace(/ /g, '') : null;
+  const mfo = /(?:МФО|MFO|код\s+банка)[^\d\n]{0,8}(\d{5})(?!\d)/i.exec(all)?.[1] ?? null;
+  const account = (/(?:р\/с|р\/сч|х\/р|ҳ\/р|x\/r|h\/r|расч[её]тный\s+сч[её]т|hisob\s+raqam|ҳисоб\s+рақам)[^\d\n]{0,12}(\d{20})(?!\d)/i.exec(all) ?? /(?<!\d)(\d{20})(?!\d)/.exec(all))?.[1] ?? null;
+  const bank = field(/^(?:банк|bank|банк\s+номи|bank\s+nomi)/i);
+  const address = field(/^(?:адрес|юр\.?\s*адрес|юридический\s+адрес|manzil|манзил|manzili|манзили)/i);
+  const phone = field(/^(?:телефон|тел\.?|tel\.?|phone)/i, 0);
+  if ((inn && ownInn && inn === ownInn) || (name && /NURA/i.test(name))) return null;   // это наш блок
+  if (!name && !inn) return null;
+  return { name, inn, mfo, account, bank, address, phone: phone && /\d{5}/.test(phone) ? phone : null };
 }
 
 /**
@@ -335,7 +411,7 @@ const PROMPT = `Это договор поставки, спецификация
 - Если это спецификация или приложение «к договору № X» — в contractNumber/contractDate номер и дата ДОГОВОРА (X), а номер и дата самой спецификации/приложения — в specNo/specDate. Для обычного договора specNo и specDate = null.
 - Узбекские слова: «шартнома/shartnoma» = договор, «сотувчи/sotuvchi», «етказиб берувчи», «бажарувчи/bajaruvchi», «ижрочи» = поставщик, «харидор/xaridor», «буюртмачи», «мижоз» = покупатель, «жами/jami» = итого, «шартноманинг умумий миқдори/суммаси/қиймати» = общая сумма договора, «сўм/so'm» = UZS, «шартнома тузиш санаси» = дата договора, «маҳсулот номи» = наименование товара, «СТИР/STIR» = ИНН, «МЧЖ/MChJ» = ООО, «OK/ОК» (оилавий корхона) = семейное предприятие, «XT/ХТ» = частный предприниматель; «(бундан буён "Бажарувчи" деб аталади)» = «далее именуемый Исполнитель» — это поставщик.
 - Слова-роли («ПОСТАВЩИК», «Покупатель», «Сотувчи») — не название организации. Название — то, что в кавычках рядом с формой (ООО/МЧЖ/MChJ…).
-- ИНН (СТИР) поставщика — 9 цифр из реквизитов поставщика, не покупателя.
+- Название и ИНН (СТИР) поставщика бери из реквизитов поставщика в конце договора («Юридические адреса и реквизиты сторон» → «Исполнитель/Поставщик/Сотувчи» → «Наименование», «ИНН»), не покупателя и не банка. ИНН — 9 цифр, у ИП (ЯТТ) бывает ПИНФЛ из 14 цифр. Поставщик-ИП может быть записан просто ФИО без формы (TESTOV ALI VALIYEVICH).
 - Сумма договора — полная (с НДС): «Общая сумма договора», «Шартноманинг умумий суммаси/миқдори», иначе последнее число строки «ИТОГО/Жами». Если сумма написана прописью («Сорок три миллиона восемь тысяч сум 00 тийин») — переведи в число (43008000); «62 тийин» — это копейки (.62), а не сумма. «43 008 000-00» = 43008000.00. Не путай с суммой НДС («в т.ч. НДС»).
 График оплаты — проценты от общей суммы договора по порядку (например предоплата 30 %, затем 70 % после поставки).
 Если график задан суммами, переведи их в проценты от общей суммы.`;
@@ -384,7 +460,9 @@ async function extractInner(cfg: Config, buf: Buffer, kind: FileKind, mime: stri
       if (!r.parsed_output) throw new Error('модель вернула данные не по схеме');
       const d = r.parsed_output;
       if (ownInn && d.supplierInn === ownInn) d.supplierInn = null;
-      return { data: { ...d, paymentTerms: d.paymentTerms.filter((t) => t.percent > 0 && t.percent <= 100) }, method: 'ai' };
+      const req = text ? parseRequisites(text, ownInn) : null;
+      if (req) { d.supplierName ??= req.name; d.supplierInn ??= req.inn; }
+      return { data: { ...d, requisites: req, paymentTerms: d.paymentTerms.filter((t) => t.percent > 0 && t.percent <= 100) }, method: 'ai' };
     } catch (e) {
       const msg = e instanceof Anthropic.APIError ? `Claude API: ${e.status ?? ''} ${e.message}` : (e as Error).message;
       if (!text.trim()) return { data: { ...EMPTY }, method: 'none', warning: `Не удалось прочитать договор (${msg}).` };

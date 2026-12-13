@@ -8,3 +8,4 @@ export * from './fx';
 export * from './plant';
 export * from './origin';
 export * from './executor';
+export * from './fuzzy';

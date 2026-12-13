@@ -1,7 +1,7 @@
 'use client';
 import { useRouter } from 'next/navigation';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { Permission } from '@pf/shared';
+import { fuzzyFilter, type Permission } from '@pf/shared';
 import { api, money } from './api';
 import { Icon, type IconName } from './icons';
 import { useSession } from './session';
@@ -22,8 +22,9 @@ export function GlobalSearch({ nav, onClose }: { nav: NavItem[]; onClose: () => 
   useEffect(() => { inputRef.current?.focus(); }, []);
 
   const sections: Hit[] = useMemo(() => {
-    const t = q.trim().toLowerCase();
-    return nav.filter((n) => can(n.perm) && (!t || n.label.toLowerCase().includes(t))).slice(0, t ? 4 : 6)
+    const t = q.trim();
+    // «Как угодно»: латиницей, по звучанию или в другой раскладке («Ljujdjhs» = «Договоры»)
+    return fuzzyFilter(nav.filter((n) => can(n.perm)), t, (n) => [n.label], { sort: true }).slice(0, t ? 4 : 6)
       .map((n) => ({ key: `nav:${n.href}`, group: 'Разделы', title: n.label, href: n.href, icon: n.icon }));
   }, [nav, q, can]);
 

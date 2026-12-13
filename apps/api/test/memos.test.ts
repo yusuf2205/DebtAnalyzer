@@ -159,6 +159,24 @@ describe('узбекский счёт-договор Didox', () => {
       '10. Томонларни юридик манзиллари ва реквизитлари\nБажарувчи\nНоми: "TEST-ELECTRO" OK (00002-Test\nfiliali)\nСТИР: 301234999\nБуюртмачи\nНоми: "NURA-HIGH-TECHNOLOGIES"\nСТИР: 308824313';
     expect(parseContractText(t, '308824313')).toMatchObject({ contractNumber: '77', contractDate: '2026-11-26', supplierName: '"TEST-ELECTRO" OK', supplierInn: '301234999', amount: '190400.00', currency: 'UZS', goods: 'Фитинги для шлангов XPL 10-01' });
   });
+
+  it('поставщик — ИП без формы: данные из реквизитов в конце договора (ПИНФЛ 14 цифр, МФО, р/с, банк); банк покупателя — не поставщик', () => {
+    const t = 'Договор\nДоговор №6\nТашкент\n11.12.2026\n(дата заключения договора)\n' +
+      'TESTOV ALI VALIYEVICH (именуемое в дальнейшем – Исполнитель) в лице директора TESTOV ALI VALIYEVICH, с одной стороны, и\n' +
+      '""NURA-HIGH-TECHNOLOGIES" MAS\'ULIYATI CHEKLANGAN JAMIYAT QO`SHMA KORXONA" (именуемое в дальнейшем – Заказчик) в лице директора TESTOV B.\n' +
+      '1 Резинка - метр 1 590.00000 17 600.00 27 984 000.00 Без НДС 27 984 000.00\nИтого 27 984 000.00 27 984 000.00\n' +
+      'Общая сумма договора составляет Двадцать семь миллионов девятьсот восемьдесят четыре тысячи сум 00 тийин (сумма прописью), (27 984\n000.00)\n' +
+      '2.3. Форма платежа: 100% предоплата.\n3.1. Продукция отпускается "Поставщиком" в адрес "Покупателя".\n' +
+      '7. Юридические адреса и реквизиты сторон\nИсполнитель\nНаименование: TESTOV ALI VALIYEVICH\nАдрес: Test tumani, TEST\nKO`CHASI, 3-UY\nТелефон: 998900000001\nФакс:\n' +
+      'ИНН: 30000000000001\nОКЭД:\nР/С: 20218000000000000001\nБанк: ТОШКЕНТ Ш., "TEST BANK" АТБ\nТЕСТ ФИЛИАЛИ\nМФО: 01234\n' +
+      'Заказчик\nНаименование: "NURA-HIGH-TECHNOLOGIES"\nMAS\'ULIYATI CHEKLANGAN JAMIYAT QO`SHMA\nKORXONA\nИНН: 308824313\nР/С: 20214000000000000002\nБанк: ТОШКЕНТ Ш., "TESTKAPITAL" АТ БАНКИНИНГ\nМФО: 05555';
+    const d = parseContractText(t, '308824313');
+    expect(d).toMatchObject({ contractNumber: '6', contractDate: '2026-12-11', supplierName: 'TESTOV ALI VALIYEVICH', supplierInn: '30000000000001', amount: '27984000', currency: 'UZS' });
+    expect(d.requisites).toEqual({ name: 'TESTOV ALI VALIYEVICH', inn: '30000000000001', mfo: '01234', account: '20218000000000000001', bank: 'ТОШКЕНТ Ш., "TEST BANK" АТБ ТЕСТ ФИЛИАЛИ', address: 'Test tumani, TEST KO`CHASI, 3-UY', phone: '998900000001' });
+    // Без блока реквизитов: ИП берётся из «… (именуемое в дальнейшем – Исполнитель)», а не банк из текста
+    const noReq = t.slice(0, t.indexOf('7. Юридические'));
+    expect(parseContractText(noReq + 'Банк: "TESTKAPITAL" АТ', '308824313').supplierName).toBe('TESTOV ALI VALIYEVICH');
+  });
 });
 
 describe('спецификации к договору', () => {
@@ -839,6 +857,37 @@ describe('бот документов', () => {
     expect(await prisma.contractDocument.count({ where: { contractId: other } })).toBe(1); // тот же файл не дублируется
   });
 
+  it('поиск «как угодно»: кириллица/латиница, по звучанию, другая раскладка — в боте и на сайте; текст без цифр после файла — поиск, а не номер', async () => {
+    const { swapLayout } = await import('@pf/shared');
+    const lt = uniq().replace(/\d/g, (d) => 'kmnprstvxz'[Number(d)]!);   // только буквы — чтобы раскладка/транслит работали и для метки
+    const sup = await post(admin, '/api/suppliers').send({ name: `"FARHOD STEEL ${lt}" MCHJ` });
+    expect(sup.status).toBe(201);
+    const c = await post(admin, '/api/contracts').send({ supplierId: sup.body.id, number: `FS-${lt}`, contractDate: '2026-11-19', project: '10260274', amount: '5000', currency: 'UZS', openingPaid: '0' });
+    expect(c.status).toBe(201);
+    const queries = [`Фарход стил ${lt}`, `Farhod Steel ${lt}`, `farhodsteel ${lt}`, swapLayout(`farhod steel ${lt}`)];
+    for (const q of queries) {
+      expect((await get(admin, `/api/contracts?q=${encodeURIComponent(q)}`)).body.items.map((x: any) => x.id), q).toEqual([c.body.id]);
+      expect((await get(admin, `/api/suppliers?q=${encodeURIComponent(q)}`)).body.items.map((x: any) => x.id), q).toEqual([sup.body.id]);
+      expect((await get(admin, `/api/payments?q=${encodeURIComponent(q)}`)).status, q).toBe(200);
+    }
+    expect((await get(admin, `/api/contracts?q=${encodeURIComponent(`Фарход стил ${lt} арматура`)}`)).body.items).toEqual([]);   // каждое слово должно найтись
+    const year = 2026, cal = await get(admin, `/api/calendar/month?year=${year}&month=12&q=${encodeURIComponent(`Фарход ${lt}`)}`);
+    expect(cal.status).toBe(200);
+
+    // Бот: /find по-русски и в другой раскладке
+    const b = await bot();
+    for (const q of [`Фарход стил ${lt}`, swapLayout(`farhod steel ${lt}`)]) {
+      await b.handle(msg({ text: `/find ${q}` }));
+      expect(texts().at(-1), q).toMatch(new RegExp(`найдено 1[\\s\\S]*№FS-${lt}`, 'i'));
+    }
+    // После файла без поставщика текст без цифр — это поиск, а не «номер договора» (раньше: «Создать из файла нельзя…»)
+    await b.handle(msg({ text: '/cancel' }));
+    await prisma.botChat.update({ where: { chatId: BigInt(chat) }, data: { state: { step: 'notfound', extracted: { contractNumber: '214', supplierName: null, amount: '100', currency: 'UZS' } } } });
+    await b.handle(msg({ text: `Farhod ${lt}` }));
+    expect(texts().at(-1)).toMatch(new RegExp(`🔎 «Farhod ${lt}»: найдено 1`));
+    expect(texts().at(-1)).not.toMatch(/Создать из файла нельзя/);
+  });
+
   it('команды: /find, /debt, /week, /memos и кнопка «📝 Записка» из поиска; меню команд в Telegram', async () => {
     const { DocBotService, BOT_COMMANDS } = await import('../src/memos/doc-bot.service');
     const bot = app.get(DocBotService);
@@ -861,7 +910,9 @@ describe('бот документов', () => {
     await bot.handle(msg({ text: `/find арматура ${tag}` }));
     expect(texts().at(-1)).toMatch(/найдено 1/);
     await bot.handle(msg({ text: '/find' }));
-    expect(texts().at(-1)).toMatch(/Напишите, что искать/);
+    expect(texts().at(-1)).toMatch(/Что найти\? Напишите номер договора, поставщика/);
+    await bot.handle(msg({ text: `арматура ${tag}` }));   // следующее сообщение — это запрос
+    expect(texts().at(-1)).toMatch(/🔎 «арматура .*»: найдено 1/);
 
     // Кнопка из поиска открывает расчёт записки
     await bot.handle({ update_id: Math.floor(Math.random() * 1e9), callback_query: { id: 'q', from: { id: chat }, data: `memo:${a}`, message: { message_id: 9, chat: { id: chat, type: 'private' } } } });

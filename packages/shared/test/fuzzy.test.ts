@@ -1,0 +1,34 @@
+import { describe, expect, it } from 'vitest';
+import { fuzzyFilter, fuzzyMatch, swapLayout } from '../src/fuzzy';
+
+const sups = ['Sharif-Steel', 'ООО «ШАРИФ СТИЛ»', 'TEST-ELECTRO OK', 'Ташкент Цемент', 'Steel Line LLC', 'ООО Краска-Плюс'];
+
+describe('умный поиск', () => {
+  it('раскладка', () => {
+    expect(swapLayout('Ырфкша Ыеууд')).toBe('sharif steel');
+    expect(swapLayout('Ifhba cnbk')).toBe('шариф стил');
+  });
+  it.each(['Шариф стил', 'Sharif Steel', 'Ырфкша Ыеууд', 'Ifhba cnbk', 'шариф', 'SHARIFSTEEL', 'шарифстил'])('«%s» находит Sharif-Steel', (q) => {
+    const r = fuzzyFilter(sups, q, (s) => [s]);
+    expect(r).toContain('Sharif-Steel');
+    expect(r).toContain('ООО «ШАРИФ СТИЛ»');
+    expect(r).not.toContain('TEST-ELECTRO OK');
+    expect(r).not.toContain('Steel Line LLC');
+  });
+  it('по звучанию и транслиту', () => {
+    expect(fuzzyMatch('электро', 'TEST-ELECTRO OK')).toBe(true);
+    expect(fuzzyMatch('toshkent', 'Ташкент Цемент')).toBe(true);
+    expect(fuzzyMatch('cement', 'Ташкент Цемент')).toBe(true);
+    expect(fuzzyMatch('краской', 'ООО Краска-Плюс')).toBe(true);
+    expect(fuzzyMatch('стил', 'TEST-ELECTRO OK')).toBe(false);
+  });
+  it('числа и номера', () => {
+    expect(fuzzyFilter(['Договор 131', 'Договор 96'], '131', (s) => [s])).toEqual(['Договор 131']);
+    expect(fuzzyMatch('ЦАЦБ-003023', 'Спецификация № ЦАЦБ-003023')).toBe(true);
+  });
+  it('другая раскладка — только если как написано ничего не нашлось; сортировка', () => {
+    expect(fuzzyFilter(['abc', 'Steel Line LLC', 'Sharif-Steel'], 'sharif steel', (s) => [s], { sort: true })).toEqual(['Sharif-Steel']);
+    expect(fuzzyFilter(['Stil group', 'Steel Line'], 'steel', (s) => [s], { sort: true })).toEqual(['Steel Line', 'Stil group']);
+    expect(fuzzyFilter(sups, '', (s) => [s])).toEqual(sups);
+  });
+});
