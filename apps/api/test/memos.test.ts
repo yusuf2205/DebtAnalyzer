@@ -731,6 +731,36 @@ describe('бот документов', () => {
   });
 });
 
+describe('удаление договора (право «Удаление договоров»)', () => {
+  it('по умолчанию — только у суперадмина (не у администратора и менеджера); записки удаляются вместе с договором; с платежами — нельзя', async () => {
+    const del = (sess: S, u: string) => sess.agent.delete(u).set('x-csrf-token', sess.csrf);
+    const id = await contract(`DEL-${uniq()}`, '1000000', '0');
+    const memo = (await post(mgr, '/api/memos').send({ contractId: id, option: 'rest' })).body;
+    expect(memo.number).toBeTruthy();
+    expect((await get(mgr, `/api/contracts/${id}/delete-check`)).status).toBe(403);
+    expect((await del(mgr, `/api/contracts/${id}`)).status).toBe(403);
+    const adm = await user(admin, `memo-adm-${uniq()}@example.test`, { role: 'ADMIN' });
+    expect((await del(adm, `/api/contracts/${id}`)).status).toBe(403);
+    const chk = (await get(admin, `/api/contracts/${id}/delete-check`)).body;
+    expect(chk).toMatchObject({ blockers: [], memos: [memo.number], requests: 1 });
+    const r = await del(admin, `/api/contracts/${id}`);
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
+    expect(await prisma.contract.count({ where: { id } })).toBe(0);
+    expect(await prisma.paymentMemo.count({ where: { number: memo.number } })).toBe(0);
+    expect(await prisma.paymentRequest.count({ where: { contractId: id } })).toBe(0);
+    expect(await prisma.auditLog.count({ where: { action: 'contract.delete', entityId: id } })).toBe(1);
+
+    // с платежом — только архив
+    const id2 = await contract(`DEL-${uniq()}`, '1000000', '0');
+    const pay = await post(admin, '/api/payments').send({ contractId: id2, paymentDate: '2026-12-01', amount: '100', idempotencyKey: randomUUID() });
+    expect(pay.status, JSON.stringify(pay.body)).toBe(201);
+    expect((await get(admin, `/api/contracts/${id2}/delete-check`)).body.blockers[0]).toMatch(/есть платежи \(1\)/);
+    const r2 = await del(admin, `/api/contracts/${id2}`);
+    expect(r2.status).toBe(409); expect(r2.body.message).toMatch(/Удалить нельзя: по договору есть платежи.*архив/);
+    expect(await prisma.contract.count({ where: { id: id2 } })).toBe(1);
+  });
+});
+
 async function contractDocx(number: string, inn = '399000222') {
   const zip = new JSZip();
   zip.file('word/document.xml', `<w:document><w:body><w:p><w:r><w:t>ДОГОВОР ПОСТАВКИ № ${number}</w:t></w:r></w:p><w:p><w:r><w:t>от 01.12.2026 ООО "WEB SUPPLIER" ИНН ${inn}</w:t></w:r></w:p>` +

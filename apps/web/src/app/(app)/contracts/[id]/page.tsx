@@ -1,6 +1,6 @@
 'use client';
 import Link from 'next/link';
-import { useParams } from 'next/navigation';
+import { useParams, useRouter } from 'next/navigation';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, money } from '@/lib/api';
 import { HistoryList } from '@/lib/history';
@@ -20,6 +20,7 @@ export default function ContractPage() {
   const [error, setError] = useState('');
   const [edit, setEdit] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
+  const router = useRouter();
   const load = useCallback(() => api('GET', `/contracts/${id}`).then(setC).catch((e) => setError(e.message)), [id]);
   useEffect(() => { load(); }, [load]);
   useLiveRefresh(load);
@@ -42,6 +43,15 @@ export default function ContractPage() {
           {can('contracts.archive') && (archived
             ? <button className="btn" onClick={() => act(() => api('POST', `/contracts/${id}/restore`))}>Восстановить</button>
             : <button className="btn" onClick={() => confirm('Архивировать договор? Он исчезнет из списков и итогов, но сохранится в системе.') && act(() => api('POST', `/contracts/${id}/archive`))}>В архив</button>)}
+          {can('contracts.delete') && <button className="btn" style={{ color: 'var(--debt)' }} onClick={() => act(async () => {
+            const d = await api<{ number: string | null; blockers: string[]; memos: string[]; requests: number; documents: number; fromSheet: boolean; sourceRow: number | null }>('GET', `/contracts/${id}/delete-check`);
+            if (d.blockers.length) { alert(`Удалить договор нельзя: ${d.blockers.join('; ')}.\n\nОтправьте его в архив.`); return; }
+            const also = [d.memos.length && `служебные записки: ${d.memos.join(', ')}`, d.requests && `заявки на оплату: ${d.requests}`, d.documents && `документы: ${d.documents}`].filter(Boolean);
+            const sheet = d.fromSheet ? `\n\nВажно: если строка договора${d.sourceRow ? ` (строка ${d.sourceRow})` : ''} ещё есть в Google Таблице, удалите её и там — иначе договор снова появится при синхронизации.` : '';
+            if (!confirm(`Удалить договор ${d.number ?? ''} безвозвратно?${also.length ? `\n\nВместе с ним удалятся — ${also.join('; ')}.` : ''}${sheet}`)) return;
+            await api('DELETE', `/contracts/${id}`);
+            router.push('/contracts');
+          })}>Удалить</button>}
         </div>
       </div>
       {error && <p role="alert" className="b-err">{error}</p>}

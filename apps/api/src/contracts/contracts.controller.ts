@@ -1,5 +1,5 @@
 import {
-  BadRequestException, Body, Controller, Delete, ForbiddenException, Get, NotFoundException, Param, ParseUUIDPipe, Patch, Post, Query, Res, StreamableFile, UploadedFile, UseInterceptors,
+  BadRequestException, Body, ConflictException, Controller, Delete, ForbiddenException, Get, NotFoundException, Param, ParseUUIDPipe, Patch, Post, Query, Res, StreamableFile, UploadedFile, UseInterceptors,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import type { Response } from 'express';
@@ -275,6 +275,56 @@ export class ContractsController {
       updated++;
     }
     return { updated, skipped };
+  }
+
+  /** Можно ли удалить договор и что удалится вместе с ним (для окна подтверждения). */
+  @Get(':id/delete-check')
+  @RequirePermission('contracts.delete')
+  deleteCheck(@Param('id', ParseUUIDPipe) id: string) {
+    return this.deleteInfo(id);
+  }
+
+  /**
+   * Безвозвратное удаление договора (ошибочный, дубль). Нельзя, если есть платежи (деньги — только архив),
+   * согласованные/оплаченные заявки или записка, где есть и другие договоры. Вместе с договором удаляются его
+   * план, заявки, служебные записки и записи о документах; ссылки сверки, банковских строк и изменений таблицы обнуляются.
+   */
+  @Delete(':id')
+  @RequirePermission('contracts.delete')
+  async remove(@CurrentUser() u: AuthUser, @Param('id', ParseUUIDPipe) id: string, @ClientIp() ip: string | null) {
+    const info = await this.deleteInfo(id);
+    if (info.blockers.length) throw new ConflictException(`Удалить нельзя: ${info.blockers.join('; ')}. Отправьте договор в архив.`);
+    const before = await this.prisma.contract.findUniqueOrThrow({ where: { id } });
+    await this.prisma.$transaction(async (tx) => {
+      await tx.paymentMemo.deleteMany({ where: { contractId: id } });
+      await tx.paymentRequest.deleteMany({ where: { contractId: id } });
+      await tx.contractDocument.deleteMany({ where: { contractId: id } });
+      await tx.reconciliationTask.updateMany({ where: { contractId: id }, data: { contractId: null } });
+      await tx.sheetChange.updateMany({ where: { contractId: id }, data: { contractId: null } });
+      await tx.bankLine.updateMany({ where: { contractId: id }, data: { contractId: null } });
+      await tx.contract.delete({ where: { id } });   // план удаляется каскадом
+    });
+    await this.audit.log({ userId: u.id, userEmail: u.email, action: 'contract.delete', entity: 'Contract', entityId: id, before, meta: { memos: info.memos, requests: info.requests, documents: info.documents }, ip });
+    return { ok: true };
+  }
+
+  private async deleteInfo(id: string) {
+    const c = await this.prisma.contract.findUnique({ where: { id }, select: { id: true, number: true, sourceBatchId: true, sourceRow: true } });
+    if (!c) throw new NotFoundException('Договор не найден');
+    const [payments, requests, memos, lines, documents] = await Promise.all([
+      this.prisma.payment.count({ where: { contractId: id } }),
+      this.prisma.paymentRequest.findMany({ where: { contractId: id }, select: { status: true } }),
+      this.prisma.paymentMemo.findMany({ where: { contractId: id }, select: { number: true, _count: { select: { lines: true } } } }),
+      this.prisma.paymentMemoLine.findMany({ where: { contractId: id }, select: { memo: { select: { number: true } } } }),
+      this.prisma.contractDocument.count({ where: { contractId: id, deletedAt: null } }),
+    ]);
+    const blockers: string[] = [];
+    if (payments) blockers.push(`по договору есть платежи (${payments})`);
+    const decided = requests.filter((r) => r.status === 'APPROVED' || r.status === 'PAID').length;
+    if (decided) blockers.push(`есть согласованные или оплаченные заявки на оплату (${decided})`);
+    for (const m of memos) if (m._count.lines) blockers.push(`записка ${m.number} включает и другие договоры`);
+    for (const l of lines) blockers.push(`договор входит в записку ${l.memo.number} вместе с другими договорами`);
+    return { number: c.number, blockers, memos: memos.map((m) => m.number), requests: requests.length, documents, fromSheet: !!c.sourceBatchId, sourceRow: c.sourceRow };
   }
 
   @Post(':id/archive')

@@ -5,7 +5,7 @@ export const ROLE_LABELS: Record<Role, string> = { SUPER_ADMIN: 'Суперад�
 export const PERMISSIONS = [
   'dashboard.view', 'reports.view', 'reports.export',
   'suppliers.view', 'suppliers.manage', 'suppliers.merge',
-  'contracts.view', 'contracts.manage', 'contracts.archive',
+  'contracts.view', 'contracts.manage', 'contracts.archive', 'contracts.delete',
   'payments.view', 'payments.create', 'payments.approve', 'payments.reverse',
   'plans.view', 'plans.manage',
   'fx.view', 'fx.manage',
@@ -29,7 +29,8 @@ const VIEW: Permission[] = [
 export const ROLE_PERMISSIONS: Record<Role, readonly Permission[]> = {
   SUPER_ADMIN: PERMISSIONS,
   // ADMIN управляет системой и пользователями, но не подтверждает платежи (разделение обязанностей) и не управляет ролями.
-  ADMIN: PERMISSIONS.filter((p) => p !== 'payments.approve' && p !== 'payments.reverse' && p !== 'roles.manage' && p !== 'sheets.changes'),
+  // Удаление договоров — только SUPER_ADMIN; другим ролям его выдаёт SUPER_ADMIN в «Роли и права».
+  ADMIN: PERMISSIONS.filter((p) => p !== 'payments.approve' && p !== 'payments.reverse' && p !== 'roles.manage' && p !== 'sheets.changes' && p !== 'contracts.delete'),
   FINANCE: [...VIEW, 'payments.create', 'payments.approve', 'payments.reverse', 'fx.manage', 'import.run', 'import.commit', 'reconciliation.resolve', 'plans.manage', 'audit.view'],
   MANAGER: [...VIEW, 'suppliers.manage', 'suppliers.merge', 'contracts.manage', 'contracts.archive', 'plans.manage', 'payments.create', 'import.run'],
   VIEWER: VIEW,
@@ -55,6 +56,7 @@ export const PERMISSION_GROUPS: { key: string; title: string; items: { perm: Per
     { perm: 'contracts.view', label: 'Просмотр договоров' },
     { perm: 'contracts.manage', label: 'Создание и изменение договоров' },
     { perm: 'contracts.archive', label: 'Архивирование договоров' },
+    { perm: 'contracts.delete', label: 'Удаление договоров', hint: 'Безвозвратно. По умолчанию — только у суперадмина. Только договоры без платежей и без согласованных заявок; записки по договору удаляются вместе с ним' },
   ] },
   { key: 'payments', title: 'Платежи', items: [
     { perm: 'payments.view', label: 'Просмотр платежей' },
@@ -95,7 +97,7 @@ export const PERMISSION_LABEL: Record<string, string> = Object.fromEntries(PERMI
 export const PERMISSION_REQUIRES: Partial<Record<Permission, readonly Permission[]>> = {
   'reports.export': ['reports.view'],
   'suppliers.manage': ['suppliers.view'], 'suppliers.merge': ['suppliers.view'],
-  'contracts.manage': ['contracts.view'], 'contracts.archive': ['contracts.view'],
+  'contracts.manage': ['contracts.view'], 'contracts.archive': ['contracts.view'], 'contracts.delete': ['contracts.view'],
   'payments.create': ['payments.view'], 'payments.approve': ['payments.view'], 'payments.reverse': ['payments.view'],
   'plans.manage': ['plans.view'], 'fx.manage': ['fx.view'],
   'import.run': ['import.view'], 'import.commit': ['import.view'],
