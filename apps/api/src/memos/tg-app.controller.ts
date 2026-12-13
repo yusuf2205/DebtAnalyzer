@@ -3,7 +3,7 @@ import { Throttle } from '@nestjs/throttler';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import type { Request } from 'express';
 import { z } from 'zod';
-import { DEFAULT_WEEK_BOUNDS, fuzzyFilter, validateBounds, weekOfDate, type WeekBounds } from '@pf/shared';
+import { DEFAULT_WEEK_BOUNDS, ROLE_LABELS, fuzzyFilter, validateBounds, weekOfDate, type WeekBounds } from '@pf/shared';
 import { AuthService } from '../auth/auth.service';
 import { ClientIp, CurrentUser, Public, RequirePermission } from '../auth/decorators';
 import type { AuthUser } from '../common/types';
@@ -70,7 +70,7 @@ export class TgAppController {
   @Get('home')
   async home(@CurrentUser() u: AuthUser) {
     const can = (p: string) => u.permissions.includes(p as never);
-    const out: Record<string, unknown> = { name: u.name, appUrl: this.memos.appUrl('/dashboard') };
+    const out: Record<string, unknown> = { name: u.name, role: u.customRole?.name ?? ROLE_LABELS[u.role] ?? u.role, appUrl: this.memos.appUrl('/dashboard'), inbox: await this.inbox(u) };
     if (can('contracts.view')) {
       const list = (await this.memos.botSearch(null)).filter((c) => Number(c.debt) > 0);
       const by = new Map<string, number>();
@@ -81,6 +81,25 @@ export class TgAppController {
     if (can('payments.view')) out.memos = (await this.memos.botMyMemos(u.id, 3)).map((m) => ({ ...m, memoDate: m.memoDate.toISOString().slice(0, 10) }));
     out.executor = (await this.memos.executorChoices(u.id)).remembered;
     return out;
+  }
+
+  /**
+   * «Ждут вас»: счётчики по роли — только разделы, на которые у пользователя есть право. Финансист видит заявки и платежи
+   * на согласование и курсы ЦБ на подтверждение; администратор — состояние системы и пользователей; кто видит изменения
+   * из Google Таблицы — непросмотренные изменения. Свои заявки и платежи согласовать нельзя, поэтому они не считаются.
+   */
+  private async inbox(u: AuthUser) {
+    const can = (p: string) => u.permissions.includes(p as never);
+    const notMine = u.role === 'SUPER_ADMIN' ? {} : { createdById: { not: u.id } };
+    const [requests, payments, fx, recon, changes, users] = await Promise.all([
+      can('payments.approve') ? this.prisma.paymentRequest.count({ where: { status: 'REQUESTED', ...notMine } }) : null,
+      can('payments.approve') ? this.prisma.payment.count({ where: { status: 'PENDING', ...notMine } }) : null,
+      can('fx.manage') ? this.prisma.fxRate.count({ where: { status: 'PENDING_CONFIRMATION' } }) : null,
+      can('reconciliation.view') ? this.prisma.reconciliationTask.count({ where: { status: { in: ['PENDING', 'MATCHED'] } } }) : null,
+      can('sheets.changes') ? this.prisma.sheetChange.count({ where: { seenAt: null } }) : null,
+      can('users.view') ? this.prisma.user.count({ where: { isActive: true } }) : null,
+    ]);
+    return { requests, payments, fx, recon, changes, users };
   }
 
   private async weekData(next: boolean) {

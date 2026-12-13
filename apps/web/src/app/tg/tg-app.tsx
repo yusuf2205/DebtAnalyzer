@@ -25,7 +25,8 @@ const dateRu = (iso: string | null | undefined) => (iso ? `${iso.slice(8, 10)}.$
 const shownNo = (n: string | null) => (n ?? '—').replace(/^\s*(?:договор|счет\s*-?\s*договор|счёт\s*-?\s*договор)\s*/i, '').replace(/^№\s*/, '').replace(/\s+/g, ' ').trim() || '—';
 
 interface User { id: string; name: string; permissions: string[]; mustChangePassword: boolean }
-type View = { v: 'home' } | { v: 'search'; q?: string } | { v: 'contract'; id: string } | { v: 'debt' } | { v: 'week' } | { v: 'memos' } | { v: 'folders' } | { v: 'settings'; note?: string };
+type View = { v: 'home' } | { v: 'search'; q?: string } | { v: 'contract'; id: string } | { v: 'debt' } | { v: 'week' } | { v: 'memos' } | { v: 'folders' } | { v: 'settings'; note?: string }
+  | { v: 'approvals'; tab?: 'requests' | 'payments' } | { v: 'fx' } | { v: 'changes' } | { v: 'users' } | { v: 'audit' } | { v: 'system' };
 interface Found { id: string; number: string | null; contractDate: string | null; supplier: { id: string; name: string }; goods: string | null; currency: string; amount: string; paid: string; debt: string }
 
 // ───────── мелкие элементы ─────────
@@ -132,6 +133,12 @@ export function TgApp() {
       {view.v === 'memos' && <Memos go={go} />}
       {view.v === 'folders' && <Folders />}
       {view.v === 'settings' && <Settings note={view.note} can={can} />}
+      {view.v === 'approvals' && <Approvals tab={view.tab ?? 'requests'} go={go} />}
+      {view.v === 'fx' && <Fx can={can} />}
+      {view.v === 'changes' && <Changes go={go} />}
+      {view.v === 'users' && <Users me={user.id} can={can} />}
+      {view.v === 'audit' && <Audit />}
+      {view.v === 'system' && <SystemStatus />}
     </Shell>
   );
 }
@@ -141,8 +148,9 @@ function Shell({ children }: { children: ReactNode }) {
 }
 
 // ───────── Главная ─────────
+interface Inbox { requests: number | null; payments: number | null; fx: number | null; recon: number | null; changes: number | null; users: number | null }
 interface HomeData {
-  name: string; appUrl: string | null; executor: string | null;
+  name: string; role: string; appUrl: string | null; executor: string | null; inbox: Inbox;
   debt?: { contracts: number; suppliers: number; totals: { currency: string; amount: string }[] };
   week?: { label: string; count: number; totals: { currency: string; amount: string }[] };
   memos?: { id: string; number: string; memoDate: string; supplier: string; totals: { currency: string; amount: string }[]; url: string; status: string; requestStatus: string | null }[];
@@ -157,9 +165,36 @@ function Home({ user, can, go }: { user: User; can: (p: string) => boolean; go: 
     { icon: 'folder', label: 'Папки Drive', hint: 'документы поставщиков', v: { v: 'folders' }, perm: 'contracts.view' },
     { icon: 'user', label: 'Настройки', hint: 'исполнитель, мои данные', v: { v: 'settings' }, perm: 'payments.create' },
   ];
+  // Управление — по правам роли (администратор, финансы, суперадмин, настраиваемые роли)
+  const adminAll: { icon: IconName; label: string; hint: string; v: View; perm: string }[] = [
+    { icon: 'check', label: 'Согласование', hint: 'заявки и платежи', v: { v: 'approvals' }, perm: 'payments.approve' },
+    { icon: 'fx', label: 'Курсы валют', hint: 'ЦБ, подтверждение', v: { v: 'fx' }, perm: 'fx.view' },
+    { icon: 'sheet', label: 'Изменения в таблице', hint: 'что поменяли в Google Sheets', v: { v: 'changes' }, perm: 'sheets.changes' },
+    { icon: 'users', label: 'Пользователи', hint: 'роли, доступ', v: { v: 'users' }, perm: 'users.view' },
+    { icon: 'shield', label: 'Журнал', hint: 'кто что сделал', v: { v: 'audit' }, perm: 'audit.view' },
+    { icon: 'system', label: 'Система', hint: 'копии, воркер, диск', v: { v: 'system' }, perm: 'settings.manage' },
+  ];
+  const admin = adminAll.filter((t) => can(t.perm));
+  const ib = data?.inbox;
+  const waitsAll: { label: string; n: number; v: View }[] = ib ? [
+    { label: 'Заявки на согласование', n: ib.requests ?? 0, v: { v: 'approvals', tab: 'requests' } },
+    { label: 'Платежи на подтверждение', n: ib.payments ?? 0, v: { v: 'approvals', tab: 'payments' } },
+    { label: 'Курсы ЦБ ждут подтверждения', n: ib.fx ?? 0, v: { v: 'fx' } },
+    { label: 'Изменения из Google Таблицы', n: ib.changes ?? 0, v: { v: 'changes' } },
+  ] : [];
+  const waits = waitsAll.filter((w) => w.n > 0);
   return (
     <>
-      <div className="mb-4 mt-1"><div className="text-[22px] font-bold tracking-tight">Здравствуйте, {user.name}!</div><Muted>Procurement Finance</Muted></div>
+      <div className="mb-4 mt-1"><div className="text-[22px] font-bold tracking-tight">Здравствуйте, {user.name}!</div>
+        <Muted>Procurement Finance{data?.role && <> · <span className="rounded-full px-2 py-0.5 text-[12px] font-semibold" style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}>{data.role}</span></>}</Muted></div>
+      {waits.length > 0 && <Card className="mb-3">
+        <div className="font-semibold mb-1">🔔 Ждут вас</div>
+        {waits.map((w) => (
+          <button key={w.label} type="button" onClick={() => go(w.v)} className="w-full flex justify-between items-center py-2 text-left text-[14px]" style={{ borderTop: '1px solid var(--border)' }}>
+            <span>{w.label}</span><span className="rounded-full px-2.5 py-0.5 font-bold text-[13px]" style={{ background: 'var(--accent)', color: 'var(--on-accent)' }}>{w.n}</span>
+          </button>
+        ))}
+      </Card>}
       <div onClick={() => go({ v: 'search' })} role="button"><SearchBox value="" onChange={() => go({ v: 'search' })} placeholder="Найти: Шариф стил, 1241Ш, арматура…" /></div>
       <div className="grid grid-cols-2 gap-2.5 mb-4">
         {data?.debt && <Card onClick={() => go({ v: 'debt' })} className="col-span-2">
@@ -181,13 +216,25 @@ function Home({ user, can, go }: { user: User; can: (p: string) => boolean; go: 
           </Card>
         ))}
       </div>
+      {admin.length > 0 && <>
+        <div className="mt-5 mb-2 font-semibold">Управление</div>
+        <div className="grid grid-cols-2 gap-2.5">
+          {admin.map((t) => (
+            <Card key={t.label} onClick={() => go(t.v)}>
+              <div className="h-9 w-9 rounded-xl grid place-items-center mb-2" style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}><Icon name={t.icon} size={20} /></div>
+              <div className="font-semibold text-[15px] leading-tight">{t.label}</div><Muted>{t.hint}</Muted>
+            </Card>
+          ))}
+        </div>
+      </>}
+      {!!ib?.recon && data?.appUrl && <div className="mt-3"><Muted>Сверка с банком: открытых задач {ib.recon} · <span role="button" style={{ color: 'var(--accent)' }} onClick={() => openExternal(data.appUrl!.replace(/\/dashboard$/, '/reconciliation'))}>открыть на сайте</span></Muted></div>}
       {!!data?.memos?.length && <>
         <div className="mt-5 mb-2 font-semibold">Последние записки</div>
         <div className="space-y-2">{data.memos.map((m) => <MemoRow key={m.id} m={m} />)}</div>
       </>}
       {data?.executor && <div className="mt-4"><Muted>«Исполнитель» в новых договорах: <b>{data.executor}</b> · <span role="button" style={{ color: 'var(--accent)' }} onClick={() => go({ v: 'settings' })}>сменить</span></Muted></div>}
       {data?.appUrl && <div className="mt-5"><Btn kind="ghost" icon="external" onClick={() => openExternal(data.appUrl!)}>Открыть сайт</Btn></div>}
-      <div className="mt-4"><Muted>Пришлите договор боту в чат — он найдёт его в реестре и подготовит записку.</Muted></div>
+      {can('payments.create') && <div className="mt-4"><Muted>Пришлите договор боту в чат — он найдёт его в реестре и подготовит записку.</Muted></div>}
     </>
   );
 }
@@ -490,6 +537,244 @@ function Settings({ note, can }: { note?: string; can: (p: string) => boolean })
         {field('start', 'Номер следующей записки', 'CO-3081')}
         <Btn onClick={saveProfile}>Сохранить</Btn>
       </Card>}
+    </>
+  );
+}
+
+// ───────── Управление: согласование заявок и платежей (финансы, суперадмин) ─────────
+interface Req { id: string; contract: { id: string; number: string | null }; supplier: { name: string }; amount: string; currency: string; dueDate: string; comment: string | null; createdBy: { id: string; name: string | null } }
+interface Pay { id: string; contract: { id: string; number: string | null }; supplier: { name: string }; paymentDate: string; amount: string; currency: string; kind: string; bankDocument: string | null; comment: string | null; createdBy: { id: string; name: string | null }; documentCount: number }
+const inputStyle = { background: 'var(--panel-2)', border: '1px solid var(--border)', color: 'var(--text)' } as const;
+
+/** Карточка с кнопками «Согласовать» / «Отклонить» (с причиной). Ошибка (например, переплата) — внутри карточки. */
+function Decide({ children, onApprove, onReject, approveLabel = 'Согласовать' }: { children: ReactNode; onApprove: () => Promise<void>; onReject: (reason: string) => Promise<void>; approveLabel?: string }) {
+  const [busy, setBusy] = useState(false), [rej, setRej] = useState<string | null>(null), [err, setErr] = useState(''), [done, setDone] = useState('');
+  const run = async (f: () => Promise<void>, ok: string) => { setBusy(true); setErr(''); try { await f(); setDone(ok); haptic('success'); } catch (e) { setErr(errText(e)); haptic('error'); } finally { setBusy(false); } };
+  return (
+    <Card>
+      {children}
+      {done ? <div className="mt-2 text-[14px] font-semibold">{done}</div> : <>
+        {rej === null ? <div className="grid grid-cols-2 gap-2 mt-2.5">
+          <Btn disabled={busy} onClick={() => run(onApprove, '✅ Готово')}>{approveLabel}</Btn>
+          <Btn kind="ghost" disabled={busy} onClick={() => setRej('')}>Отклонить</Btn>
+        </div> : <div className="mt-2.5 space-y-2">
+          <input autoFocus value={rej} onChange={(e) => setRej(e.target.value)} placeholder="Причина отклонения" className="w-full rounded-xl px-3 py-2.5 text-[15px] outline-none" style={inputStyle} />
+          <div className="grid grid-cols-2 gap-2">
+            <Btn disabled={busy || rej.trim().length < 3} onClick={() => run(() => onReject(rej.trim()), '✖ Отклонено')}>Отклонить</Btn>
+            <Btn kind="ghost" onClick={() => setRej(null)}>Отмена</Btn>
+          </div>
+        </div>}
+        {err && <div className="mt-2"><ErrorBox text={err} /></div>}
+      </>}
+    </Card>
+  );
+}
+
+function Approvals({ tab: initial, go }: { tab: 'requests' | 'payments'; go: (v: View) => void }) {
+  const [tab, setTab] = useState(initial);
+  const reqs = useLoad<{ items: Req[] }>(tab === 'requests' ? '/payment-requests?status=REQUESTED&limit=100' : null);
+  const pays = useLoad<{ items: Pay[]; total: number }>(tab === 'payments' ? '/payments?status=PENDING&pageSize=100' : null);
+  const cur = tab === 'requests' ? reqs : pays;
+  const approvePay = async (p: Pay) => {
+    try { await api('POST', `/payments/${p.id}/approve`, {}); }
+    catch (e) {
+      if (e instanceof ApiError && e.code === 'OVERPAYMENT' && confirm(`${e.message}\n\nПодтвердить с переплатой?`)) { await api('POST', `/payments/${p.id}/approve`, { confirmOverpayment: true }); return; }
+      throw e;
+    }
+  };
+  return (
+    <>
+      <Title sub="Свои заявки и платежи согласует другой сотрудник">Согласование</Title>
+      <div className="grid grid-cols-2 gap-2 mb-3 p-1 rounded-xl" style={{ background: 'var(--panel-2)' }}>
+        {(['requests', 'payments'] as const).map((t) => <button key={t} type="button" onClick={() => setTab(t)} className="rounded-lg py-2 text-[14px] font-semibold" style={tab === t ? { background: 'var(--panel)', boxShadow: 'var(--shadow-sm)' } : { color: 'var(--muted)' }}>{t === 'requests' ? 'Заявки на оплату' : 'Платежи'}</button>)}
+      </div>
+      {cur.err && <ErrorBox text={cur.err} />}
+      {cur.loading && <Spinner />}
+      {tab === 'requests' && reqs.data && !reqs.loading && (reqs.data.items.length ? <div className="space-y-2">{reqs.data.items.map((r) => (
+        <Decide key={r.id} onApprove={() => api('POST', `/payment-requests/${r.id}/approve`)} onReject={(reason) => api('POST', `/payment-requests/${r.id}/reject`, { reason })}>
+          <div className="flex justify-between gap-2" role="button" onClick={() => go({ v: 'contract', id: r.contract.id })}>
+            <div className="min-w-0"><div className="font-semibold text-[14px]">{r.supplier.name}</div><Muted>№{shownNo(r.contract.number)} · оплатить до {dateRu(r.dueDate)}</Muted><Muted>от: {r.createdBy.name ?? '—'}{r.comment ? ` · ${r.comment}` : ''}</Muted></div>
+            <div className="font-bold text-[15px] shrink-0 text-right">{num(r.amount)}<Muted>{r.currency}</Muted></div>
+          </div>
+        </Decide>
+      ))}</div> : <Empty>Заявок на согласование нет 👍</Empty>)}
+      {tab === 'payments' && pays.data && !pays.loading && (pays.data.items.length ? <div className="space-y-2">{pays.data.items.map((p) => (
+        <Decide key={p.id} approveLabel="Подтвердить" onApprove={() => approvePay(p)} onReject={(reason) => api('POST', `/payments/${p.id}/reject`, { reason })}>
+          <div className="flex justify-between gap-2" role="button" onClick={() => go({ v: 'contract', id: p.contract.id })}>
+            <div className="min-w-0"><div className="font-semibold text-[14px]">{p.kind === 'REFUND' ? '↩ Возврат · ' : ''}{p.supplier.name}</div><Muted>№{shownNo(p.contract.number)} · платёж от {dateRu(p.paymentDate)}</Muted>
+              <Muted>от: {p.createdBy.name ?? '—'}{p.bankDocument ? ` · п/п ${p.bankDocument}` : ''}{p.documentCount ? ` · 📎 ${p.documentCount}` : ''}</Muted></div>
+            <div className="font-bold text-[15px] shrink-0 text-right">{num(p.amount)}<Muted>{p.currency}</Muted></div>
+          </div>
+        </Decide>
+      ))}</div> : <Empty>Платежей на подтверждение нет 👍</Empty>)}
+    </>
+  );
+}
+
+// ───────── Курсы валют ─────────
+interface Rate { id: string; currency: string; uzsPerUnit: string; effectiveDate: string | null; status: string; source: string }
+function Fx({ can }: { can: (p: string) => boolean }) {
+  const { data, err, loading, reload } = useLoad<Rate[]>('/fx/rates');
+  const [msg, setMsg] = useState(''), [busy, setBusy] = useState(false);
+  const act = async (f: () => Promise<unknown>, ok: string) => { setBusy(true); setMsg(''); try { await f(); setMsg(ok); haptic('success'); reload(); } catch (e) { setMsg(`⚠ ${errText(e)}`); haptic('error'); } finally { setBusy(false); } };
+  const latest = useMemo(() => {
+    const m = new Map<string, Rate>();
+    for (const r of data ?? []) if (r.status === 'CONFIRMED' && !m.has(r.currency)) m.set(r.currency, r);   // список уже по дате, новые первыми
+    return [...m.values()];
+  }, [data]);
+  const pending = (data ?? []).filter((r) => r.status === 'PENDING_CONFIRMATION');
+  return (
+    <>
+      <Title sub="UZS за 1 единицу валюты">Курсы валют</Title>
+      {err && <ErrorBox text={err} />}
+      {loading && !data && <Spinner />}
+      {data && <>
+        <Card className="mb-3">
+          <div className="font-semibold mb-1">Действующие</div>
+          {latest.length ? latest.map((r) => (
+            <div key={r.id} className="flex justify-between py-1.5 text-[15px]" style={{ borderTop: '1px solid var(--border)' }}>
+              <span className="font-semibold">{r.currency}</span><span>{num(r.uzsPerUnit)} <Muted>с {dateRu(r.effectiveDate)}</Muted></span>
+            </div>
+          )) : <Muted>Подтверждённых курсов нет — итоги в USD неполные</Muted>}
+        </Card>
+        {can('fx.manage') && <>
+          {pending.length > 0 && <Card className="mb-3">
+            <div className="font-semibold mb-1">Ждут подтверждения</div>
+            {pending.map((r) => (
+              <div key={r.id} className="py-2" style={{ borderTop: '1px solid var(--border)' }}>
+                <div className="flex justify-between text-[15px]"><span className="font-semibold">{r.currency}</span><span>{num(r.uzsPerUnit)} <Muted>{r.effectiveDate ? `на ${dateRu(r.effectiveDate)}` : ''}{r.source.startsWith('CBU') ? ' · ЦБ' : ''}</Muted></span></div>
+                <div className="grid grid-cols-2 gap-2 mt-1.5">
+                  <Btn disabled={busy} onClick={() => act(() => api('POST', `/fx/rates/${r.id}/confirm`, {}), `✅ Курс ${r.currency} подтверждён`)}>Подтвердить</Btn>
+                  <Btn kind="ghost" disabled={busy} onClick={() => act(() => api('POST', `/fx/rates/${r.id}/reject`), `Курс ${r.currency} отклонён`)}>Отклонить</Btn>
+                </div>
+              </div>
+            ))}
+          </Card>}
+          <Btn kind="soft" disabled={busy} icon="download" onClick={() => act(() => api('POST', '/fx/fetch-cbu'), 'Курсы ЦБ получены — подтвердите их выше')}>Получить курсы ЦБ</Btn>
+        </>}
+        {msg && <div className="mt-2 text-[14px]">{msg}</div>}
+      </>}
+    </>
+  );
+}
+
+// ───────── Изменения из Google Таблицы ─────────
+interface Change { id: string; at: string; kind: string; field: string | null; fromValue: string | null; toValue: string | null; supplierName: string | null; contractNo: string | null; contractId: string | null; rowNumber: number | null; note: string | null; seenAt: string | null }
+const KIND: Record<string, string> = { FIELD: 'изменено', PLAN: 'план', PAID: 'оплата', ROW_ADDED: 'новая строка', ROW_REMOVED: 'строка удалена' };
+function Changes({ go }: { go: (v: View) => void }) {
+  const { data, err, loading, reload } = useLoad<{ items: Change[]; unseen: number }>('/sheet-sync/changes?unseen=1&limit=100');
+  const [busy, setBusy] = useState(false);
+  const seenAll = async () => { setBusy(true); try { await api('POST', '/sheet-sync/changes/seen', { all: true }); haptic('success'); reload(); } finally { setBusy(false); } };
+  return (
+    <>
+      <Title sub="Что поменяли прямо в Google Таблице, не через приложение">Изменения в таблице</Title>
+      {err && <ErrorBox text={err} />}
+      {loading && !data && <Spinner />}
+      {data && (data.items.length ? <>
+        <div className="space-y-2 mb-3">{data.items.map((c) => (
+          <Card key={c.id} onClick={c.contractId ? () => go({ v: 'contract', id: c.contractId! }) : undefined}>
+            <div className="text-[14px] font-semibold">{c.supplierName ?? '—'}{c.contractNo ? <span className="font-normal" style={{ color: 'var(--muted)' }}> · №{shownNo(c.contractNo)}</span> : null}</div>
+            <div className="text-[14px] mt-0.5">{KIND[c.kind] ?? c.kind}{c.field ? `: ${c.field}` : ''}{(c.fromValue || c.toValue) ? <> — <s style={{ color: 'var(--muted)' }}>{c.fromValue || 'пусто'}</s> → <b>{c.toValue || 'пусто'}</b></> : null}</div>
+            <Muted>{new Date(c.at).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}{c.rowNumber ? ` · строка ${c.rowNumber}` : ''}{c.note ? ` · ${c.note}` : ''}</Muted>
+          </Card>
+        ))}</div>
+        <Btn kind="soft" icon="check" disabled={busy} onClick={seenAll}>Отметить все просмотренными ({data.unseen})</Btn>
+      </> : <Empty>Новых изменений нет 👍</Empty>)}
+    </>
+  );
+}
+
+// ───────── Пользователи ─────────
+interface U { id: string; email: string; name: string; role: string; customRole: { name: string } | null; isActive: boolean; lockedUntil: string | null }
+const ROLE: Record<string, string> = { SUPER_ADMIN: 'Суперадмин', ADMIN: 'Администратор', FINANCE: 'Финансы', MANAGER: 'Менеджер', VIEWER: 'Просмотр' };
+function Users({ me, can }: { me: string; can: (p: string) => boolean }) {
+  const { data, err, loading, reload } = useLoad<U[]>('/users');
+  const [q, setQ] = useState(''), [msg, setMsg] = useState('');
+  const toggle = async (u: U) => {
+    if (!confirm(u.isActive ? `Отключить ${u.name}? Все его сеансы завершатся.` : `Включить ${u.name}?`)) return;
+    setMsg('');
+    try { await api('PATCH', `/users/${u.id}`, { isActive: !u.isActive }); haptic('success'); reload(); } catch (e) { setMsg(errText(e)); haptic('error'); }
+  };
+  const t = q.trim().toLowerCase();
+  const list = (data ?? []).filter((u) => !t || `${u.name} ${u.email}`.toLowerCase().includes(t));
+  return (
+    <>
+      <Title sub={data ? `всего: ${data.length} · активных: ${data.filter((u) => u.isActive).length}` : undefined}>Пользователи</Title>
+      <SearchBox value={q} onChange={setQ} placeholder="Имя или почта" />
+      {(err || msg) && <div className="mb-2"><ErrorBox text={err || msg} /></div>}
+      {loading && !data && <Spinner />}
+      <div className="space-y-2">{list.map((u) => (
+        <Card key={u.id}>
+          <div className="flex justify-between items-center gap-2">
+            <div className="min-w-0" style={{ opacity: u.isActive ? 1 : 0.55 }}>
+              <div className="font-semibold text-[14px]">{u.name}{u.id === me ? ' (вы)' : ''}</div>
+              <Muted>{u.email}</Muted>
+              <Muted>{u.customRole?.name ?? ROLE[u.role] ?? u.role}{!u.isActive ? ' · отключён' : u.lockedUntil && new Date(u.lockedUntil) > new Date() ? ' · 🔒 заблокирован' : ''}</Muted>
+            </div>
+            {can('users.manage') && u.id !== me && <button type="button" onClick={() => toggle(u)} className="shrink-0 rounded-xl px-3 py-2 text-[13px] font-semibold"
+              style={u.isActive ? { border: '1px solid var(--border)', color: 'var(--debt)' } : { background: 'var(--accent)', color: 'var(--on-accent)' }}>{u.isActive ? 'Отключить' : 'Включить'}</button>}
+          </div>
+        </Card>
+      ))}</div>
+      {can('users.manage') && <div className="mt-3"><Muted>Создать пользователя, сменить роль или пароль — на сайте, раздел «Пользователи».</Muted></div>}
+    </>
+  );
+}
+
+// ───────── Журнал аудита ─────────
+interface Log { id: string; at: string; userEmail: string | null; action: string; entity: string }
+const ACTION: Record<string, string> = {
+  'auth.login': 'вход', 'auth.logout': 'выход', 'auth.login_failed': 'неудачный вход', 'payment.create': 'платёж создан', 'payment.approve': 'платёж подтверждён', 'payment.reject': 'платёж отклонён',
+  'request.create': 'заявка создана', 'request.approve': 'заявка согласована', 'request.reject': 'заявка отклонена', 'contract.create': 'договор создан', 'contract.update': 'договор изменён',
+  'fx.confirm': 'курс подтверждён', 'fx.create': 'курс введён', 'user.update': 'пользователь изменён', 'user.create': 'пользователь создан', 'memo.create': 'записка создана',
+};
+function Audit() {
+  const [items, setItems] = useState<Log[]>([]), [next, setNext] = useState<string | null>(null), [err, setErr] = useState(''), [loading, setLoading] = useState(true);
+  const load = useCallback(async (cursor?: string) => {
+    setLoading(true);
+    try { const r = await api<{ items: Log[]; next: string | null }>('GET', `/audit?take=50${cursor ? `&cursor=${cursor}` : ''}`); setItems((x) => (cursor ? [...x, ...r.items] : r.items)); setNext(r.next); }
+    catch (e) { setErr(errText(e)); } finally { setLoading(false); }
+  }, []);
+  useEffect(() => { load(); }, [load]);
+  return (
+    <>
+      <Title sub="Последние действия в системе">Журнал</Title>
+      {err && <ErrorBox text={err} />}
+      <div className="rounded-2xl overflow-hidden" style={{ background: 'var(--panel)', border: '1px solid var(--border)' }}>
+        {items.map((l, i) => (
+          <div key={l.id} className="px-3.5 py-2.5" style={i ? { borderTop: '1px solid var(--border)' } : undefined}>
+            <div className="text-[14px]">{ACTION[l.action] ?? l.action}</div>
+            <Muted>{new Date(l.at).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })} · {l.userEmail ?? 'система'}</Muted>
+          </div>
+        ))}
+      </div>
+      {loading && <Spinner />}
+      {next && !loading && <div className="mt-3"><Btn kind="ghost" onClick={() => load(next)}>Показать ещё</Btn></div>}
+    </>
+  );
+}
+
+// ───────── Состояние системы ─────────
+interface Status { status: 'ok' | 'warn' | 'error'; checks: { id: string; title: string; status: 'ok' | 'warn' | 'error'; detail: string }[]; counters: { activeUsers: number; activeSessions: number; pendingPayments: number; openReconciliations: number; dbSize: string | null } }
+const LVL = { ok: '🟢', warn: '🟡', error: '🔴' } as const;
+function SystemStatus() {
+  const { data, err, loading, reload } = useLoad<Status>('/system/status');
+  return (
+    <>
+      <Title sub={data ? `${LVL[data.status]} ${data.status === 'ok' ? 'всё в порядке' : data.status === 'warn' ? 'есть предупреждения' : 'есть ошибки'}` : undefined}>Система</Title>
+      {err && <ErrorBox text={err} />}
+      {loading && !data && <Spinner />}
+      {data && <>
+        <div className="grid grid-cols-2 gap-2 mb-3">
+          {[['Пользователей', data.counters.activeUsers], ['Сеансов', data.counters.activeSessions], ['Платежей ждут', data.counters.pendingPayments], ['База', data.counters.dbSize ?? '—']].map(([k, v]) => (
+            <Card key={String(k)}><Muted>{k}</Muted><div className="font-bold text-[17px]">{v}</div></Card>
+          ))}
+        </div>
+        <div className="space-y-2">{[...data.checks].sort((a, b) => ['error', 'warn', 'ok'].indexOf(a.status) - ['error', 'warn', 'ok'].indexOf(b.status)).map((c) => (
+          <Card key={c.id}><div className="text-[14px] font-semibold">{LVL[c.status]} {c.title}</div><Muted>{c.detail}</Muted></Card>
+        ))}</div>
+        <div className="mt-3"><Btn kind="ghost" onClick={reload}>Обновить</Btn></div>
+      </>}
     </>
   );
 }

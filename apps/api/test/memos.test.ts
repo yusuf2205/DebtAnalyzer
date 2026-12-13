@@ -967,6 +967,63 @@ describe('бот документов', () => {
     expect(lastBody().reply_markup.inline_keyboard[0][0]).toEqual({ text: '📱 Открыть приложение', web_app: { url: 'https://pf.example.test/tg' } });
   });
 
+  it('мини-приложение по ролям: «Ждут вас» и разделы управления — только по правам роли, сервер закрывает чужое', async () => {
+    const { createHmac } = await import('node:crypto');
+    const enter = async (userId: string, tgId: number) => {
+      await prisma.telegramLink.upsert({ where: { telegramUserId: BigInt(tgId) }, create: { telegramUserId: BigInt(tgId), chatId: BigInt(tgId), userId }, update: { userId } });
+      const f: Record<string, string> = { auth_date: String(Math.floor(Date.now() / 1000)), user: JSON.stringify({ id: tgId }) };
+      const check = Object.keys(f).sort().map((k) => `${k}=${f[k]}`).join('\n');
+      const hash = createHmac('sha256', createHmac('sha256', 'WebAppData').update('DOCTOKEN').digest()).update(check).digest('hex');
+      const r = await request(app.getHttpServer()).post('/api/tg/auth').send({ initData: new URLSearchParams({ ...f, hash }).toString() });
+      expect(r.status, JSON.stringify(r.body)).toBe(200);
+      const tok = r.body.token as string, csrf = r.body.user.csrfToken as string;
+      return {
+        get: (u: string) => request(app.getHttpServer()).get(u).set('authorization', `Bearer ${tok}`),
+        post: (u: string) => request(app.getHttpServer()).post(u).set('authorization', `Bearer ${tok}`).set('x-csrf-token', csrf),
+      };
+    };
+    const base = 880000 + Math.floor(Math.random() * 1000) * 10;
+    const fin = await user(admin, `memo-fin-${uniq()}@example.test`, { role: 'FINANCE' });
+    const root = await prisma.user.findUniqueOrThrow({ where: { email: 'root@example.test' } });
+    const V = await enter(viewer.id, base + 1), F = await enter(fin.id, base + 2), M = await enter(mgr.id, base + 3), A = await enter(root.id, base + 4);
+
+    // Заявка менеджера ждёт финансиста
+    const cid = await contract(`ROLE-${uniq()}`, '5000', '0');
+    const rq = await M.post('/api/payment-requests').send({ contractId: cid, amount: '100', dueDate: new Date(Date.now() + 86400_000).toISOString().slice(0, 10) });
+    expect(rq.status, JSON.stringify(rq.body)).toBe(201);
+
+    const hv = (await V.get('/api/tg/home')).body, hf = (await F.get('/api/tg/home')).body, hm = (await M.get('/api/tg/home')).body, ha = (await A.get('/api/tg/home')).body;
+    expect(hv.role).toBe('Просмотр'); expect(hf.role).toBe('Финансы'); expect(hm.role).toBe('Менеджер'); expect(ha.role).toBe('Суперадмин');
+    // Просмотр: ничего не согласует и не управляет
+    expect(hv.inbox).toEqual({ requests: null, payments: null, fx: null, recon: expect.any(Number), changes: null, users: null });
+    // Финансы: заявки, платежи, курсы; пользователей и систему не видит
+    expect(hf.inbox.requests).toBeGreaterThanOrEqual(1);
+    expect(hf.inbox).toMatchObject({ payments: expect.any(Number), fx: expect.any(Number), users: null, changes: null });
+    // Менеджер: свою заявку согласовать не может — счётчиков согласования нет
+    expect(hm.inbox).toMatchObject({ requests: null, payments: null, fx: null, users: null });
+    // Суперадмин: всё
+    expect(ha.inbox).toMatchObject({ requests: expect.any(Number), changes: expect.any(Number), users: expect.any(Number) });
+
+    // Сервер проверяет права — даже если экран кто-то откроет вручную
+    for (const u of ['/api/users', '/api/audit', '/api/system/status', '/api/sheet-sync/changes']) expect((await M.get(u)).status, u).toBe(403);
+    expect((await V.get('/api/users')).status).toBe(403);
+    expect((await V.get('/api/system/status')).status).toBe(403);
+    expect((await F.get('/api/users')).status).toBe(403);
+    expect((await F.get('/api/system/status')).status).toBe(403);
+    expect((await M.post(`/api/payment-requests/${rq.body.id}/approve`)).status).toBe(403);
+    expect((await V.get('/api/fx/rates')).status).toBe(200);
+    expect((await V.post('/api/fx/fetch-cbu')).status).toBe(403);
+    expect((await A.get('/api/users')).status).toBe(200);
+    expect((await A.get('/api/system/status')).status).toBe(200);
+    expect((await A.get('/api/audit?take=5')).status).toBe(200);
+
+    // Финансист согласует заявку из мини-приложения
+    const ap = await F.post(`/api/payment-requests/${rq.body.id}/approve`);
+    expect(ap.status, JSON.stringify(ap.body)).toBe(201);
+    expect(ap.body.status).toBe('APPROVED');
+    expect((await F.get('/api/tg/home')).body.inbox.requests).toBe(hf.inbox.requests - 1);
+  });
+
   it('команды: /find, /debt, /week, /memos и кнопка «📝 Записка» из поиска; меню команд в Telegram', async () => {
     const { DocBotService, BOT_COMMANDS } = await import('../src/memos/doc-bot.service');
     const bot = app.get(DocBotService);
