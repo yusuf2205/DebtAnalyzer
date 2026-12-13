@@ -80,4 +80,23 @@ describe('Google Sheets API -> SheetData', () => {
     expect(a2.rows.map((r) => r.fingerprint)).toEqual(a1.rows.map((r) => r.fingerprint));
     expect(deserializeSheets(text)[0].name).toBe('Реестр договоров');
   });
+
+  it('дата-ячейка после снимка остаётся датой (блок курсов не ломает повторную синхронизацию); старые снимки со строкой тоже читаются', () => {
+    const rates = { properties: { sheetId: 2, title: 'Расчёт' }, data: [{ startRow: 0, startColumn: 0, rowData: [
+      { values: [s('Курс валют')] },
+      { values: [{ effectiveValue: { numberValue: 46314 }, effectiveFormat: { numberFormat: { type: 'DATE' } } }] },
+      { values: [s('Доллар')] },
+      { values: [n(1), n(12085)] },
+    ] }] };
+    const { sheets } = sheetsApiToSheetData(apiResponse([row('ACME', 1, 0, 'USD')], [rates]));
+    const text = serializeSheets(sheets);
+    expect(text).toContain('$date');
+    const back = deserializeSheets(text);
+    expect(back[1].cell(2, 1).value).toBeInstanceOf(Date);
+    expect(analyzeSheet(back[0], { allSheets: back }).rates).toEqual([expect.objectContaining({ currency: 'USD', date: '2026-10-19' })]);
+    const legacy = text.replace(/\{"\$date":("[^"]+")\}/g, '$1'); // формат до исправления
+    const old = deserializeSheets(legacy);
+    expect(old[1].cell(2, 1).value).toBeInstanceOf(Date);
+    expect(analyzeSheet(old[0], { allSheets: old }).rates).toEqual([expect.objectContaining({ date: '2026-10-19' })]);
+  });
 });

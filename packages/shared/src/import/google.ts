@@ -74,7 +74,8 @@ export function serializeSheets(sheets: SheetData[]): string {
     for (let r = 1; r <= s.rowCount; r++) for (let c = 1; c <= s.colCount; c++) { const cell = s.cell(r, c); if (cell.kind !== 'empty' || cell.formula) cells.push([r, c, cell]); }
     return { name: s.name, hidden: s.hidden, merges: s.merges, rows: s.rowCount, cols: s.colCount, cells };
   });
-  return JSON.stringify({ v: 1, sheets: out }, (_k, val) => (val instanceof Date ? { $date: val.toISOString() } : val));
+  // Date.toJSON срабатывает раньше replacer — исходное значение берём из объекта-владельца (this[k]).
+  return JSON.stringify({ v: 1, sheets: out }, function (this: any, k, val) { const raw = this?.[k]; return raw instanceof Date ? { $date: raw.toISOString() } : val; });
 }
 
 export function deserializeSheets(text: string): SheetData[] {
@@ -82,7 +83,8 @@ export function deserializeSheets(text: string): SheetData[] {
   if (data?.v !== 1) throw new Error('Неизвестный формат снимка таблицы');
   return (data.sheets as SnapSheet[]).map((s) => {
     const g = new GridSheet(s.name, s.hidden, s.merges);
-    for (const [r, c, cell] of s.cells) g.set(r, c, cell);
+    // Снимки, сохранённые до исправления, хранят дату строкой ISO — восстанавливаем Date.
+    for (const [r, c, cell] of s.cells) g.set(r, c, cell.kind === 'date' && typeof cell.value === 'string' ? { ...cell, value: new Date(cell.value) } : cell);
     g.rowCount = Math.max(g.rowCount, s.rows); g.colCount = Math.max(g.colCount, s.cols);
     return g;
   });
