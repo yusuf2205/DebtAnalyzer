@@ -11,7 +11,7 @@ export const reportQuery = portfolioFilters.merge(periodFilters).extend({
   asOf: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
   onlyDebt: z.enum(['true', 'false']).optional(),
 });
-export type ReportQuery = z.infer<typeof reportQuery>;
+export type ReportQuery = z.infer<typeof reportQuery> & { scope?: import('@prisma/client').Prisma.ContractWhereInput };
 
 const f2 = (d: Dec | null | undefined) => (d ? money(d).toFixed(2) : null);
 const sum = (xs: Dec[]) => xs.reduce((a, b) => a.plus(b), dec(0));

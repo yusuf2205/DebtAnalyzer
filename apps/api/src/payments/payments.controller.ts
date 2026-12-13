@@ -10,6 +10,7 @@ import { z } from 'zod';
 import { CURRENCIES, dec, money } from '@pf/shared';
 import { AuditService } from '../audit/audit.service';
 import { ClientIp, CurrentUser, RequirePermission } from '../auth/decorators';
+import { scoped } from '../common/contract-scope';
 import type { AuthUser } from '../common/types';
 import { sendXlsx } from '../common/xlsx';
 import { parse } from '../common/zod';
@@ -66,8 +67,8 @@ export class PaymentsController {
     }));
   }
 
-  private async one(id: string): Promise<PaymentFull> {
-    const p = await this.prisma.payment.findUnique({ where: { id }, include });
+  private async one(id: string, u: AuthUser): Promise<PaymentFull> {
+    const p = await this.prisma.payment.findFirst({ where: { id, contract: scoped(u) }, include });
     if (!p) throw new NotFoundException('Платёж не найден');
     return p;
   }
@@ -86,12 +87,12 @@ export class PaymentsController {
   }
 
   // ---- чтение ----
-  private async where(q: z.infer<typeof listQuery>): Promise<Prisma.PaymentWhereInput> {
+  private async where(q: z.infer<typeof listQuery>, u: AuthUser): Promise<Prisma.PaymentWhereInput> {
     // Договор/поставщик ищется «как угодно» (Шариф стил = Sharif Steel = Ырфкша Ыеууд), реквизиты платежа — как написано
-    const ids = q.q ? await fuzzyContractIds(this.prisma, q.q) : [];
+    const ids = q.q ? await fuzzyContractIds(this.prisma, q.q, scoped(u)) : [];
     return {
       status: q.status, kind: q.kind, contractId: q.contractId, currency: q.currency,
-      ...(q.supplierId ? { contract: { supplierId: q.supplierId } } : {}),
+      contract: scoped(u, q.supplierId ? { supplierId: q.supplierId } : {}),
       ...(q.from || q.to ? { paymentDate: { ...(q.from ? { gte: new Date(q.from) } : {}), ...(q.to ? { lte: new Date(q.to) } : {}) } } : {}),
       ...(q.q ? { OR: [{ bankDocument: { contains: q.q, mode: 'insensitive' } }, { transactionNo: { contains: q.q, mode: 'insensitive' } }, { comment: { contains: q.q, mode: 'insensitive' } },
         { contractId: { in: ids } }] } : {}),
@@ -100,9 +101,9 @@ export class PaymentsController {
 
   @Get()
   @RequirePermission('payments.view')
-  async list(@Query() raw: Record<string, string>) {
+  async list(@Query() raw: Record<string, string>, @CurrentUser() u: AuthUser) {
     const q = parse(listQuery, raw);
-    const where = await this.where(q);
+    const where = await this.where(q, u);
     const [total, items, byStatus, sums] = await Promise.all([
       this.prisma.payment.count({ where }),
       this.prisma.payment.findMany({ where, include, orderBy: [{ paymentDate: 'desc' }, { createdAt: 'desc' }], skip: (q.page - 1) * q.pageSize, take: q.pageSize }),
@@ -125,7 +126,7 @@ export class PaymentsController {
   @RequirePermission('reports.export')
   async export(@Query() raw: Record<string, string>, @Res() res: Response, @CurrentUser() u: AuthUser, @ClientIp() ip: string | null) {
     const q = parse(listQuery, raw);
-    const items = await this.enrich(await this.prisma.payment.findMany({ where: await this.where(q), include, orderBy: [{ paymentDate: 'desc' }, { createdAt: 'desc' }], take: 20000 }));
+    const items = await this.enrich(await this.prisma.payment.findMany({ where: await this.where(q, u), include, orderBy: [{ paymentDate: 'desc' }, { createdAt: 'desc' }], take: 20000 }));
     await this.audit.log({ userId: u.id, userEmail: u.email, action: 'export.payments', entity: 'Payment', meta: { filters: q, rows: items.length }, ip });
     const ST: Record<string, string> = { DRAFT: 'Черновик', PENDING: 'Ожидает подтверждения', APPROVED: 'Подтверждён', REJECTED: 'Отклонён', CANCELLED: 'Отменён' };
     const KD: Record<string, string> = { PAYMENT: 'Оплата', REFUND: 'Возврат', REVERSAL: 'Сторно' };
@@ -138,8 +139,8 @@ export class PaymentsController {
 
   @Get(':id')
   @RequirePermission('payments.view')
-  async get(@Param('id', ParseUUIDPipe) id: string) {
-    const p = await this.one(id);
+  async get(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() u: AuthUser) {
+    const p = await this.one(id, u);
     const [view] = await this.enrich([p]);
     const history = await this.prisma.auditLog.findMany({ where: { entity: 'Payment', entityId: id }, orderBy: { id: 'desc' }, take: 100 });
     const documents = await this.prisma.paymentDocument.findMany({ where: { paymentId: id, deletedAt: null }, orderBy: { createdAt: 'desc' } });
@@ -157,7 +158,7 @@ export class PaymentsController {
       if (existing.createdById !== u.id) throw new ConflictException('Ключ идемпотентности уже использован');
       return { ...(await this.enrich([existing]))[0], idempotentReplay: true };
     }
-    const contract = await this.prisma.contract.findUnique({ where: { id: d.contractId } });
+    const contract = await this.prisma.contract.findFirst({ where: scoped(u, { id: d.contractId }) });
     if (!contract) throw new BadRequestException('Договор не найден');
     if (contract.status !== 'ACTIVE') throw new BadRequestException('Договор в архиве — платежи по нему регистрировать нельзя');
     await this.period.assertOpen([d.paymentDate]);
@@ -186,14 +187,14 @@ export class PaymentsController {
       throw e;
     }
     await this.audit.log({ userId: u.id, userEmail: u.email, action: 'payment.create', entity: 'Payment', entityId: created.id, after: created, ip });
-    return (await this.enrich([await this.one(created.id)]))[0];
+    return (await this.enrich([await this.one(created.id, u)]))[0];
   }
 
   @Patch(':id')
   @RequirePermission('payments.create')
   async update(@CurrentUser() u: AuthUser, @Param('id', ParseUUIDPipe) id: string, @Body() body: unknown, @ClientIp() ip: string | null) {
     const d = parse(updateSchema, body) as Record<string, any>;
-    const before = await this.one(id);
+    const before = await this.one(id, u);
     if (before.createdById !== u.id && u.role !== 'SUPER_ADMIN') throw new ForbiddenException('Редактировать можно только свои платежи');
     if (before.status !== 'DRAFT' && before.status !== 'REJECTED') throw new BadRequestException('Редактировать можно только черновик или отклонённый платёж. Подтверждённый исправляется сторно.');
     const { confirmDuplicate, ...rest } = d;
@@ -208,7 +209,7 @@ export class PaymentsController {
       },
     });
     await this.audit.log({ userId: u.id, userEmail: u.email, action: 'payment.update', entity: 'Payment', entityId: id, before, after, ip });
-    return (await this.enrich([await this.one(id)]))[0];
+    return (await this.enrich([await this.one(id, u)]))[0];
   }
 
   // ---- переходы статусов ----
@@ -221,13 +222,13 @@ export class PaymentsController {
   @Post(':id/submit')
   @RequirePermission('payments.create')
   async submit(@CurrentUser() u: AuthUser, @Param('id', ParseUUIDPipe) id: string, @ClientIp() ip: string | null) {
-    const p = await this.one(id);
+    const p = await this.one(id, u);
     if (p.createdById !== u.id && u.role !== 'SUPER_ADMIN') throw new ForbiddenException('Передать на подтверждение можно только свой платёж');
     if (p.contract.status !== 'ACTIVE') throw new BadRequestException('Договор в архиве');
     await this.period.assertOpen([p.paymentDate]);
     await this.transition(id, ['DRAFT'], { status: 'PENDING', submittedAt: new Date() });
     await this.audit.log({ userId: u.id, userEmail: u.email, action: 'payment.submit', entity: 'Payment', entityId: id, before: { status: p.status }, after: { status: 'PENDING' }, ip });
-    return (await this.enrich([await this.one(id)]))[0];
+    return (await this.enrich([await this.one(id, u)]))[0];
   }
 
   @Post(':id/approve')
@@ -263,30 +264,30 @@ export class PaymentsController {
       await this.audit.log({ userId: u.id, userEmail: u.email, action: 'payment.approve', entity: 'Payment', entityId: id, before: { status: 'PENDING' }, after: { status: 'APPROVED', signedAmount: signed.toFixed(2) }, meta: { selfApproved: self, overpaid: over.gt(0) ? money(over).toFixed(2) : null, contractId: c.id }, ip }, tx);
       return upd;
     });
-    return (await this.enrich([await this.one(result.id)]))[0];
+    return (await this.enrich([await this.one(result.id, u)]))[0];
   }
 
   @Post(':id/reject')
   @RequirePermission('payments.approve')
   async reject(@CurrentUser() u: AuthUser, @Param('id', ParseUUIDPipe) id: string, @Body() body: unknown, @ClientIp() ip: string | null) {
     const { reason } = parse(z.object({ reason: z.string().trim().min(3).max(500) }), body);
-    await this.period.assertOpen([(await this.one(id)).paymentDate]);
+    await this.period.assertOpen([(await this.one(id, u)).paymentDate]);
     await this.transition(id, ['PENDING'], { status: 'REJECTED', rejectedById: u.id, rejectedAt: new Date(), rejectReason: reason });
     await this.audit.log({ userId: u.id, userEmail: u.email, action: 'payment.reject', entity: 'Payment', entityId: id, after: { status: 'REJECTED' }, meta: { reason }, ip });
-    return (await this.enrich([await this.one(id)]))[0];
+    return (await this.enrich([await this.one(id, u)]))[0];
   }
 
   @Post(':id/cancel')
   @RequirePermission('payments.create')
   async cancel(@CurrentUser() u: AuthUser, @Param('id', ParseUUIDPipe) id: string, @Body() body: unknown, @ClientIp() ip: string | null) {
     const { reason } = parse(z.object({ reason: z.string().trim().max(500).optional() }), body ?? {});
-    const p = await this.one(id);
+    const p = await this.one(id, u);
     if (p.status === 'APPROVED') throw new BadRequestException('Подтверждённый платёж отменить нельзя — сделайте сторно');
     await this.period.assertOpen([p.paymentDate]);
     if (p.createdById !== u.id && !u.permissions.includes('payments.approve')) throw new ForbiddenException('Отменить можно только свой платёж');
     await this.transition(id, ['DRAFT', 'PENDING', 'REJECTED'], { status: 'CANCELLED' });
     await this.audit.log({ userId: u.id, userEmail: u.email, action: 'payment.cancel', entity: 'Payment', entityId: id, before: { status: p.status }, after: { status: 'CANCELLED' }, meta: { reason: reason ?? null }, ip });
-    return (await this.enrich([await this.one(id)]))[0];
+    return (await this.enrich([await this.one(id, u)]))[0];
   }
 
   /** Сторно подтверждённого платежа: отдельная неизменяемая запись, оригинал остаётся в истории. */
@@ -314,9 +315,9 @@ export class PaymentsController {
   @RequirePermission('payments.reverse')
   async reverse(@CurrentUser() u: AuthUser, @Param('id', ParseUUIDPipe) id: string, @Body() body: unknown, @ClientIp() ip: string | null) {
     const { reason } = parse(z.object({ reason: z.string().trim().min(3).max(500) }), body);
-    const orig = await this.one(id);
+    const orig = await this.one(id, u);
     const rev = await this.prisma.$transaction((tx) => this.createReversal(tx, u, orig, reason, ip));
-    return (await this.enrich([await this.one(rev.id)]))[0];
+    return (await this.enrich([await this.one(rev.id, u)]))[0];
   }
 
   /** Исправление = сторно + новый платёж на подтверждение (в одной транзакции). */
@@ -324,7 +325,7 @@ export class PaymentsController {
   @RequirePermission('payments.reverse')
   async correct(@CurrentUser() u: AuthUser, @Param('id', ParseUUIDPipe) id: string, @Body() body: unknown, @ClientIp() ip: string | null) {
     const d = parse(z.object({ reason: z.string().trim().min(3).max(500), idempotencyKey: z.string().uuid(), ...Object.fromEntries(Object.entries(fields).filter(([k]) => k !== 'kind').map(([k, v]) => [k, (v as z.ZodTypeAny).optional()])) }).strict() as z.ZodObject<any>, body) as Record<string, any>;
-    const orig = await this.one(id);
+    const orig = await this.one(id, u);
     if (orig.kind === 'REVERSAL') throw new BadRequestException('Сторно исправить нельзя');
     const replay = await this.prisma.payment.findUnique({ where: { idempotencyKey: d.idempotencyKey }, include });
     if (replay) return { ...(await this.enrich([replay]))[0], idempotentReplay: true };
@@ -345,7 +346,7 @@ export class PaymentsController {
       await this.audit.log({ userId: u.id, userEmail: u.email, action: 'payment.correct', entity: 'Payment', entityId: np.id, after: np, meta: { correctsPaymentId: orig.id, reversalId: rev.id, reason: d.reason }, ip }, tx);
       return np;
     });
-    return (await this.enrich([await this.one(out.id)]))[0];
+    return (await this.enrich([await this.one(out.id, u)]))[0];
   }
 
   // ---- документы платежа ----
@@ -359,7 +360,7 @@ export class PaymentsController {
   @RequirePermission('payments.view')
   @UseInterceptors(FileInterceptor('file', { limits: { fileSize: 20 * 1024 * 1024, files: 1 } }))
   async uploadDoc(@CurrentUser() u: AuthUser, @Param('id', ParseUUIDPipe) id: string, @UploadedFile() file: Express.Multer.File, @ClientIp() ip: string | null) {
-    const p = await this.prisma.payment.findUnique({ where: { id } });
+    const p = await this.prisma.payment.findFirst({ where: { id, contract: scoped(u) } });
     if (!p) throw new NotFoundException('Платёж не найден');
     await this.docRights(u, p);
     if (!file) throw new BadRequestException('Файл не передан');
@@ -371,8 +372,8 @@ export class PaymentsController {
 
   @Get(':id/documents/:docId')
   @RequirePermission('payments.view')
-  async downloadDoc(@Param('id', ParseUUIDPipe) id: string, @Param('docId', ParseUUIDPipe) docId: string, @Res({ passthrough: true }) res: Response) {
-    const doc = await this.prisma.paymentDocument.findFirst({ where: { id: docId, paymentId: id, deletedAt: null } });
+  async downloadDoc(@Param('id', ParseUUIDPipe) id: string, @Param('docId', ParseUUIDPipe) docId: string, @Res({ passthrough: true }) res: Response, @CurrentUser() u: AuthUser) {
+    const doc = await this.prisma.paymentDocument.findFirst({ where: { id: docId, paymentId: id, deletedAt: null, payment: { contract: scoped(u) } } });
     if (!doc) throw new NotFoundException('Документ не найден');
     res.setHeader('Content-Type', doc.mime);
     res.setHeader('Content-Disposition', `attachment; filename="document"; filename*=UTF-8''${encodeURIComponent(doc.filename)}`);
@@ -383,7 +384,7 @@ export class PaymentsController {
   @Delete(':id/documents/:docId')
   @RequirePermission('payments.view')
   async removeDoc(@CurrentUser() u: AuthUser, @Param('id', ParseUUIDPipe) id: string, @Param('docId', ParseUUIDPipe) docId: string, @ClientIp() ip: string | null) {
-    const p = await this.prisma.payment.findUnique({ where: { id } });
+    const p = await this.prisma.payment.findFirst({ where: { id, contract: scoped(u) } });
     if (!p) throw new NotFoundException('Платёж не найден');
     await this.docRights(u, p);
     if (p.status === 'APPROVED') throw new BadRequestException('Документ подтверждённого платежа удалить нельзя — он основание подтверждения');

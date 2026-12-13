@@ -1,4 +1,7 @@
 import { Injectable } from '@nestjs/common';
+
+/** Сводка для администраторов: видит все договоры. */
+const SYSTEM_VIEWER = { id: 'system', permissions: ['contracts.all'] } as unknown as import('../common/types').AuthUser;
 import { ModuleRef } from '@nestjs/core';
 import { DashboardController } from '../analytics/dashboard.controller';
 import { CURRENCIES, dec, money, type Dec } from '@pf/shared';
@@ -38,7 +41,7 @@ export class DigestService {
   constructor(private prisma: PrismaService, private moduleRef: ModuleRef) {}
 
   async build(horizonDays = 3): Promise<Digest> {
-    const dash = await this.moduleRef.get(DashboardController, { strict: false }).get({ horizon: String(horizonDays), status: 'ACTIVE' });
+    const dash = await this.moduleRef.get(DashboardController, { strict: false }).get({ horizon: String(horizonDays), status: 'ACTIVE' }, SYSTEM_VIEWER);   // сводка — по всему портфелю
     const sys = await this.moduleRef.get(SystemController, { strict: false }).status();
     const [pendingCount, oldest, fxPending] = await Promise.all([
       this.prisma.payment.count({ where: { status: 'PENDING' } }),

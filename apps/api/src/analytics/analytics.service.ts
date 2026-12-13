@@ -18,7 +18,8 @@ export const portfolioFilters = z.object({
   executor: z.string().trim().max(100).optional(),
   status: z.enum(['ACTIVE', 'ARCHIVED', 'ALL']).default('ACTIVE'),
 });
-export type PortfolioFilters = z.infer<typeof portfolioFilters>;
+/** scope — ограничение видимости договоров пользователя (common/contract-scope); не приходит из запроса, ставит контроллер. */
+export type PortfolioFilters = z.infer<typeof portfolioFilters> & { scope?: Prisma.ContractWhereInput };
 export const periodFilters = z.object({ from: isoDate.optional(), to: isoDate.optional() });
 
 export interface Fact {
@@ -56,9 +57,8 @@ export class AnalyticsService {
   }
 
   where(f: PortfolioFilters): Prisma.ContractWhereInput {
-    return {
-      ...(f.status !== 'ALL' ? { status: f.status } : {}), currency: f.currency, supplierId: f.supplierId,
-    };
+    const w: Prisma.ContractWhereInput = { ...(f.status !== 'ALL' ? { status: f.status } : {}), currency: f.currency, supplierId: f.supplierId };
+    return f.scope && Object.keys(f.scope).length ? { AND: [w, f.scope] } : w;
   }
 
   /** Текстовые фильтры — в приложении, а не в БД: регистронезависимый поиск по кириллице не должен зависеть от локали PostgreSQL. */

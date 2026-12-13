@@ -122,7 +122,7 @@ describe('Безопасность: аутентификация и лимиты
   it('загрузка файла больше лимита отклоняется (413) и ничего не сохраняет', async () => {
     const before = await prisma.importBatch.count();
     const big = Buffer.concat([Buffer.from([0x50, 0x4b, 0x03, 0x04]), Buffer.alloc(2 * 1024 * 1024)]);
-    const r = await post(mgr, '/api/imports').attach('file', big, 'huge.xlsx');
+    const r = await post(admin, '/api/imports').attach('file', big, 'huge.xlsx');
     expect(r.status).toBe(413);
     expect(await prisma.importBatch.count()).toBe(before);
   });

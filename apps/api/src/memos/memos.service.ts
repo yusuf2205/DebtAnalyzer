@@ -1,4 +1,5 @@
 import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
+import { contractScope, seesAllContracts, type ScopeUser } from '../common/contract-scope';
 import { Prisma } from '@prisma/client';
 import { randomBytes } from 'node:crypto';
 import { unlink } from 'node:fs/promises';
@@ -162,12 +163,12 @@ export class MemosService {
   // ───────── Для команд бота ─────────
 
   /** Договоры по номеру, поставщику, ИНН или товару — с остатком долга (для /find и /debt). */
-  async botSearch(text: string | null) {
+  async botSearch(text: string | null, u?: ScopeUser) {
     const q = (text ?? '').trim().slice(0, 100);
     if (text !== null && q.length < 2) return [];
     // Регистр кириллицы в базе не сравнивается — ищем здесь: каждое слово должно встретиться в номере, товаре, проекте, поставщике или ИНН
     // «Как угодно»: Шариф стил = Sharif Steel = Ырфкша Ыеууд = Ifhba cnbk; лучшие совпадения — первыми
-    const all = await this.prisma.contract.findMany({ where: { status: 'ACTIVE' }, include: { supplier: { select: { id: true, name: true, taxId: true, aliases: { select: { alias: true } } } } }, orderBy: { createdAt: 'desc' } });
+    const all = await this.prisma.contract.findMany({ where: { status: 'ACTIVE', ...(u ? contractScope(u) : {}) }, include: { supplier: { select: { id: true, name: true, taxId: true, aliases: { select: { alias: true } } } } }, orderBy: { createdAt: 'desc' } });
     const list = fuzzyFilter(all, q, contractSearchText, { sort: true });
     const net = await netPaidMap(this.prisma, list.map((c) => c.id));
     return list.map((c) => {
@@ -177,8 +178,8 @@ export class MemosService {
   }
 
   /** Плановые платежи на неделю (по календарю платежей), крупные сначала. */
-  async botWeek(year: number, month: number, week: number) {
-    const plans = await this.prisma.planEntry.findMany({ where: { year, month, week, contract: { status: 'ACTIVE' } }, include: { contract: { include: contractInclude } }, orderBy: { amount: 'desc' } });
+  async botWeek(year: number, month: number, week: number, u?: ScopeUser) {
+    const plans = await this.prisma.planEntry.findMany({ where: { year, month, week, contract: { status: 'ACTIVE', ...(u ? contractScope(u) : {}) } }, include: { contract: { include: contractInclude } }, orderBy: { amount: 'desc' } });
     return plans.map((p) => ({ contractId: p.contractId, number: p.contract.number, supplier: p.contract.supplier.name, amount: p.amount.toFixed(2), currency: p.currency, note: p.note }));
   }
 
@@ -195,8 +196,20 @@ export class MemosService {
   }
 
   /** Поиск договоров по номеру (и, если указан, по ИНН или названию поставщика). Только действующие. */
-  async findContracts(q: FileQuery) {
-    return (await this.matchFile(q)).hits;
+  async findContracts(q: FileQuery, u?: ScopeUser) {
+    return (await this.matchFileFor(q, u)).hits;
+  }
+
+  /**
+   * matchFile с учётом видимости: договоры, которых пользователь не видит (заведены другим сотрудником), из подсказок убираются,
+   * а hidden говорит, что такой договор в реестре есть — чтобы не предлагать завести дубль.
+   */
+  async matchFileFor(q: FileQuery, u?: ScopeUser) {
+    const r = await this.matchFile(q);
+    if (!u || seesAllContracts(u) || !r.hits.length) return { ...r, hidden: 0 };
+    const ok = new Set((await this.prisma.contract.findMany({ where: { id: { in: r.hits.map((h) => h.id) }, ...contractScope(u) }, select: { id: true } })).map((c) => c.id));
+    const hits = r.hits.filter((h) => ok.has(h.id));
+    return { ...r, hits, hidden: r.hits.length - hits.length };
   }
 
   /**
@@ -378,7 +391,7 @@ export class MemosService {
         supplierId: sup.id, number: ex.specNo ? specContractNo(ex) : fullContractNo(ex.contractNumber, ex.contractDate),
         contractDate: isoDate(ex.specNo ? ex.specDate : ex.contractDate) ? new Date((ex.specNo ? ex.specDate : ex.contractDate)!) : null,
         project: ex.orderNo, executor: executor?.trim().slice(0, 100) || null, goods: ex.goods?.slice(0, 500) ?? null, amount: amount.toFixed(2), currency: ex.currency, openingPaid: '0',
-        identityKey: `manual:${randomBytes(16).toString('hex')}`, paymentTerms: ex.paymentTerms.length ? (ex.paymentTerms as object[]) : undefined,
+        identityKey: `manual:${randomBytes(16).toString('hex')}`, createdById: userId, paymentTerms: ex.paymentTerms.length ? (ex.paymentTerms as object[]) : undefined,
       },
     });
     await this.audit.log({ userId, userEmail, action: 'contract.create', entity: 'Contract', entityId: c.id, after: c, meta: { via: 'doc-bot' } });

@@ -8,6 +8,7 @@ import { parse } from '../common/zod';
 import { sendCsv, sendPdf, sendXlsx } from './exporters';
 import { CATALOG } from './report-types';
 import { reportQuery, ReportsService } from './reports.service';
+import { contractScope } from '../common/contract-scope';
 
 @Controller('reports')
 export class ReportsController {
@@ -19,15 +20,15 @@ export class ReportsController {
 
   @Get(':id')
   @RequirePermission('reports.view')
-  async get(@Param('id') id: string, @Query() raw: Record<string, string>) {
-    return this.svc.build(id, parse(reportQuery, raw));
+  async get(@Param('id') id: string, @Query() raw: Record<string, string>, @CurrentUser() u: AuthUser) {
+    return this.svc.build(id, { ...parse(reportQuery, raw), scope: contractScope(u) });
   }
 
   @Get(':id/export')
   @RequirePermission('reports.export')
   async export(@Param('id') id: string, @Query() raw: Record<string, string>, @Res() res: Response, @CurrentUser() u: AuthUser, @ClientIp() ip: string | null) {
     const { format, ...rest } = parse(reportQuery.extend({ format: z.enum(['xlsx', 'csv', 'pdf']) }), raw);
-    const report = await this.svc.build(id, rest);
+    const report = await this.svc.build(id, { ...rest, scope: contractScope(u) });
     await this.audit.log({ userId: u.id, userEmail: u.email, action: 'export.report', entity: 'Report', entityId: id, meta: { format, filters: rest, rows: report.rows.length }, ip });
     if (format === 'csv') return sendCsv(res, report);
     if (format === 'pdf') return sendPdf(res, report);

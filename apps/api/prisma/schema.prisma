@@ -82,6 +82,7 @@ model User {
   memoNextSeq        Int?
   /// false — пользователь пришёл через регистрацию в Telegram и ещё не задавал пароль для сайта (задаётся один раз в мини-приложении)
   sitePasswordSet    Boolean     @default(true)
+  contractsCreated   Contract[]  @relation("ContractCreatedBy")
 }
 
 /// Настраиваемая роль: набор прав, который отмечает SUPER_ADMIN. Удалить роль с назначенными пользователями нельзя.
@@ -177,6 +178,9 @@ model Contract {
   /// Последнее импортированное значение «Оплачено» (для обнаружения изменений в источнике).
   sourcePaid    Decimal?           @db.Decimal(24, 2)
   executor      String?
+  /// Кто завёл договор на сайте или через Telegram (null — из Google Таблицы/импорта). Менеджер без права «Видит все договоры» видит свои и договоры без исполнителя.
+  createdById   String?
+  createdBy     User?              @relation("ContractCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
   notes         String?
   origin        ContractOrigin?
   status        EntityStatus       @default(ACTIVE)
@@ -199,6 +203,7 @@ model Contract {
   @@index([currency])
   @@index([project])
   @@index([origin])
+  @@index([createdById])
 }
 
 /// Плановые платежи. Никогда не участвуют в расчёте задолженности.

@@ -25,7 +25,7 @@ type Suggest = {
 type Extracted = { contractNumber: string | null; contractDate: string | null; supplierName: string | null; supplierInn: string | null; amount: string | null; currency: string | null; goods: string | null; paymentTerms: { percent: number; label: string | null }[] };
 type ReadResult = {
   extracted: Extracted; method: 'ai' | 'text' | 'none'; warning: string | null; contract: PickedContract | null; documentId: string | null; mismatch: string[];
-  token: string | null; candidates: (PickedContract & { amount: string; sure?: boolean })[]; canCreate?: boolean;
+  token: string | null; candidates: (PickedContract & { amount: string; sure?: boolean })[]; canCreate?: boolean; takenByOther?: boolean;
 };
 type Tg = { botConfigured: boolean; aiConfigured: boolean; botUsername: string | null; links: { id: string; username: string | null; createdAt: string }[] };
 type Template = { prefix: string; startNumber: number; addressee: string[]; intro: string; signers: { title: string; name: string }[]; copiesPerPage: 1 | 2 | 3; ownInn: string };
@@ -155,7 +155,9 @@ function NewMemo({ onDone, onClose, initial, appendTo }: { onDone: (m: Created) 
               : 'Нашлось несколько договоров — выберите нужный:'}</p>
             {file.candidates.map((k) => <button key={k.id} className="btn w-full justify-between" disabled={busy} onClick={() => attach({ contractId: k.id })}><span>№{k.number} · {k.supplier}</span><span className="tabular-nums">{money(k.amount, k.currency)}</span></button>)}</div>)}
           {file.token && !file.candidates.length && (<div className="space-y-1">
-            <p className="b-warn">Договор{file.extracted.contractNumber ? ` №${file.extracted.contractNumber}` : ''} не найден в реестре. Выберите его поиском ниже{file.canCreate ? ' или создайте по данным файла' : ''}.</p>
+            {file.takenByOther
+              ? <p className="b-warn">Договор{file.extracted.contractNumber ? ` №${file.extracted.contractNumber}` : ''} уже есть в реестре и закреплён за другим сотрудником. Обратитесь к администратору.</p>
+              : <p className="b-warn">Договор{file.extracted.contractNumber ? ` №${file.extracted.contractNumber}` : ''} не найден в реестре. Выберите его поиском ниже{file.canCreate ? ' или создайте по данным файла' : ''}.</p>}
             {file.canCreate && <button className="btn" disabled={busy} onClick={() => attach({ create: true })}>➕ Создать договор из файла</button>}</div>)}
         </>)}
       </div>

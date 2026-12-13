@@ -1,4 +1,5 @@
 import { BadRequestException, HttpException, Injectable, Logger } from '@nestjs/common';
+import { contractScope } from '../common/contract-scope';
 import { Prisma } from '@prisma/client';
 import { AuditService } from '../audit/audit.service';
 import { AuthService } from '../auth/auth.service';
@@ -378,7 +379,7 @@ export class DocBotService {
     if (st.step === 'find') { await this.setState(chatId, { step: 'idle', appendTo: st.appendTo ?? null, appendNumber: st.appendNumber ?? null }); return this.command(chatId, user, 'find', text); }
     // Без цифр — это не номер договора, а название/товар: сразу ищем («Sharif», «Шариф стил», «Ырфкша»)
     if (!/\d/.test(text) && text.trim().length >= 2 && user.permissions.includes('contracts.view')) {
-      const found = await this.memos.botSearch(text);
+      const found = await this.memos.botSearch(text, user);
       if (found.length) return this.showFound(chatId, text.trim(), found);
     }
     // Иначе — номер договора (данные из ранее присланного файла сохраняются для выбора поставщика и графика)
@@ -388,8 +389,13 @@ export class DocBotService {
 
   private async lookup(chatId: number, user: { id: string; email: string; name: string; permissions: readonly string[] }, number: string, base: ChatState, typed = false) {
     const ex = base.extracted;
-    const r = await this.memos.matchFile({ number, inn: ex?.supplierInn, inns: ex?.supplierInns, supplierName: ex?.supplierName, specNo: ex?.specNo, specDate: ex?.specDate, date: ex?.contractDate });
+    const r = await this.memos.matchFileFor({ number, inn: ex?.supplierInn, inns: ex?.supplierInns, supplierName: ex?.supplierName, specNo: ex?.specNo, specDate: ex?.specDate, date: ex?.contractDate }, user);
     const hits = r.hits;
+    // Такой договор в реестре есть, но заведён другим сотрудником: не показываем его и не предлагаем завести дубль
+    if (!hits.length && r.hidden) {
+      await this.setState(chatId, { step: 'idle' });
+      return this.send(chatId, `Договор «${number}» уже есть в реестре и закреплён за другим сотрудником. Обратитесь к администратору.`);
+    }
     if (hits.length === 1 && hits[0]!.sure) return this.choose(chatId, { ...base, contractId: hits[0]!.id, remembered: r.remembered }, user.id);
     const may = user.permissions.includes('contracts.manage');
     const missing = ex ? [!ex.supplierName && 'поставщик', !ex.amount && 'сумма', !ex.currency && 'валюта'].filter(Boolean) as string[] : [];
@@ -438,7 +444,7 @@ export class DocBotService {
     }
     // Написали сами и это не номер договора — может, название или товар: показываем найденное
     if (typed && user.permissions.includes('contracts.view')) {
-      const found = await this.memos.botSearch(number);
+      const found = await this.memos.botSearch(number, user);
       if (found.length) return this.showFound(chatId, number.trim(), found);
     }
     return this.send(chatId, `Договор «${number}» не найден в реестре. Если он записан под другим номером — напишите номер так, как он в таблице.${why ? `\n${why}` : ''}`);
@@ -582,6 +588,7 @@ export class DocBotService {
     if (data.startsWith('memo:')) {
       const id = data.slice(5);
       if (!/^[0-9a-f-]{36}$/i.test(id)) return;
+      if (!(await this.prisma.contract.count({ where: { id, ...contractScope(user) } }))) return this.send(chatId, 'Договор не найден.');
       return this.choose(chatId, { step: 'idle', contractId: id }, user.id);
     }
     if (data.startsWith('add:')) {
@@ -616,7 +623,7 @@ export class DocBotService {
         await this.setState(chatId, { step: 'find', appendTo: st.appendTo ?? null, appendNumber: st.appendNumber ?? null });
         return this.send(chatId, 'Что найти? Напишите номер договора, поставщика, ИНН или товар — например: 1241Ш, Sharif, Шариф стил, арматура.');
       }
-      const found = await this.memos.botSearch(arg);
+      const found = await this.memos.botSearch(arg, user);
       if (!found.length) return this.send(chatId, `По «${arg}» ничего не нашлось.`);
       return this.showFound(chatId, arg, found);
     }
@@ -644,7 +651,7 @@ export class DocBotService {
     if (cmd === 'debt') {
       if (deny('contracts.view')) return this.send(chatId, 'У вашей роли нет права смотреть договоры.');
       if (arg && arg.length < 2) return this.send(chatId, 'Напишите название поставщика: /debt Sharif');
-      const list = (await this.memos.botSearch(arg || null)).filter((c) => Number(c.debt) > 0);
+      const list = (await this.memos.botSearch(arg || null, user)).filter((c) => Number(c.debt) > 0);
       if (!list.length) return this.send(chatId, arg ? `По «${arg}» долга нет (или поставщик не найден).` : 'Долгов нет.');
       const byCur = new Map<string, number>();
       for (const c of list) byCur.set(c.currency, (byCur.get(c.currency) ?? 0) + Number(c.debt));
@@ -668,7 +675,7 @@ export class DocBotService {
       if (/^(next|след)/i.test(arg)) w = w.week < 4 ? { ...w, week: (w.week + 1) as Week } : w.month < 12 ? { year: w.year, month: w.month + 1, week: 1 } : { year: w.year + 1, month: 1, week: 1 };
       const r = weekRange(w.year, w.month, w.week, b);
       const head = `📅 W${w.week} ${MONTHS_GEN[w.month - 1]} ${w.year} (${r.from}–${r.to})`;
-      const plans = await this.memos.botWeek(w.year, w.month, w.week);
+      const plans = await this.memos.botWeek(w.year, w.month, w.week, user);
       if (!plans.length) return this.send(chatId, `${head}: платежей по плану нет.`);
       const byCur = new Map<string, number>();
       for (const p of plans) byCur.set(p.currency, (byCur.get(p.currency) ?? 0) + Number(p.amount));

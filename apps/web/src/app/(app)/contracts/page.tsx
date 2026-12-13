@@ -65,7 +65,7 @@ function Contracts() {
   return (
     <div className="space-y-4 max-w-7xl">
       <div className="flex items-center justify-between gap-3 flex-wrap">
-        <div><h1 className="text-xl font-semibold">Договоры</h1><p className="muted">Реестр договоров снабжения. Суммы по валютам не складываются.</p></div>
+        <div><h1 className="text-xl font-semibold">Договоры</h1><p className="muted">{can('contracts.all') ? 'Реестр договоров снабжения.' : 'Ваши договоры (заведённые вами на сайте или через Telegram) и договоры без исполнителя.'} Суммы по валютам не складываются.</p></div>
         <div className="flex gap-2">
           {can('reports.export') && <ExportLink href={`/contracts/export?${qs({ ...f, page: undefined })}`}>Экспорт в Excel</ExportLink>}
         </div>

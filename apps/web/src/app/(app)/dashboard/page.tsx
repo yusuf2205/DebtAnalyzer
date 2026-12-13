@@ -42,7 +42,7 @@ function StatTile({ tone, title, icon, hint, active = true, children }: { tone: 
 }
 
 export default function DashboardPage() {
-  const { me } = useSession();
+  const { me, can } = useSession();
   const [f, setF] = useState({ currency: '', origin: '', project: '', executor: '', status: 'ACTIVE', from: '', to: '', horizon: '30' });
   const [supplier, setSupplier] = useState<{ id: string; name: string } | null>(null);
   const [display, setDisplay] = useState('AUTO'); // AUTO = USD-эквивалент, если курсы есть
@@ -74,7 +74,7 @@ export default function DashboardPage() {
         <p className="muted text-sm">{new Date().toLocaleDateString('ru-RU', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}</p>
         <h1>{greeting(me?.name || 'коллега')}</h1>
         <p className="muted mt-1 max-w-xl hidden sm:block">Главное по задолженности перед поставщиками: сколько должны, сколько уже оплачено и что требует внимания.</p>
-        {d && <p className="text-sm mt-2 sm:mt-3"><b>{d.kpi.contracts}</b> <span className="muted">договоров</span> · <b>{d.kpi.suppliers}</b> <span className="muted">контрагентов</span></p>}
+        {d && <p className="text-sm mt-2 sm:mt-3"><b>{d.kpi.contracts}</b> <span className="muted">договоров</span> · <b>{d.kpi.suppliers}</b> <span className="muted">контрагентов</span>{!can('contracts.all') && <span className="muted"> · ваши договоры и договоры без исполнителя</span>}</p>}
         {d?.plant && (
           <div className="mt-2 sm:mt-3 flex items-start gap-2 text-xs sm:text-sm max-w-xl" title={PLANT_RULE_TEXT}>
             <span className={`badge ${d.plant.mood === 'healthy' ? 'b-ok' : d.plant.mood === 'thirsty' ? 'b-warn' : 'b-err'}`}>{STAGE_NAME[d.plant.stage as PlantStage]} · {MOOD_NAME[d.plant.mood as PlantMood]}</span>

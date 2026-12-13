@@ -5,6 +5,7 @@ import { CURRENCIES, dec, money, type CurrencyCode, type Dec } from '@pf/shared'
 import { AnalyticsService, todayIso } from '../analytics/analytics.service';
 import { AuditService } from '../audit/audit.service';
 import { ClientIp, CurrentUser, RequirePermission } from '../auth/decorators';
+import { scoped } from '../common/contract-scope';
 import type { AuthUser } from '../common/types';
 import { parse } from '../common/zod';
 import { PrismaService } from '../prisma/prisma.service';
@@ -36,8 +37,8 @@ export class RequestsController {
       paidAt: r.paidAt, paidBy: r.paidById ? { id: r.paidById, name: name.get(r.paidById) ?? null } : null, paymentId: r.paymentId, paidNote: r.paidNote,
     }));
   }
-  private async one(id: string) {
-    const r = await this.prisma.paymentRequest.findUnique({ where: { id }, include });
+  private async one(id: string, u: AuthUser) {
+    const r = await this.prisma.paymentRequest.findFirst({ where: { id, contract: scoped(u) }, include });
     if (!r) throw new NotFoundException('Заявка не найдена');
     return r;
   }
@@ -48,10 +49,10 @@ export class RequestsController {
 
   @Get()
   @RequirePermission('payments.view')
-  async list(@Query() raw: Record<string, string>) {
+  async list(@Query() raw: Record<string, string>, @CurrentUser() u: AuthUser) {
     const q = parse(z.object({ status: z.enum(STATUSES).optional(), from: dateStr.optional(), to: dateStr.optional(), contractId: z.string().uuid().optional(), limit: z.coerce.number().int().min(1).max(1000).default(300) }), raw);
     const items = await this.prisma.paymentRequest.findMany({
-      where: { status: q.status, contractId: q.contractId, ...(q.from || q.to ? { dueDate: { ...(q.from ? { gte: new Date(q.from) } : {}), ...(q.to ? { lte: new Date(q.to) } : {}) } } : {}) },
+      where: { status: q.status, contractId: q.contractId, contract: scoped(u), ...(q.from || q.to ? { dueDate: { ...(q.from ? { gte: new Date(q.from) } : {}), ...(q.to ? { lte: new Date(q.to) } : {}) } } : {}) },
       include, orderBy: [{ dueDate: 'asc' }, { createdAt: 'asc' }], take: q.limit,
     });
     return { items: await this.view(items) };
@@ -63,10 +64,10 @@ export class RequestsController {
    */
   @Get('calendar')
   @RequirePermission('payments.view')
-  async calendar(@Query() raw: Record<string, string>) {
+  async calendar(@Query() raw: Record<string, string>, @CurrentUser() u: AuthUser) {
     const q = parse(z.object({ days: z.coerce.number().int().min(1).max(120).default(30) }), raw);
     const today = todayIso(), until = addDays(today, q.days - 1);
-    const open = await this.prisma.paymentRequest.findMany({ where: { status: { in: ['REQUESTED', 'APPROVED'] }, dueDate: { lte: new Date(until) } }, include, orderBy: [{ dueDate: 'asc' }, { createdAt: 'asc' }] });
+    const open = await this.prisma.paymentRequest.findMany({ where: { status: { in: ['REQUESTED', 'APPROVED'] }, dueDate: { lte: new Date(until) }, contract: scoped(u) }, include, orderBy: [{ dueDate: 'asc' }, { createdAt: 'asc' }] });
     const book = await this.analytics.book();
     const set = book.asOf(today);
     const sum = (rs: Full[]) => {
@@ -98,56 +99,56 @@ export class RequestsController {
   async create(@CurrentUser() u: AuthUser, @Body() body: unknown, @ClientIp() ip: string | null) {
     const d = parse(z.object({ contractId: z.string().uuid(), amount: money2, dueDate: dateStr, comment: z.string().trim().max(1000).optional() }).strict(), body);
     if (d.dueDate < todayIso()) throw new BadRequestException('Дата оплаты по заявке не может быть в прошлом');
-    const c = await this.prisma.contract.findUnique({ where: { id: d.contractId } });
+    const c = await this.prisma.contract.findFirst({ where: scoped(u, { id: d.contractId }) });
     if (!c) throw new BadRequestException('Договор не найден');
     if (c.status !== 'ACTIVE') throw new BadRequestException('Договор в архиве');
     const r = await this.prisma.paymentRequest.create({ data: { contractId: c.id, amount: d.amount, currency: c.currency, dueDate: new Date(d.dueDate), comment: d.comment || null, createdById: u.id } });
     await this.audit.log({ userId: u.id, userEmail: u.email, action: 'request.create', entity: 'PaymentRequest', entityId: r.id, after: r, ip });
-    return (await this.view([await this.one(r.id)]))[0];
+    return (await this.view([await this.one(r.id, u)]))[0];
   }
 
   @Patch(':id')
   @RequirePermission('payments.create')
   async update(@CurrentUser() u: AuthUser, @Param('id', ParseUUIDPipe) id: string, @Body() body: unknown, @ClientIp() ip: string | null) {
     const d = parse(z.object({ amount: money2.optional(), dueDate: dateStr.optional(), comment: z.string().trim().max(1000).optional() }).strict(), body);
-    const before = await this.one(id);
+    const before = await this.one(id, u);
     if (before.createdById !== u.id && u.role !== 'SUPER_ADMIN') throw new ForbiddenException('Изменять можно только свою заявку');
     if (before.status !== 'REQUESTED' && before.status !== 'REJECTED') throw new BadRequestException('Изменить можно заявку на согласовании или отклонённую');
     if (d.dueDate && d.dueDate < todayIso()) throw new BadRequestException('Дата оплаты по заявке не может быть в прошлом');
     await this.move(id, ['REQUESTED', 'REJECTED'], { ...(d.amount ? { amount: d.amount } : {}), ...(d.dueDate ? { dueDate: new Date(d.dueDate) } : {}), ...('comment' in d ? { comment: d.comment || null } : {}), status: 'REQUESTED', rejectReason: null, decidedById: null, decidedAt: null });
     await this.audit.log({ userId: u.id, userEmail: u.email, action: 'request.update', entity: 'PaymentRequest', entityId: id, before, after: d, ip });
-    return (await this.view([await this.one(id)]))[0];
+    return (await this.view([await this.one(id, u)]))[0];
   }
 
   @Post(':id/approve')
   @RequirePermission('payments.approve')
   async approve(@CurrentUser() u: AuthUser, @Param('id', ParseUUIDPipe) id: string, @ClientIp() ip: string | null) {
-    const r = await this.one(id);
+    const r = await this.one(id, u);
     if (r.createdById === u.id && u.role !== 'SUPER_ADMIN') throw new ForbiddenException('Заявку не может согласовать тот, кто её создал');
     if (r.contract.status !== 'ACTIVE') throw new BadRequestException('Договор в архиве');
     await this.move(id, ['REQUESTED'], { status: 'APPROVED', decidedById: u.id, decidedAt: new Date() });
     await this.audit.log({ userId: u.id, userEmail: u.email, action: 'request.approve', entity: 'PaymentRequest', entityId: id, after: { status: 'APPROVED' }, ip });
-    return (await this.view([await this.one(id)]))[0];
+    return (await this.view([await this.one(id, u)]))[0];
   }
 
   @Post(':id/reject')
   @RequirePermission('payments.approve')
   async reject(@CurrentUser() u: AuthUser, @Param('id', ParseUUIDPipe) id: string, @Body() body: unknown, @ClientIp() ip: string | null) {
     const { reason } = parse(z.object({ reason: z.string().trim().min(3, 'Укажите причину').max(500) }), body);
-    await this.one(id);
+    await this.one(id, u);
     await this.move(id, ['REQUESTED', 'APPROVED'], { status: 'REJECTED', decidedById: u.id, decidedAt: new Date(), rejectReason: reason });
     await this.audit.log({ userId: u.id, userEmail: u.email, action: 'request.reject', entity: 'PaymentRequest', entityId: id, after: { status: 'REJECTED' }, meta: { reason }, ip });
-    return (await this.view([await this.one(id)]))[0];
+    return (await this.view([await this.one(id, u)]))[0];
   }
 
   @Post(':id/cancel')
   @RequirePermission('payments.create')
   async cancel(@CurrentUser() u: AuthUser, @Param('id', ParseUUIDPipe) id: string, @ClientIp() ip: string | null) {
-    const r = await this.one(id);
+    const r = await this.one(id, u);
     if (r.createdById !== u.id && !u.permissions.includes('payments.approve')) throw new ForbiddenException('Отменить можно только свою заявку');
     await this.move(id, ['REQUESTED', 'APPROVED', 'REJECTED'], { status: 'CANCELLED' });
     await this.audit.log({ userId: u.id, userEmail: u.email, action: 'request.cancel', entity: 'PaymentRequest', entityId: id, before: { status: r.status }, after: { status: 'CANCELLED' }, ip });
-    return (await this.view([await this.one(id)]))[0];
+    return (await this.view([await this.one(id, u)]))[0];
   }
 
   /** Оплачено: связать с платежом этого договора или отметить с пояснением (например, «оплачено, видно в таблице»). */
@@ -155,7 +156,7 @@ export class RequestsController {
   @RequirePermission('payments.create')
   async paid(@CurrentUser() u: AuthUser, @Param('id', ParseUUIDPipe) id: string, @Body() body: unknown, @ClientIp() ip: string | null) {
     const d = parse(z.object({ paymentId: z.string().uuid().optional(), note: z.string().trim().max(500).optional() }).strict().refine((x) => x.paymentId || (x.note && x.note.length >= 3), 'Выберите платёж или напишите, чем оплачено'), body);
-    const r = await this.one(id);
+    const r = await this.one(id, u);
     if (r.status !== 'APPROVED') throw new BadRequestException('Отметить оплату можно только у согласованной заявки');
     if (d.paymentId) {
       const p = await this.prisma.payment.findUnique({ where: { id: d.paymentId } });
@@ -165,6 +166,6 @@ export class RequestsController {
     }
     await this.move(id, ['APPROVED'], { status: 'PAID', paidAt: new Date(), paidById: u.id, paymentId: d.paymentId ?? null, paidNote: d.note || null });
     await this.audit.log({ userId: u.id, userEmail: u.email, action: 'request.paid', entity: 'PaymentRequest', entityId: id, after: { status: 'PAID', paymentId: d.paymentId ?? null, note: d.note ?? null }, ip });
-    return (await this.view([await this.one(id)]))[0];
+    return (await this.view([await this.one(id, u)]))[0];
   }
 }

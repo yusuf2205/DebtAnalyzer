@@ -1,7 +1,9 @@
 import { Controller, Get, Query } from '@nestjs/common';
 import { z } from 'zod';
 import { CURRENCIES, dec, executorKey, executorLabel, isWeekPast, money, plantState, type CurrencyCode, type Dec, type Week } from '@pf/shared';
-import { RequirePermission } from '../auth/decorators';
+import { CurrentUser, RequirePermission } from '../auth/decorators';
+import { contractScope, seesAllContracts } from '../common/contract-scope';
+import type { AuthUser } from '../common/types';
 import { parse } from '../common/zod';
 import { buildCells, overdueByCell, weekEndIso, weekStartIso, type Cell } from '../calendar/plan-fact';
 import { AnalyticsService, periodFilters, portfolioFilters, todayIso } from './analytics.service';
@@ -16,8 +18,9 @@ export class DashboardController {
 
   @Get()
   @RequirePermission('dashboard.view')
-  async get(@Query() raw: Record<string, string>) {
-    const q = parse(query, raw);
+  async get(@Query() raw: Record<string, string>, @CurrentUser() u: AuthUser) {
+    const all = seesAllContracts(u);
+    const q = { ...parse(query, raw), scope: contractScope(u) };
     const today = todayIso();
     const [book, bounds] = await Promise.all([this.analytics.book(), this.analytics.weekBounds()]);
     const set = book.asOf(today);
@@ -164,7 +167,8 @@ export class DashboardController {
       };
     });
 
-    const snaps = await this.analytics.snapshotsSince(addDays(today, -180));
+    // Снимки — по всему портфелю компании: тому, кто видит только свои договоры, динамику всей компании не показываем
+    const snaps = all ? await this.analytics.snapshotsSince(addDays(today, -180)) : [];
     const dyn = new Map<string, { byCurrency: Record<string, string>; usd: Dec; complete: boolean }>();
     for (const s of snaps) {
       const k = s.date.toISOString().slice(0, 10);

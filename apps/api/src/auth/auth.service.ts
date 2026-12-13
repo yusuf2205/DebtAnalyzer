@@ -1,7 +1,7 @@
 import { BadRequestException, ForbiddenException, HttpException, HttpStatus, Injectable, Logger, OnApplicationBootstrap, UnauthorizedException } from '@nestjs/common';
 import { hash, verify } from '@node-rs/argon2';
 import { createHash, randomBytes } from 'node:crypto';
-import { NON_ASSIGNABLE_PERMISSIONS, PERMISSIONS, ROLE_PERMISSIONS, type Permission, type Role } from '@pf/shared';
+import { effectivePermissions, NON_ASSIGNABLE_PERMISSIONS, PERMISSIONS, ROLE_PERMISSIONS, type Permission, type Role } from '@pf/shared';
 import { AuditService } from '../audit/audit.service';
 import type { AuthUser } from '../common/types';
 import { loadConfig } from '../config';
@@ -147,14 +147,14 @@ export class AuthService implements OnApplicationBootstrap {
   async userWithPermissions(userId: string) {
     const u = await this.prisma.user.findUnique({ where: { id: userId }, include: { customRole: true } });
     if (!u || !u.isActive) return null;
-    const permissions = u.customRole ? PERMISSIONS.filter((p) => u.customRole!.permissions.includes(p) && !NON_ASSIGNABLE_PERMISSIONS.includes(p)) : await this.rolePermissions(u.role as Role);
+    const permissions = effectivePermissions(u.customRole ? PERMISSIONS.filter((p) => u.customRole!.permissions.includes(p) && !NON_ASSIGNABLE_PERMISSIONS.includes(p)) : await this.rolePermissions(u.role as Role));
     return { id: u.id, email: u.email, name: u.name, role: u.role as Role, permissions };
   }
 
   private async toAuthUser(u: { id: string; email: string; name: string; role: string; customRole?: { id: string; name: string; permissions: string[] } | null; mustChangePassword: boolean }, sessionId: string, csrfToken: string): Promise<AuthUser> {
     const role = u.role as Role;
     // Только права, известные системе: устаревшее/неизвестное право из БД не даёт доступа
-    const permissions = u.customRole ? PERMISSIONS.filter((p) => u.customRole!.permissions.includes(p) && !NON_ASSIGNABLE_PERMISSIONS.includes(p)) : await this.rolePermissions(role);
+    const permissions = effectivePermissions(u.customRole ? PERMISSIONS.filter((p) => u.customRole!.permissions.includes(p) && !NON_ASSIGNABLE_PERMISSIONS.includes(p)) : await this.rolePermissions(role));
     return { id: u.id, email: u.email, name: u.name, role, customRole: u.customRole ? { id: u.customRole.id, name: u.customRole.name } : null, permissions, mustChangePassword: u.mustChangePassword, sessionId, csrfToken };
   }
 

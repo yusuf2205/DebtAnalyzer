@@ -6,6 +6,7 @@ import { z } from 'zod';
 import { cleanDisplayName, CURRENCIES, extractTaxId, supplierExactKey, supplierMatchKey } from '@pf/shared';
 import { AuditService } from '../audit/audit.service';
 import { ClientIp, CurrentUser, RequirePermission } from '../auth/decorators';
+import { scoped, seesAllContracts } from '../common/contract-scope';
 import type { AuthUser } from '../common/types';
 import { contractDebt, netPaidMap, summarize, type CurrencyTotals } from '../common/metrics';
 import { sendXlsx } from '../common/xlsx';
@@ -56,22 +57,27 @@ export class SuppliersController {
   constructor(private prisma: PrismaService, private audit: AuditService) {}
 
   /** Список с агрегатами. Суммы всегда по валютам; сортировка по суммам требует валюты (по умолчанию USD). */
-  private async build(q: z.infer<typeof listQuery>): Promise<{ rows: SupplierRow[]; totals: CurrencyTotals[] }> {
+  private async build(q: z.infer<typeof listQuery>, u: AuthUser): Promise<{ rows: SupplierRow[]; totals: CurrencyTotals[] }> {
     const where: Prisma.SupplierWhereInput = {
       ...(q.status !== 'ALL' ? { status: q.status } : {}),
     };
-    let suppliers = await this.prisma.supplier.findMany({ where, include: { _count: { select: { aliases: true } }, aliases: { select: { alias: true } } } });
+    let suppliers = await this.prisma.supplier.findMany({ where, include: { _count: { select: { aliases: true, contracts: true } }, aliases: { select: { alias: true } } } });
     if (q.q) {
       // Поиск по названию, написаниям, ИНН, «что продаёт» и «Товару» договоров. Сравнение — здесь, а не в БД:
       // регистр кириллицы в БД зависит от её локали, а слово ищется в любой форме («краской» → «краск»).
       const goods = new Map<string, string[]>();
-      for (const c of await this.prisma.contract.findMany({ where: { supplierId: { in: suppliers.map((s) => s.id) }, goods: { not: null } }, select: { supplierId: true, goods: true } })) goods.set(c.supplierId, [...(goods.get(c.supplierId) ?? []), c.goods!]);
+      for (const c of await this.prisma.contract.findMany({ where: scoped(u, { supplierId: { in: suppliers.map((s) => s.id) }, goods: { not: null } }), select: { supplierId: true, goods: true } })) goods.set(c.supplierId, [...(goods.get(c.supplierId) ?? []), c.goods!]);
       // «Как угодно»: Шариф стил = Sharif Steel = Ырфкша Ыеууд = Ifhba cnbk (см. @pf/shared fuzzy)
       suppliers = fuzzyFilter(suppliers, q.q, (s) => [s.name, s.taxId, s.products, ...s.aliases.map((a) => a.alias), ...(goods.get(s.id) ?? [])]);
     }
     const ids = suppliers.map((s) => s.id);
-    const contracts = await this.prisma.contract.findMany({ where: { supplierId: { in: ids }, status: 'ACTIVE' }, select: { id: true, supplierId: true, currency: true, amount: true, openingPaid: true, executor: true, goods: true } });
-    const plans = await this.prisma.planEntry.groupBy({ by: ['contractId'], where: { contract: { supplierId: { in: ids }, status: 'ACTIVE' } }, _sum: { amount: true } });
+    const contracts = await this.prisma.contract.findMany({ where: scoped(u, { supplierId: { in: ids }, status: 'ACTIVE' }), select: { id: true, supplierId: true, currency: true, amount: true, openingPaid: true, executor: true, goods: true } });
+    const plans = await this.prisma.planEntry.groupBy({ by: ['contractId'], where: { contract: scoped(u, { supplierId: { in: ids }, status: 'ACTIVE' }) }, _sum: { amount: true } });
+    // Кто видит только свои договоры — видит контрагентов своих договоров и новых (ещё без договоров)
+    if (!seesAllContracts(u)) {
+      const visible = new Set((await this.prisma.contract.findMany({ where: scoped(u, { supplierId: { in: ids } }), select: { supplierId: true } })).map((c) => c.supplierId));
+      suppliers = suppliers.filter((s) => visible.has(s.id) || s._count.contracts === 0);
+    }
     const planBy = new Map(plans.map((p) => [p.contractId, p._sum.amount]));
     const net = await netPaidMap(this.prisma, contracts.map((c) => c.id));
     const bySup = new Map<string, typeof contracts>();
@@ -79,12 +85,12 @@ export class SuppliersController {
 
     let rows: SupplierRow[] = suppliers.map((s) => {
       const cs = bySup.get(s.id) ?? [];
-      const scoped = q.currency ? cs.filter((c) => c.currency === q.currency) : cs;
+      const inCur = q.currency ? cs.filter((c) => c.currency === q.currency) : cs;
       return {
-        id: s.id, name: s.name, taxId: s.taxId, status: s.status, aliasCount: s._count.aliases, contracts: scoped.length,
+        id: s.id, name: s.name, taxId: s.taxId, status: s.status, aliasCount: s._count.aliases, contracts: inCur.length,
         products: s.products, goods: goodsList(s.products, cs.map((c) => c.goods), q.q),
-        byCurrency: summarize(scoped.map((c) => ({ ...c, planned: planBy.get(c.id) ?? null, newPaid: net.get(c.id) ?? null }))),
-        executors: uniqueExecutors(scoped.map((c) => c.executor)),
+        byCurrency: summarize(inCur.map((c) => ({ ...c, planned: planBy.get(c.id) ?? null, newPaid: net.get(c.id) ?? null }))),
+        executors: uniqueExecutors(inCur.map((c) => c.executor)),
       };
     });
     if (q.currency || q.executor || q.hasDebt) {
@@ -102,9 +108,9 @@ export class SuppliersController {
 
   @Get()
   @RequirePermission('suppliers.view')
-  async list(@Query() raw: Record<string, string>) {
+  async list(@Query() raw: Record<string, string>, @CurrentUser() u: AuthUser) {
     const q = parse(listQuery, raw);
-    const { rows, totals } = await this.build(q);
+    const { rows, totals } = await this.build(q, u);
     const start = (q.page - 1) * q.pageSize;
     return { total: rows.length, page: q.page, pageSize: q.pageSize, totals, items: rows.slice(start, start + q.pageSize) };
   }
@@ -113,7 +119,7 @@ export class SuppliersController {
   @RequirePermission('reports.export')
   async export(@Query() raw: Record<string, string>, @Res() res: Response, @CurrentUser() u: AuthUser, @ClientIp() ip: string | null) {
     const q = parse(listQuery, raw);
-    const { rows, totals } = await this.build(q);
+    const { rows, totals } = await this.build(q, u);
     await this.audit.log({ userId: u.id, userEmail: u.email, action: 'export.suppliers', entity: 'Supplier', meta: { filters: q, rows: rows.length }, ip });
     const flat = rows.flatMap((r) => (r.byCurrency.length ? r.byCurrency : [{ currency: '', contracts: 0, amount: '', paid: '', debt: '', overpaid: '', planned: '' }]).map((c) => ({
       name: r.name, taxId: r.taxId ?? '', currency: c.currency, contracts: c.contracts, amount: c.amount, paid: c.paid, debt: c.debt, overpaid: c.overpaid, planned: c.planned, executors: r.executors.join(', '),
@@ -163,10 +169,11 @@ export class SuppliersController {
 
   @Get(':id')
   @RequirePermission('suppliers.view')
-  async get(@Param('id', ParseUUIDPipe) id: string) {
+  async get(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() u: AuthUser) {
     const s = await this.prisma.supplier.findUnique({ where: { id }, include: { aliases: { orderBy: { createdAt: 'asc' } }, mergedInto: { select: { id: true, name: true } }, mergedFrom: { select: { id: true, name: true } } } });
     if (!s) throw new NotFoundException('Поставщик не найден');
-    const contracts = await this.prisma.contract.findMany({ where: { supplierId: id }, orderBy: [{ status: 'asc' }, { createdAt: 'desc' }], include: { plans: { select: { amount: true } } } });
+    const contracts = await this.prisma.contract.findMany({ where: scoped(u, { supplierId: id }), orderBy: [{ status: 'asc' }, { createdAt: 'desc' }], include: { plans: { select: { amount: true } } } });
+    if (!contracts.length && !seesAllContracts(u) && (await this.prisma.contract.count({ where: { supplierId: id } }))) throw new NotFoundException('Поставщик не найден');
     const net = await netPaidMap(this.prisma, contracts.map((c) => c.id));
     const items = contracts.map((c) => {
       const planned = c.plans.reduce((a, p) => a.plus(p.amount), new Prisma.Decimal(0));

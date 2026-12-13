@@ -280,8 +280,8 @@ describe('M5: план из импорта и ручные правки', () => 
     return Buffer.from(await wb.xlsx.writeBuffer());
   }
   const run = async (buf: Buffer) => {
-    const up = await post(mgr, '/api/imports').attach('file', buf, `p-${randomUUID().slice(0, 5)}.xlsx`);
-    await post(mgr, `/api/imports/${up.body.id}/analyze`).send({ sheetName: 'Реестр договоров' });
+    const up = await post(fin, '/api/imports').attach('file', buf, `p-${randomUUID().slice(0, 5)}.xlsx`);
+    await post(fin, `/api/imports/${up.body.id}/analyze`).send({ sheetName: 'Реестр договоров' });
     const r = await post(fin, `/api/imports/${up.body.id}/commit`).send({ confirm: true, planYear: 2025 });
     expect(r.status).toBe(201); return r.body;
   };

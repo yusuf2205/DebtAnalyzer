@@ -152,24 +152,24 @@ describe('M2: импорт Excel (end-to-end)', () => {
   let batchId: string;
 
   it('отклоняет XLS, неверное расширение и подделку под XLSX', async () => {
-    expect((await post(manager, '/api/imports').attach('file', Buffer.from('x'), 'a.xls')).status).toBe(400);
-    expect((await post(manager, '/api/imports').attach('file', Buffer.from('x'), 'a.exe')).status).toBe(400);
-    expect((await post(manager, '/api/imports').attach('file', Buffer.from('not a zip at all'), 'a.xlsx')).status).toBe(400);
+    expect((await post(finance, '/api/imports').attach('file', Buffer.from('x'), 'a.xls')).status).toBe(400);
+    expect((await post(finance, '/api/imports').attach('file', Buffer.from('x'), 'a.exe')).status).toBe(400);
+    expect((await post(finance, '/api/imports').attach('file', Buffer.from('not a zip at all'), 'a.xlsx')).status).toBe(400);
   });
 
   it('загрузка -> листы и предложенный лист', async () => {
-    const r = await post(manager, '/api/imports').attach('file', await workbook(DATA()), 'registry.xlsx');
+    const r = await post(finance, '/api/imports').attach('file', await workbook(DATA()), 'registry.xlsx');
     expect(r.status).toBe(201);
     expect(r.body.suggestedSheet).toBe('Реестр договоров');
     batchId = r.body.id;
   });
 
   it('анализ: строка без валюты заблокирована, итоги верны, исходные значения сохранены', async () => {
-    const r = await post(manager, `/api/imports/${batchId}/analyze`).send({ sheetName: 'Реестр договоров' });
+    const r = await post(finance, `/api/imports/${batchId}/analyze`).send({ sheetName: 'Реестр договоров' });
     expect(r.status).toBe(201);
     expect(r.body.summary).toMatchObject({ dataRows: 3, importable: 2, blocked: 1 });
     expect(r.body.summary.totalsByCurrency.USD).toMatchObject({ amount: '1000.00', paid: '400.00', debt: '600.00' });
-    const rows = await manager.agent.get(`/api/imports/${batchId}/rows?status=BLOCKED`);
+    const rows = await finance.agent.get(`/api/imports/${batchId}/rows?status=BLOCKED`);
     expect(rows.body.items[0].issues.map((i: any) => i.code)).toContain('MISSING_CURRENCY');
     expect(rows.body.items[0].raw.G8.v).toBe(700);
   });
@@ -181,7 +181,7 @@ describe('M2: импорт Excel (end-to-end)', () => {
   });
 
   it('ручной выбор валюты разблокирует строку и пишется в аудит', async () => {
-    const r = await patch(manager, `/api/imports/${batchId}/overrides`).send({ 8: { currency: 'USD' } });
+    const r = await patch(finance, `/api/imports/${batchId}/overrides`).send({ 8: { currency: 'USD' } });
     expect(r.status).toBe(200);
     expect(r.body.summary).toMatchObject({ importable: 3, blocked: 0 });
     const audit = await prisma.auditLog.findMany({ where: { action: 'import.override', entityId: batchId } });
@@ -214,12 +214,12 @@ describe('M2: импорт Excel (end-to-end)', () => {
     const buf = await workbook(DATA(), (ws) => {
       ws.getCell('B20').value = 'Курс валют на 20.08.2026'; ws.getCell('B21').value = 'Доллар'; ws.getCell('C21').value = 'Сумм'; ws.getCell('B22').value = 1; ws.getCell('C22').value = 11850;
     });
-    const up = await post(manager, '/api/imports').attach('file', buf, 'r2.xlsx');
-    await post(manager, `/api/imports/${up.body.id}/analyze`).send({ sheetName: 'Реестр договоров', overrides: { 8: { currency: 'USD' } } });
+    const up = await post(finance, '/api/imports').attach('file', buf, 'r2.xlsx');
+    await post(finance, `/api/imports/${up.body.id}/analyze`).send({ sheetName: 'Реестр договоров', overrides: { 8: { currency: 'USD' } } });
     const rep = await post(finance, `/api/imports/${up.body.id}/commit`).send({ confirm: true, planYear: 2026 });
     expect(rep.status).toBe(201);
     expect(rep.body.ratesPending).toBe(1);
-    const rates = await manager.agent.get('/api/fx/rates?status=PENDING_CONFIRMATION');
+    const rates = await finance.agent.get('/api/fx/rates?status=PENDING_CONFIRMATION');
     expect(rates.body).toHaveLength(1);
     expect(rates.body[0]).toMatchObject({ currency: 'USD', uzsPerUnit: '11850', status: 'PENDING_CONFIRMATION' });
     // Подтверждать курс может только тот, у кого есть fx.manage
@@ -233,8 +233,8 @@ describe('M2: импорт Excel (end-to-end)', () => {
 
   it('повторный импорт: изменение «Оплачено» НЕ перезаписывает договор, а создаёт задачу сверки; дублей договоров нет', async () => {
     const before = await prisma.contract.count();
-    const up = await post(manager, '/api/imports').attach('file', await workbook(DATA(900)), 'registry-v2.xlsx');
-    await post(manager, `/api/imports/${up.body.id}/analyze`).send({ sheetName: 'Реестр договоров', overrides: { 8: { currency: 'USD' } } });
+    const up = await post(finance, '/api/imports').attach('file', await workbook(DATA(900)), 'registry-v2.xlsx');
+    await post(finance, `/api/imports/${up.body.id}/analyze`).send({ sheetName: 'Реестр договоров', overrides: { 8: { currency: 'USD' } } });
     const rep = await post(finance, `/api/imports/${up.body.id}/commit`).send({ confirm: true, planYear: 2026 });
     expect(rep.status).toBe(201);
     expect(rep.body).toMatchObject({ contractsCreated: 0, contractsChangedInSource: 1, reconciliationTasks: 1, contractsUnchanged: 2 });
@@ -248,8 +248,8 @@ describe('M2: импорт Excel (end-to-end)', () => {
 
   it('плановые строки импортируются отдельно и не влияют на оплаты', async () => {
     const buf = await workbook([['', 1, 'P', 'Д-77 от 01.03.2026', 'PLAN CO', 'x', 1000, 0, 1000, 'USD']], (ws) => { ws.getCell('K6').value = 300; ws.getCell('L6').value = 200; });
-    const up = await post(manager, '/api/imports').attach('file', buf, 'plan.xlsx');
-    await post(manager, `/api/imports/${up.body.id}/analyze`).send({ sheetName: 'Реестр договоров' });
+    const up = await post(finance, '/api/imports').attach('file', buf, 'plan.xlsx');
+    await post(finance, `/api/imports/${up.body.id}/analyze`).send({ sheetName: 'Реестр договоров' });
     await post(finance, `/api/imports/${up.body.id}/commit`).send({ confirm: true, planYear: 2027 });
     const c = await prisma.contract.findFirstOrThrow({ where: { number: { contains: 'Д-77' } }, include: { plans: true } });
     expect(c.openingPaid.toFixed(2)).toBe('0.00');
@@ -258,15 +258,15 @@ describe('M2: импорт Excel (end-to-end)', () => {
 
   it('черновик импорта можно удалить; сохранённый — нельзя; общий файл сохранённого импорта не удаляется', async () => {
     const del = (s: Session, url: string) => s.agent.delete(url).set('x-csrf-token', s.csrf);
-    const up = await post(manager, '/api/imports').attach('file', await workbook(DATA()), 'registry.xlsx');   // тот же файл, что и сохранённый
-    await post(manager, `/api/imports/${up.body.id}/analyze`).send({ sheetName: 'Реестр договоров' });
+    const up = await post(finance, '/api/imports').attach('file', await workbook(DATA()), 'registry.xlsx');   // тот же файл, что и сохранённый
+    await post(finance, `/api/imports/${up.body.id}/analyze`).send({ sheetName: 'Реестр договоров' });
     expect((await del(viewer, `/api/imports/${up.body.id}`)).status).toBe(403);
-    expect((await del(manager, `/api/imports/${up.body.id}`)).status).toBe(200);
-    expect((await manager.agent.get(`/api/imports/${up.body.id}`)).status).toBe(404);
+    expect((await del(finance, `/api/imports/${up.body.id}`)).status).toBe(200);
+    expect((await finance.agent.get(`/api/imports/${up.body.id}`)).status).toBe(404);
     const saved = await prisma.importBatch.findFirstOrThrow({ where: { id: batchId } });
     expect(saved.status).toBe('COMMITTED');
     expect(existsSync(saved.filePath)).toBe(true);
-    const r = await del(manager, `/api/imports/${batchId}`);
+    const r = await del(finance, `/api/imports/${batchId}`);
     expect(r.status).toBe(409);
     expect(r.body.message).toMatch(/Сохранённый импорт удалить нельзя/);
     expect(await prisma.auditLog.count({ where: { action: 'import.delete', entityId: up.body.id } })).toBe(1);

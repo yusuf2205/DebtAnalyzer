@@ -199,7 +199,7 @@ describe('живая синхронизация: таблица → прилож
     expect((await changes()).items).toHaveLength(n);
     expect((await get(fin, '/api/sheet-sync/changes')).status).toBe(403);
     expect((await get(mgr, '/api/sheet-sync/changes/count')).status).toBe(403);
-    const role = (await mkRole(admin, `Видит таблицу ${uniq()}`, ['sheets.changes', 'contracts.view'])).body;
+    const role = (await mkRole(admin, `Видит таблицу ${uniq()}`, ['sheets.changes', 'contracts.view', 'contracts.all'])).body;
     const u = await user(admin, `sc-${uniq()}@example.test`, { customRoleId: role.id });
     expect((await get(u, '/api/sheet-sync/changes?unseen=1')).status).toBe(200);
     expect((await get(u, '/api/sheet-sync/changes/count')).body.unseen).toBeGreaterThan(0);

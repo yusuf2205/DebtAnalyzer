@@ -24,6 +24,7 @@ import { parse } from '../common/zod';
 import { loadConfig } from '../config';
 import { PrismaService } from '../prisma/prisma.service';
 import { fuzzyContractIds } from '../common/fuzzy-search';
+import { assertContractVisible, scoped, seesAllContracts } from '../common/contract-scope';
 
 const cfg = loadConfig();
 const money2 = z.string().regex(/^\d{1,20}(\.\d{1,2})?$/, 'Сумма: число не более чем с 2 знаками после запятой');
@@ -66,6 +67,14 @@ export class ContractsController {
     return { originSuggested: e.suggested, originEffective: e.value };
   }
 
+  /**
+   * Менеджер (видит только свои) ставит исполнителя на «ничей» договор — договор закрепляется за ним,
+   * иначе он сразу пропал бы из его списка (договор с исполнителем виден только тому, за кем закреплён).
+   */
+  private claim(u: AuthUser, c: { createdById: string | null }, executor: string | null | undefined): { createdById?: string } {
+    return !seesAllContracts(u) && executor && c.createdById !== u.id ? { createdById: u.id } : {};
+  }
+
   private view(c: ContractWithRels, newPaid?: Prisma.Decimal | null) {
     const d = contractDebt({ ...c, newPaid });
     const planned = c.plans.reduce((a, p) => a.plus(p.amount), new Prisma.Decimal(0));
@@ -77,12 +86,12 @@ export class ContractsController {
     };
   }
 
-  private async query(q: z.infer<typeof listQuery>) {
-    const where: Prisma.ContractWhereInput = {
+  private async query(q: z.infer<typeof listQuery>, u: AuthUser) {
+    const where: Prisma.ContractWhereInput = scoped(u, {
       ...(q.status !== 'ALL' ? { status: q.status } : {}), supplierId: q.supplierId, currency: q.currency,
       ...(q.project ? { project: { contains: q.project, mode: 'insensitive' } } : {}),
       ...(q.executor ? { executor: { contains: q.executor, mode: 'insensitive' } } : {}),
-    };
+    });
     let all = await this.prisma.contract.findMany({ where, include: { supplier: { select: { id: true, name: true, taxId: true } }, plans: { select: { amount: true } } } });
     // Поиск «как угодно»: Шариф стил = Sharif Steel = Ырфкша Ыеууд = Ifhba cnbk (см. @pf/shared fuzzy)
     if (q.q) { const ids = new Set(await fuzzyContractIds(this.prisma, q.q, where)); all = all.filter((c) => ids.has(c.id)); }
@@ -106,9 +115,9 @@ export class ContractsController {
 
   @Get()
   @RequirePermission('contracts.view')
-  async list(@Query() raw: Record<string, string>) {
+  async list(@Query() raw: Record<string, string>, @CurrentUser() u: AuthUser) {
     const q = parse(listQuery, raw);
-    const rows = await this.query(q);
+    const rows = await this.query(q, u);
     const start = (q.page - 1) * q.pageSize;
     return {
       total: rows.length, page: q.page, pageSize: q.pageSize, counts: rows.counts,
@@ -121,7 +130,7 @@ export class ContractsController {
   @RequirePermission('reports.export')
   async export(@Query() raw: Record<string, string>, @Res() res: Response, @CurrentUser() u: AuthUser, @ClientIp() ip: string | null) {
     const q = parse(listQuery, raw);
-    const rows = await this.query(q);
+    const rows = await this.query(q, u);
     await this.audit.log({ userId: u.id, userEmail: u.email, action: 'export.contracts', entity: 'Contract', meta: { filters: q, rows: rows.length }, ip });
     const totals = summarize(rows.map((r) => ({ currency: r.raw.currency, amount: r.raw.amount, openingPaid: r.raw.openingPaid, newPaid: r.net, planned: r.v.planned })));
     await sendXlsx(res, 'Договоры.xlsx', 'Договоры', [
@@ -135,8 +144,8 @@ export class ContractsController {
 
   @Get('facets')
   @RequirePermission('contracts.view')
-  async facets() {
-    const ex = await this.prisma.contract.findMany({ where: { executor: { not: null } }, select: { executor: true } });
+  async facets(@CurrentUser() u: AuthUser) {
+    const ex = await this.prisma.contract.findMany({ where: scoped(u, { executor: { not: null } }), select: { executor: true } });
     return { executors: uniqueExecutors(ex.map((e) => e.executor)) }; // «Миракмал» и «Миракмал.» — один человек
   }
 
@@ -157,7 +166,7 @@ export class ContractsController {
     // «Договор №16 от 04.08.2026» — дата берётся из номера, если отдельно не указана
     const contractDate = d.contractDate ?? dateFromNumber(d.number);
     const c = await this.prisma.contract.create({
-      data: { ...d, supplierId, contractDate: contractDate ? new Date(contractDate) : null, identityKey: `manual:${randomUUID()}` },
+      data: { ...d, supplierId, contractDate: contractDate ? new Date(contractDate) : null, identityKey: `manual:${randomUUID()}`, createdById: u.id },
     });
     await this.audit.log({ userId: u.id, userEmail: u.email, action: 'contract.create', entity: 'Contract', entityId: c.id, after: c, ip });
     return { id: c.id };
@@ -175,10 +184,10 @@ export class ContractsController {
 
   @Get(':id')
   @RequirePermission('contracts.view')
-  async get(@Param('id', ParseUUIDPipe) id: string) {
-    const c = await this.prisma.contract.findUnique({
-      where: { id },
-      include: { supplier: { select: { id: true, name: true, taxId: true } }, plans: { orderBy: [{ year: 'asc' }, { month: 'asc' }, { week: 'asc' }] }, documents: { where: { deletedAt: null }, orderBy: { createdAt: 'desc' } } },
+  async get(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() u: AuthUser) {
+    const c = await this.prisma.contract.findFirst({
+      where: scoped(u, { id }),
+      include: { supplier: { select: { id: true, name: true, taxId: true } }, plans: { orderBy: [{ year: 'asc' }, { month: 'asc' }, { week: 'asc' }] }, documents: { where: { deletedAt: null }, orderBy: { createdAt: 'desc' } }, createdBy: { select: { id: true, name: true } } },
     });
     if (!c) throw new NotFoundException('Договор не найден');
     const [history, tasks] = await Promise.all([
@@ -189,6 +198,7 @@ export class ContractsController {
     const d = contractDebt({ ...c, newPaid: net });
     return {
       ...this.view(c, net),
+      createdBy: c.createdBy, mine: c.createdById === u.id, seesAll: seesAllContracts(u),
       notes: c.notes, sourcePaid: c.sourcePaid?.toFixed(2) ?? null, sourceBatchId: c.sourceBatchId, sourceRow: c.sourceRow, identityKey: c.identityKey,
       debtDetails: { contractAmount: d.contractAmount.toFixed(2), openingPaid: d.openingPaid.toFixed(2), newApprovedPaid: d.newApprovedPaid.toFixed(2), totalPaid: d.totalPaid.toFixed(2) },
       payments: (await this.prisma.payment.findMany({ where: { contractId: id }, orderBy: [{ paymentDate: 'desc' }, { createdAt: 'desc' }] })).map((p) => ({ id: p.id, paymentDate: p.paymentDate.toISOString().slice(0, 10), amount: p.amount.toFixed(2), currency: p.currency, kind: p.kind, status: p.status, signedAmount: p.signedAmount?.toFixed(2) ?? null, transactionNo: p.transactionNo, bankDocument: p.bankDocument, reflectedInOpening: p.reflectedInOpening })),
@@ -209,7 +219,7 @@ export class ContractsController {
       amount: money2.optional(), currency: z.enum(CURRENCIES).optional(), openingPaid: money2.optional(), reason: z.string().trim().min(3).max(500).optional(),
       origin: z.enum(['LOCAL', 'FOREIGN']).nullable().optional(),
     }).strict(), body);
-    const before = await this.prisma.contract.findUnique({ where: { id } });
+    const before = await this.prisma.contract.findFirst({ where: scoped(u, { id }) });
     if (!before) throw new NotFoundException('Договор не найден');
     if (before.status === 'ARCHIVED') throw new BadRequestException('Договор в архиве: сначала восстановите его');
     const financial = (d.amount !== undefined && !before.amount.equals(d.amount)) || (d.currency !== undefined && d.currency !== before.currency) || (d.openingPaid !== undefined && !before.openingPaid.equals(d.openingPaid));
@@ -220,7 +230,8 @@ export class ContractsController {
       if (!s || s.status !== 'ACTIVE') throw new BadRequestException('Поставщик не найден или архивирован');
     }
     const { reason, contractDate, ...rest } = d;
-    const after = await this.prisma.contract.update({ where: { id }, data: { ...rest, ...(contractDate !== undefined ? { contractDate: contractDate ? new Date(contractDate) : null } : {}) } });
+    const claim = d.executor !== undefined ? this.claim(u, before, d.executor) : {};
+    const after = await this.prisma.contract.update({ where: { id }, data: { ...rest, ...claim, ...(contractDate !== undefined ? { contractDate: contractDate ? new Date(contractDate) : null } : {}) } });
     await this.audit.log({
       userId: u.id, userEmail: u.email, action: financial ? 'contract.update_financial' : 'contract.update', entity: 'Contract', entityId: id, before, after, ip,
       meta: { reason: reason ?? null, divergesFromSource: financial && !!before.sourceBatchId },
@@ -247,7 +258,7 @@ export class ContractsController {
     if (d.action === 'executor' && d.executor === undefined) throw new BadRequestException('Укажите исполнителя (или пустое значение, чтобы очистить)');
     const ids = [...new Set(d.ids)];
     if (d.action === 'origin' && d.origin === undefined) throw new BadRequestException('Укажите значение: местный, зарубежный или пусто (сбросить)');
-    const rows = await this.prisma.contract.findMany({ where: { id: { in: ids } }, include: { supplier: { select: { name: true, taxId: true } } } });
+    const rows = await this.prisma.contract.findMany({ where: scoped(u, { id: { in: ids } }), include: { supplier: { select: { name: true, taxId: true } } } });
     const byId = new Map(rows.map((r) => [r.id, r]));
     let updated = 0, skipped = 0;
     for (const id of ids) {
@@ -263,8 +274,9 @@ export class ContractsController {
       } else if (d.action === 'executor') {
         const next = d.executor ? d.executor : null;
         if (c.status === 'ARCHIVED' || (c.executor ?? null) === next) { skipped++; continue; }
-        await this.prisma.contract.update({ where: { id }, data: { executor: next } });
-        await this.audit.log({ userId: u.id, userEmail: u.email, action: 'contract.update', entity: 'Contract', entityId: id, before: { executor: c.executor }, after: { executor: next }, meta: { bulk: true }, ip });
+        const claim = this.claim(u, c, next);
+        await this.prisma.contract.update({ where: { id }, data: { executor: next, ...claim } });
+        await this.audit.log({ userId: u.id, userEmail: u.email, action: 'contract.update', entity: 'Contract', entityId: id, before: { executor: c.executor, createdById: c.createdById }, after: { executor: next, ...claim }, meta: { bulk: true }, ip });
       } else {
         const status = d.action === 'archive' ? 'ARCHIVED' : 'ACTIVE';
         if (c.status === status) { skipped++; continue; }
@@ -279,7 +291,8 @@ export class ContractsController {
   /** Можно ли удалить договор и что удалится вместе с ним (для окна подтверждения). */
   @Get(':id/delete-check')
   @RequirePermission('contracts.delete')
-  deleteCheck(@Param('id', ParseUUIDPipe) id: string) {
+  async deleteCheck(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() u: AuthUser) {
+    await assertContractVisible(this.prisma, u, id);
     return this.deleteInfo(id);
   }
 
@@ -291,6 +304,7 @@ export class ContractsController {
   @Delete(':id')
   @RequirePermission('contracts.delete')
   async remove(@CurrentUser() u: AuthUser, @Param('id', ParseUUIDPipe) id: string, @ClientIp() ip: string | null) {
+    await assertContractVisible(this.prisma, u, id);
     const info = await this.deleteInfo(id);
     if (info.blockers.length) throw new ConflictException(`Удалить нельзя: ${info.blockers.join('; ')}. Отправьте договор в архив.`);
     const before = await this.prisma.contract.findUniqueOrThrow({ where: { id } });
@@ -339,7 +353,7 @@ export class ContractsController {
   }
 
   private async setStatus(u: AuthUser, id: string, status: 'ACTIVE' | 'ARCHIVED', ip: string | null) {
-    const before = await this.prisma.contract.findUnique({ where: { id } });
+    const before = await this.prisma.contract.findFirst({ where: scoped(u, { id }) });
     if (!before) throw new NotFoundException('Договор не найден');
     if (before.status === status) return { id, status };
     await this.prisma.contract.update({ where: { id }, data: { status } });
@@ -354,7 +368,7 @@ export class ContractsController {
   @UseInterceptors(FileInterceptor('file', { limits: { fileSize: 20 * 1024 * 1024, files: 1 } }))
   async upload(@CurrentUser() u: AuthUser, @Param('id', ParseUUIDPipe) id: string, @UploadedFile() file: Express.Multer.File, @ClientIp() ip: string | null) {
     if (!file) throw new BadRequestException('Файл не передан');
-    if (!(await this.prisma.contract.findUnique({ where: { id }, select: { id: true } }))) throw new NotFoundException('Договор не найден');
+    if (!(await this.prisma.contract.findFirst({ where: scoped(u, { id }), select: { id: true } }))) throw new NotFoundException('Договор не найден');
     const filename = Buffer.from(file.originalname, 'latin1').toString('utf8').replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').slice(0, 200);
     const ext = filename.split('.').pop()!.toLowerCase();
     const type = DOC_TYPES[ext];
@@ -372,7 +386,8 @@ export class ContractsController {
 
   @Get(':id/documents/:docId')
   @RequirePermission('contracts.view')
-  async download(@Param('id', ParseUUIDPipe) id: string, @Param('docId', ParseUUIDPipe) docId: string, @Query('view') view: string | undefined, @Res({ passthrough: true }) res: Response) {
+  async download(@Param('id', ParseUUIDPipe) id: string, @Param('docId', ParseUUIDPipe) docId: string, @Query('view') view: string | undefined, @Res({ passthrough: true }) res: Response, @CurrentUser() u: AuthUser) {
+    await assertContractVisible(this.prisma, u, id, 'Документ не найден');
     const doc = await this.prisma.contractDocument.findFirst({ where: { id: docId, contractId: id, deletedAt: null } });
     if (!doc) throw new NotFoundException('Документ не найден');
     // Просмотр в браузере (?view=1) — только PDF и картинки; остальное и по умолчанию — как вложение.
@@ -389,6 +404,7 @@ export class ContractsController {
   @Delete(':id/documents/:docId')
   @RequirePermission('contracts.manage')
   async removeDoc(@CurrentUser() u: AuthUser, @Param('id', ParseUUIDPipe) id: string, @Param('docId', ParseUUIDPipe) docId: string, @ClientIp() ip: string | null) {
+    await assertContractVisible(this.prisma, u, id, 'Документ не найден');
     const doc = await this.prisma.contractDocument.findFirst({ where: { id: docId, contractId: id, deletedAt: null } });
     if (!doc) throw new NotFoundException('Документ не найден');
     await this.prisma.contractDocument.update({ where: { id: docId }, data: { deletedAt: new Date(), deletedById: u.id } });

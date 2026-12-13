@@ -1,4 +1,4 @@
-import { BadRequestException, Body, Controller, Delete, ForbiddenException, Get, HttpCode, NotFoundException, Param, ParseUUIDPipe, Post, Put, Query, Res, StreamableFile, UploadedFile, UseInterceptors } from '@nestjs/common';
+import { BadRequestException, ConflictException, Body, Controller, Delete, ForbiddenException, Get, HttpCode, NotFoundException, Param, ParseUUIDPipe, Post, Put, Query, Res, StreamableFile, UploadedFile, UseInterceptors } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { readFile } from 'node:fs/promises';
 import type { Response } from 'express';
@@ -7,6 +7,7 @@ import { z } from 'zod';
 import { supplierMatchKey } from '@pf/shared';
 import { AuditService } from '../audit/audit.service';
 import { ClientIp, CurrentUser, Public, RequirePermission } from '../auth/decorators';
+import { assertContractVisible, scoped } from '../common/contract-scope';
 import type { AuthUser } from '../common/types';
 import { parse } from '../common/zod';
 import { loadConfig } from '../config';
@@ -37,7 +38,7 @@ export class MemosController {
     const q = parse(z.object({ contractId: z.string().uuid().optional(), limit: z.coerce.number().int().min(1).max(1000).default(300) }), raw);
     const cSel = { select: { id: true, number: true, supplier: { select: { id: true, name: true } } } } as const;
     const items = await this.prisma.paymentMemo.findMany({
-      where: q.contractId ? { OR: [{ contractId: q.contractId }, { lines: { some: { contractId: q.contractId } } }] } : {}, orderBy: { createdAt: 'desc' }, take: q.limit,
+      where: { ...(q.contractId ? { OR: [{ contractId: q.contractId }, { lines: { some: { contractId: q.contractId } } }] } : {}), contract: scoped(u) }, orderBy: { createdAt: 'desc' }, take: q.limit,
       include: { contract: cSel, lines: { orderBy: { position: 'asc' }, include: { contract: cSel } } },
     });
     const reqIds = items.flatMap((m) => [m.requestId, ...m.lines.map((l) => l.requestId)]).filter(Boolean) as string[];
@@ -58,8 +59,9 @@ export class MemosController {
   /** Расчёт для формы: сколько оплачено, остаток, график и варианты суммы. */
   @Get('suggest')
   @RequirePermission('payments.create')
-  async suggest(@Query() raw: Record<string, string>) {
+  async suggest(@Query() raw: Record<string, string>, @CurrentUser() u: AuthUser) {
     const { contractId } = parse(z.object({ contractId: z.string().uuid() }), raw);
+    await assertContractVisible(this.prisma, u, contractId);
     const s = await this.memos.contractState(contractId);
     const c = s.contract;
     return {
@@ -86,10 +88,13 @@ export class MemosController {
     const r = await this.memos.readContractFile(file.buffer, name);
     const ex = r.data;
     const common = { extracted: ex, method: r.method, warning: r.warning ?? null };
+    await assertContractVisible(this.prisma, u, contractId);
     let target: string | null = contractId ?? null;
     let candidates: Awaited<ReturnType<MemosService['findContracts']>> = [];
+    let hidden = 0;
     if (!target) {
-      candidates = await this.memos.findContracts({ number: ex.contractNumber, inn: ex.supplierInn, inns: ex.supplierInns, supplierName: ex.supplierName, specNo: ex.specNo, specDate: ex.specDate, date: ex.contractDate });
+      const m = await this.memos.matchFileFor({ number: ex.contractNumber, inn: ex.supplierInn, inns: ex.supplierInns, supplierName: ex.supplierName, specNo: ex.specNo, specDate: ex.specDate, date: ex.contractDate }, u);
+      candidates = m.hits; hidden = m.hidden;
       if (candidates.length === 1 && candidates[0]!.sure) target = candidates[0]!.id;
     }
     if (target) return { ...common, ...(await this.attach(u, target, r.file, ex, ip)), token: null, candidates: [] };
@@ -97,7 +102,9 @@ export class MemosController {
       ...common, contract: null, documentId: null, mismatch: [],
       token: this.memos.stashFile({ file: r.file, extracted: ex, userId: u.id }),
       candidates: candidates.map((c) => ({ id: c.id, number: c.number, supplier: c.supplier.name, currency: c.currency, amount: c.amount.toFixed(2), sure: c.sure })),
-      canCreate: u.permissions.includes('contracts.manage') && !!(ex.contractNumber && ex.supplierName && ex.amount && ex.currency),
+      // Договор с таким номером уже есть, но заведён другим сотрудником — не предлагаем завести дубль
+      takenByOther: hidden > 0 && !candidates.length,
+      canCreate: u.permissions.includes('contracts.manage') && !(hidden > 0 && !candidates.length) && !!(ex.contractNumber && ex.supplierName && ex.amount && ex.currency),
     };
   }
 
@@ -109,6 +116,9 @@ export class MemosController {
       .refine((x) => !!x.contractId !== !!x.create, 'Выберите договор или создание нового'), body);
     if (d.create && !u.permissions.includes('contracts.manage')) throw new ForbiddenException('Нет права создавать договоры');
     const p = this.memos.takeFile(d.token, u.id);
+    if (d.create && (await this.memos.matchFileFor({ number: p.extracted.contractNumber, inn: p.extracted.supplierInn, inns: p.extracted.supplierInns, supplierName: p.extracted.supplierName, specNo: p.extracted.specNo, specDate: p.extracted.specDate, date: p.extracted.contractDate }, u)).hidden) {
+      throw new ConflictException('Такой договор уже есть в реестре и закреплён за другим сотрудником — обратитесь к администратору');
+    }
     const contractId = d.create ? (await this.memos.createContractFromExtract(p.extracted, u.id, u.email)).id : d.contractId!;
     return this.attach(u, contractId, p.file, p.extracted, ip);
   }
@@ -116,9 +126,9 @@ export class MemosController {
   /** Прочитать уже прикреплённый к договору документ (например, чтобы взять из него график оплаты). */
   @Post('read-document')
   @RequirePermission('payments.create')
-  async readDocument(@Body() body: unknown) {
+  async readDocument(@Body() body: unknown, @CurrentUser() u: AuthUser) {
     const { documentId } = parse(z.object({ documentId: z.string().uuid() }), body);
-    const doc = await this.prisma.contractDocument.findFirst({ where: { id: documentId, deletedAt: null } });
+    const doc = await this.prisma.contractDocument.findFirst({ where: { id: documentId, deletedAt: null, contract: scoped(u) } });
     if (!doc) throw new NotFoundException('Документ не найден');
     if (!CONTRACT_FILE_KINDS[doc.filename.split('.').pop()?.toLowerCase() ?? '']) throw new BadRequestException('Этот файл не читается как договор (нужен PDF, Word или фото)');
     const r = await this.memos.readContractFile(await readFile(doc.path), doc.filename);
@@ -127,7 +137,7 @@ export class MemosController {
   }
 
   private async attach(u: AuthUser, contractId: string, file: Parameters<MemosService['attachDocument']>[1], ex: Extracted, ip: string | null) {
-    const c = await this.prisma.contract.findUnique({ where: { id: contractId }, include: { supplier: { select: { name: true, taxId: true } } } });
+    const c = await this.prisma.contract.findFirst({ where: scoped(u, { id: contractId }), include: { supplier: { select: { name: true, taxId: true } } } });
     if (!c) throw new NotFoundException('Договор не найден');
     const doc = await this.memos.attachDocument(c.id, file, ex, u.id, u.email, 'web', ip);
     const mismatch: string[] = [];
@@ -149,6 +159,7 @@ export class MemosController {
       contractId: z.string().uuid(), option: z.enum(['term', 'rest']).optional(), custom: z.string().trim().min(1).max(50).optional(), orderNo: z.string().trim().max(100).optional(),
       documentId: z.string().uuid().optional(), appendTo: z.string().uuid().optional(),
     }).strict().refine((x) => !!x.option !== !!x.custom, 'Укажите вариант или свою сумму/процент'), body);
+    await assertContractVisible(this.prisma, u, d.contractId);
     if (d.documentId && !(await this.prisma.contractDocument.findFirst({ where: { id: d.documentId, contractId: d.contractId, deletedAt: null }, select: { id: true } }))) throw new BadRequestException('Документ не относится к этому договору');
     const m = await this.memos.create({ contractId: d.contractId, choice: d.option ? { option: d.option } : { custom: d.custom! }, userId: u.id, userName: u.name, userEmail: u.email, source: 'WEB', orderNo: d.orderNo, documentId: d.documentId, ip, appendTo: d.appendTo });
     return { id: m.id, number: m.number, viewUrl: this.memos.publicUrl(m.viewToken), addedLine: m.addedLine };
@@ -163,7 +174,8 @@ export class MemosController {
 
   @Get(':id/pdf')
   @RequirePermission('payments.view')
-  async pdf(@Param('id', ParseUUIDPipe) id: string, @Res({ passthrough: true }) res: Response) {
+  async pdf(@Param('id', ParseUUIDPipe) id: string, @Res({ passthrough: true }) res: Response, @CurrentUser() u: AuthUser) {
+    if (!(await this.prisma.paymentMemo.count({ where: { id, contract: scoped(u) } }))) throw new NotFoundException('Записка не найдена');
     const { buf, filename } = await this.memos.pdf(id);
     pdfHeaders(res, filename, true);
     return new StreamableFile(buf);

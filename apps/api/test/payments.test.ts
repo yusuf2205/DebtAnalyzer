@@ -281,8 +281,8 @@ async function xlsx(rows: [string, string, number, number][]): Promise<Buffer> {
   return Buffer.from(await wb.xlsx.writeBuffer());
 }
 async function importAndCommit(rows: [string, string, number, number][]) {
-  const up = await post(mgr, '/api/imports').attach('file', await xlsx(rows), `rc-${randomUUID().slice(0, 6)}.xlsx`);
-  await post(mgr, `/api/imports/${up.body.id}/analyze`).send({ sheetName: 'Реестр договоров' });
+  const up = await post(fin, '/api/imports').attach('file', await xlsx(rows), `rc-${randomUUID().slice(0, 6)}.xlsx`);
+  await post(fin, `/api/imports/${up.body.id}/analyze`).send({ sheetName: 'Реестр договоров' });
   const c = await post(fin, `/api/imports/${up.body.id}/commit`).send({ confirm: true, planYear: 2026 });
   expect(c.status).toBe(201);
   return c.body;

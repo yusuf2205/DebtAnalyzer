@@ -580,7 +580,7 @@ describe('документы договоров в Google Drive, строка в
       const st = (await get(admin, '/api/google/status')).body;
       expect(st.drive).toMatchObject({ available: true, email: 'docs-owner@gmail.test', docs: { folderUrl: expect.stringMatching(/^https:\/\/drive\.google\.com\/drive\/folders\/FOLDER\d+$/) }, backup: { enabled: false } });
       expect(st.drive.docs.sent).toBeGreaterThanOrEqual(2);
-      expect((await get(mgr, '/api/google/status')).body.drive).toBeNull();
+      expect((await get(mgr, '/api/google/status')).status).toBe(403);   // менеджер видит только свои договоры — раздела Google (таблица со всеми договорами) у него нет
 
       // Включить запись в таблицу одной кнопкой (аккаунт с правом записи уже подключён у этого администратора)
       expect((await post(mgr, `/api/google/sources/${second.id}/enable-write`)).status).toBe(403);

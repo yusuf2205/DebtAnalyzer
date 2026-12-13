@@ -6,6 +6,7 @@ import { z } from 'zod';
 import { DEFAULT_WEEK_BOUNDS, ROLE_LABELS, fuzzyFilter, validateBounds, weekOfDate, type WeekBounds } from '@pf/shared';
 import { AuthService } from '../auth/auth.service';
 import { ClientIp, CurrentUser, Public, RequirePermission } from '../auth/decorators';
+import { assertContractVisible, scoped, seesAllContracts } from '../common/contract-scope';
 import type { AuthUser } from '../common/types';
 import { parse } from '../common/zod';
 import { loadConfig } from '../config';
@@ -164,12 +165,12 @@ export class TgAppController {
     const can = (p: string) => u.permissions.includes(p as never);
     const out: Record<string, unknown> = { name: u.name, role: u.customRole?.name ?? ROLE_LABELS[u.role] ?? u.role, appUrl: this.memos.appUrl('/dashboard'), inbox: await this.inbox(u) };
     if (can('contracts.view')) {
-      const list = (await this.memos.botSearch(null)).filter((c) => Number(c.debt) > 0);
+      const list = (await this.memos.botSearch(null, u)).filter((c) => Number(c.debt) > 0);
       const by = new Map<string, number>();
       for (const c of list) by.set(c.currency, (by.get(c.currency) ?? 0) + Number(c.debt));
       out.debt = { contracts: list.length, suppliers: new Set(list.map((c) => c.supplier.id)).size, totals: [...by].map(([currency, v]) => ({ currency, amount: v.toFixed(2) })) };
     }
-    if (can('plans.view')) out.week = await this.weekData(false);
+    if (can('plans.view')) out.week = await this.weekData(false, u);
     if (can('payments.view')) out.memos = (await this.memos.botMyMemos(u.id, 3)).map((m) => ({ ...m, memoDate: m.memoDate.toISOString().slice(0, 10) }));
     out.executor = (await this.memos.executorChoices(u.id)).remembered;
     return out;
@@ -195,11 +196,11 @@ export class TgAppController {
     return { requests, payments, fx, recon, changes, users, access };
   }
 
-  private async weekData(next: boolean) {
+  private async weekData(next: boolean, u: AuthUser) {
     const b = await this.bounds();
     let w = weekOfDate(tashkentToday(), b);
     if (next) w = nextWeek(w);
-    const plans = await this.memos.botWeek(w.year, w.month, w.week);
+    const plans = await this.memos.botWeek(w.year, w.month, w.week, u);
     const by = new Map<string, number>();
     for (const p of plans) by.set(p.currency, (by.get(p.currency) ?? 0) + Number(p.amount));
     return { label: weekLabel(w, b), count: plans.length, totals: [...by].map(([currency, v]) => ({ currency, amount: v.toFixed(2) })), items: plans };
@@ -207,23 +208,23 @@ export class TgAppController {
 
   @Get('week')
   @RequirePermission('plans.view')
-  week(@Query('next') next?: string) { return this.weekData(next === '1'); }
+  week(@Query('next') next?: string, @CurrentUser() u?: AuthUser) { return this.weekData(next === '1', u!); }
 
   /** Поиск «как угодно» (Шариф стил = Sharif Steel = Ырфкша Ыеууд): сначала договоры с долгом. */
   @Get('search')
   @RequirePermission('contracts.view')
-  async search(@Query('q') q = '') {
+  async search(@CurrentUser() u: AuthUser, @Query('q') q = '') {
     const t = q.trim().slice(0, 100);
     if (t.length < 2) return { total: 0, items: [] };
-    const all = (await this.memos.botSearch(t)).sort((a, b) => Number(Number(b.debt) > 0) - Number(Number(a.debt) > 0));
+    const all = (await this.memos.botSearch(t, u)).sort((a, b) => Number(Number(b.debt) > 0) - Number(Number(a.debt) > 0));
     return { total: all.length, items: all.slice(0, 40).map((c) => ({ ...c, contractDate: c.contractDate?.toISOString().slice(0, 10) ?? null })) };
   }
 
   /** Долги по поставщикам (с поиском). */
   @Get('debt')
   @RequirePermission('contracts.view')
-  async debt(@Query('q') q = '') {
-    const list = (await this.memos.botSearch(q.trim().length >= 2 ? q.trim().slice(0, 100) : null)).filter((c) => Number(c.debt) > 0);
+  async debt(@CurrentUser() u: AuthUser, @Query('q') q = '') {
+    const list = (await this.memos.botSearch(q.trim().length >= 2 ? q.trim().slice(0, 100) : null, u)).filter((c) => Number(c.debt) > 0);
     const sups = new Map<string, { id: string; name: string; contracts: number; totals: Map<string, number> }>();
     const all = new Map<string, number>();
     for (const c of list) {
@@ -245,9 +246,11 @@ export class TgAppController {
   /** Папки поставщиков в Google Drive («Procurement Finance — договоры / Поставщик»): открываются прямо из Telegram. */
   @Get('folders')
   @RequirePermission('contracts.view')
-  async folders(@Query('q') q = '') {
+  async folders(@CurrentUser() u: AuthUser, @Query('q') q = '') {
     const f = await this.drive.folders();
-    const ids = [...f.bySupplier.keys()];
+    let ids = [...f.bySupplier.keys()];
+    // Кто видит только свои договоры — папки только поставщиков своих договоров
+    if (!seesAllContracts(u)) ids = [...new Set((await this.prisma.contract.findMany({ where: scoped(u, { supplierId: { in: ids } }), select: { supplierId: true } })).map((c) => c.supplierId))];
     const sups = await this.prisma.supplier.findMany({ where: { id: { in: ids } }, select: { id: true, name: true, taxId: true, aliases: { select: { alias: true } }, _count: { select: { contracts: true } } } });
     let rows = sups.map((s) => ({ id: s.id, name: s.name, taxId: s.taxId, contracts: s._count.contracts, url: f.bySupplier.get(s.id)!, aliases: s.aliases.map((a) => a.alias) }));
     rows = q.trim() ? fuzzyFilter(rows, q.trim().slice(0, 100), (r) => [r.name, r.taxId, ...r.aliases], { sort: true }) : rows.sort((a, b) => a.name.localeCompare(b.name, 'ru'));
@@ -278,6 +281,7 @@ export class TgAppController {
       .refine((x) => !!x.date !== !!x.week, 'Укажите неделю или дату'), body);
     const b = await this.bounds();
     const w = d.week ?? weekOfDate(d.date!, b);
+    await assertContractVisible(this.prisma, u, d.contractId);
     await this.memos.planPayment(d.contractId, w, d.amount, d.note, u.id, u.email);
     return { label: weekLabel(w, b) };
   }

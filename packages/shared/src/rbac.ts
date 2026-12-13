@@ -5,7 +5,7 @@ export const ROLE_LABELS: Record<Role, string> = { SUPER_ADMIN: 'Суперад�
 export const PERMISSIONS = [
   'dashboard.view', 'reports.view', 'reports.export',
   'suppliers.view', 'suppliers.manage', 'suppliers.merge',
-  'contracts.view', 'contracts.manage', 'contracts.archive', 'contracts.delete',
+  'contracts.view', 'contracts.all', 'contracts.manage', 'contracts.archive', 'contracts.delete',
   'payments.view', 'payments.create', 'payments.approve', 'payments.reverse',
   'plans.view', 'plans.manage',
   'fx.view', 'fx.manage',
@@ -22,7 +22,7 @@ export type Permission = (typeof PERMISSIONS)[number];
 export const NON_ASSIGNABLE_PERMISSIONS: readonly Permission[] = ['roles.manage'];
 
 const VIEW: Permission[] = [
-  'dashboard.view', 'reports.view', 'reports.export', 'suppliers.view', 'contracts.view',
+  'dashboard.view', 'reports.view', 'reports.export', 'suppliers.view', 'contracts.view', 'contracts.all',
   'payments.view', 'plans.view', 'fx.view', 'import.view', 'reconciliation.view',
 ];
 
@@ -32,9 +32,22 @@ export const ROLE_PERMISSIONS: Record<Role, readonly Permission[]> = {
   // Удаление договоров — только SUPER_ADMIN; другим ролям его выдаёт SUPER_ADMIN в «Роли и права».
   ADMIN: PERMISSIONS.filter((p) => p !== 'payments.approve' && p !== 'payments.reverse' && p !== 'roles.manage' && p !== 'sheets.changes' && p !== 'contracts.delete'),
   FINANCE: [...VIEW, 'payments.create', 'payments.approve', 'payments.reverse', 'fx.manage', 'import.run', 'import.commit', 'reconciliation.resolve', 'plans.manage', 'audit.view'],
-  MANAGER: [...VIEW, 'suppliers.manage', 'suppliers.merge', 'contracts.manage', 'contracts.archive', 'plans.manage', 'payments.create', 'import.run'],
+  // Менеджер видит только свои договоры (созданные им на сайте или через бота) и договоры без исполнителя — без 'contracts.all'.
+  // Отчёты, курсы валют, сверка, качество данных и импорт менеджеру не показываются.
+  MANAGER: [...VIEW.filter((p) => !(['contracts.all', 'reports.view', 'reports.export', 'fx.view', 'import.view', 'reconciliation.view'] as Permission[]).includes(p)), 'suppliers.manage', 'suppliers.merge', 'contracts.manage', 'contracts.archive', 'plans.manage', 'payments.create'],
   VIEWER: VIEW,
 };
+
+/**
+ * Разделы, где видны сразу все договоры компании (импорт таблиц, сверка, сверка с банком, изменения из таблицы):
+ * доступны только тем, кто видит все договоры. Без 'contracts.all' эти права не действуют, даже если отмечены в роли.
+ */
+export const ALL_CONTRACTS_ONLY: readonly Permission[] = ['import.view', 'import.run', 'import.commit', 'reconciliation.view', 'reconciliation.resolve', 'sheets.changes'];
+
+/** Действующие права: без «видит все договоры» отпадают разделы со всеми договорами сразу. */
+export function effectivePermissions<T extends string>(perms: readonly T[]): T[] {
+  return perms.includes('contracts.all' as T) ? [...perms] : perms.filter((p) => !(ALL_CONTRACTS_ONLY as readonly string[]).includes(p));
+}
 
 export function can(role: Role, perm: Permission): boolean {
   return ROLE_PERMISSIONS[role]?.includes(perm) ?? false;
@@ -54,6 +67,7 @@ export const PERMISSION_GROUPS: { key: string; title: string; items: { perm: Per
   ] },
   { key: 'contracts', title: 'Договоры', items: [
     { perm: 'contracts.view', label: 'Просмотр договоров' },
+    { perm: 'contracts.all', label: 'Видит все договоры', hint: 'Без этого права — только свои договоры (созданные им на сайте или через Telegram) и договоры без исполнителя; импорт, сверка и изменения таблицы недоступны' },
     { perm: 'contracts.manage', label: 'Создание и изменение договоров' },
     { perm: 'contracts.archive', label: 'Архивирование договоров' },
     { perm: 'contracts.delete', label: 'Удаление договоров', hint: 'Безвозвратно. По умолчанию — только у суперадмина. Только договоры без платежей и без согласованных заявок; записки по договору удаляются вместе с ним' },

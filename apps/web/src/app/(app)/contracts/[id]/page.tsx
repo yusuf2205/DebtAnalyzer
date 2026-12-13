@@ -73,7 +73,7 @@ export default function ContractPage() {
       <section className="panel p-4 space-y-1">
         <h2 className="font-semibold">Сведения</h2>
         <dl className="grid sm:grid-cols-2 gap-x-6 gap-y-1 text-sm">
-          <div><dt className="muted inline">Товар: </dt><dd className="inline">{c.goods ?? '—'}</dd></div><div><dt className="muted inline">Исполнитель: </dt><dd className="inline">{c.executor ?? '—'}</dd></div>
+          <div><dt className="muted inline">Товар: </dt><dd className="inline">{c.goods ?? '—'}</dd></div><div><dt className="muted inline">Исполнитель: </dt><dd className="inline">{c.executor ?? '—'}</dd></div>{c.createdBy && <div><dt className="muted inline">Закреплён за: </dt><dd className="inline">{c.createdBy.name}</dd></div>}
           <div className="sm:col-span-2"><dt className="muted inline">Примечание: </dt><dd className="inline whitespace-pre-line">{c.notes ?? '—'}</dd></div>
           <div className="sm:col-span-2 muted text-xs">{c.sourceBatchId ? `Источник: таблица реестра (загружена в систему), строка ${c.sourceRow}; «Оплачено» в таблице: ${money(c.sourcePaid)}` : 'Создан вручную'}</div>
         </dl>
