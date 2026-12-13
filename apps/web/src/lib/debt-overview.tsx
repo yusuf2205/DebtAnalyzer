@@ -51,9 +51,9 @@ export function DebtOverview({ d }: { d: any }) {
             <div><div className="text-xs" style={{ color: 'var(--debt)' }}>ДОЛГ (USD)</div><b className="tabular-nums" style={{ color: 'var(--debt)' }}>{usdShort(k.totalUsd.debt)}</b></div>
           </div>
           <div className="flex-1" />
-          <div className="flex justify-between text-sm pt-3" style={{ borderTop: '1px solid var(--border)' }}>
-            <Link href="/contracts?state=CLOSED" className="flex items-center gap-1.5"><Icon name="check" size={15} /> Оплачено полностью: <b>{k.paidFull}</b></Link>
-            <Link href="/contracts?state=OPEN" className="flex items-center gap-1.5" style={{ color: 'var(--debt)' }}>! С задолженностью: <b>{k.withDebt}</b></Link>
+          <div className="flex flex-wrap justify-between gap-x-4 gap-y-1.5 text-sm pt-3" style={{ borderTop: '1px solid var(--border)' }}>
+            <Link href="/contracts?state=CLOSED" className="flex items-center gap-1.5 whitespace-nowrap"><Icon name="check" size={15} /> Оплачено полностью: <b>{k.paidFull}</b></Link>
+            <Link href="/contracts?state=OPEN" className="flex items-center gap-1.5 whitespace-nowrap" style={{ color: 'var(--debt)' }}>! С задолженностью: <b>{k.withDebt}</b></Link>
           </div>
           {!d.rates.usdComplete && <p className="muted text-xs">* {d.rates.note}</p>}
         </div>
@@ -83,7 +83,7 @@ export function DebtOverview({ d }: { d: any }) {
           <tbody>{rows?.items.map((c: any) => (
             <tr key={c.id}>
               <td className="max-w-72"><b className="block truncate">{c.project ?? '—'}</b><Link className="muted text-xs underline" href={`/contracts/${c.id}`}>{c.number ?? 'без номера'}</Link></td>
-              <td className="max-w-64"><b className="block truncate">{c.supplier.name}</b><span className="muted text-xs">{c.goods ?? ''}</span></td>
+              <td className="max-w-64 m-stack"><b className="block truncate">{c.supplier.name}</b><span className="muted text-xs block">{c.goods ?? ''}</span></td>
               <td className="num whitespace-nowrap">{money(c.amount)} {c.currency}</td>
               <td className="num whitespace-nowrap">{money(c.paid)} {c.currency}</td>
               <td className="num whitespace-nowrap" style={{ color: 'var(--debt)' }}>{money(c.debt)} {c.currency}</td>

@@ -35,6 +35,13 @@
 }
 
 html { color-scheme: light dark; -webkit-text-size-adjust: 100%; }
+/* Ничто не должно расширять страницу вбок: иначе iOS (и браузер Telegram) уменьшает масштаб и сайт занимает пол-экрана */
+@media (max-width: 767px) {
+  html { overflow-x: hidden; }
+  @supports (overflow: clip) { body { overflow-x: clip; } }
+  main { min-width: 0; max-width: 100vw; }
+  code, kbd, pre { overflow-wrap: anywhere; word-break: break-word; white-space: pre-wrap; }
+}
 body {
   background: var(--bg); color: var(--text); font-size: 14px; line-height: 1.5;
   font-family: Inter, 'Segoe UI Variable', 'Segoe UI', system-ui, -apple-system, Roboto, 'Helvetica Neue', Arial, sans-serif;
@@ -256,6 +263,9 @@ tr[aria-selected='true'] td { background: var(--accent-soft); }
   .tbl:not(.tbl-keep) tr { display: block; padding: 10px 14px; border-bottom: 1px solid var(--border); }
   .tbl:not(.tbl-keep) tbody tr:last-child { border-bottom: 0; }
   .tbl:not(.tbl-keep) td { display: flex; justify-content: space-between; align-items: baseline; gap: 14px; padding: 3px 0; border: 0; text-align: right; max-width: none; min-width: 0; white-space: normal; }
+  .tbl:not(.tbl-keep) td { overflow-wrap: anywhere; }
+  .tbl:not(.tbl-keep) td > * { min-width: 0; max-width: 100%; }
+  .tbl:not(.tbl-keep) td :is(.truncate, [class*='max-w']) { white-space: normal; overflow: visible; text-overflow: clip; max-width: 100%; }
   .tbl:not(.tbl-keep) td::before { content: attr(data-label); flex: none; max-width: 42%; text-align: left; color: var(--muted); font-size: 11.5px; letter-spacing: .03em; text-transform: uppercase; }
   .tbl:not(.tbl-keep) td[data-label='']::before, .tbl:not(.tbl-keep) td:not([data-label])::before { display: none; }
   .tbl:not(.tbl-keep) td:first-child { display: block; text-align: left; font-weight: 600; padding-bottom: 6px; }
@@ -281,6 +291,9 @@ tr[aria-selected='true'] td { background: var(--accent-soft); }
 .m-only { display: none; }
 @media (max-width: 767px) {
   .tbl:not(.tbl-keep) td.m-hide { display: none; }
+  /* m-stack: длинное поле из нескольких частей — подпись сверху, значения во всю ширину карточки, друг под другом */
+  .tbl:not(.tbl-keep) td.m-stack { display: block; text-align: left; }
+  .tbl:not(.tbl-keep) td.m-stack::before { display: block; max-width: none; margin-bottom: 2px; }
   .m-only { display: inline; }
 }
 
