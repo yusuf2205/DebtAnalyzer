@@ -669,7 +669,11 @@ describe('бот документов', () => {
     expect(last.body.text).toMatch(/ещё нет в реестре — похоже, это новый договор[\s\S]*Создать его по данным файла/);
     expect(last.body.reply_markup.inline_keyboard[0][0].callback_data).toBe('newc');
     await bot.handle({ update_id: 5, callback_query: { id: 'q4', from: { id: chat }, data: 'newc', message: { message_id: 5, chat: { id: chat, type: 'private' } } } });
-    const c = await prisma.contract.findFirstOrThrow({ where: { number: 'TB-77', status: 'ACTIVE' }, include: { supplier: true } });
+    // Сначала — «№ Заказа/Проект», одним вопросом с примером
+    expect(texts().at(-1)).toMatch(/Какой «№ Заказа\/Проект» указать для договора №TB-77\? Напишите номер заказа или проект \(например: Завод учун/);
+    await bot.handle(msg({ text: 'Завод учун' }));
+    const c = await prisma.contract.findFirstOrThrow({ where: { number: { startsWith: 'Договор №TB-77' }, status: 'ACTIVE' }, include: { supplier: true } });
+    expect(c.project).toBe('Завод учун');
     expect(c.supplier).toMatchObject({ taxId: '399000111' });
     expect(c.amount.toFixed(2)).toBe('100000000.00');
     expect(texts().at(-1)).toMatch(/Сколько оплачиваем/);

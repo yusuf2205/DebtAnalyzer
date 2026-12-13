@@ -57,7 +57,7 @@ export class SheetPushService {
     const addr = (row: number, col: number) => `${colName(col)}${row}`;
     const hasFormula = (r: ParsedRow, col: number) => !!r.raw[addr(r.rowNumber, col)]?.f;
 
-    const contracts = await this.prisma.contract.findMany({ where: { status: 'ACTIVE' }, include: { supplier: { select: { name: true, aliases: { select: { exactKey: true } } } } } });
+    const contracts = await this.prisma.contract.findMany({ where: { status: 'ACTIVE' }, include: { supplier: { select: { name: true, taxId: true, aliases: { select: { exactKey: true } } } } } });
     const planYear = src.planYear;
     const plans = await this.prisma.planEntry.findMany({ where: { year: planYear, contractId: { in: contracts.map((c) => c.id) } } });
     const planBy = new Map<string, Map<string, string>>();
@@ -119,8 +119,9 @@ export class SheetPushService {
       }
     }
 
-    // новые договоры из приложения — строкой в конец таблицы
-    const sheetUsed = (r: number) => { for (let cc = 1; cc <= sheet.colCount; cc++) if (sheet.cell(r, cc).kind !== 'empty') return true; return false; };
+    // новые договоры из приложения — в первую свободную строку после последнего договора.
+    // Ячейки с формулами (например «Остаток» = 0, протянутый вниз по пустым строкам) строку не занимают и не перезаписываются.
+    const sheetUsed = (r: number) => { for (let cc = 1; cc <= sheet.colCount; cc++) { const x = sheet.cell(r, cc); if (x.kind !== 'empty' && !x.formula) return true; } return false; };
     let nextRow = Math.max(layout.headerRow, ...res.rows.map((r) => r.rowNumber)) + 1;
     const appended: { c: (typeof contracts)[number]; row: number }[] = [];
     for (const c of append.slice(0, MAX_APPEND)) {
@@ -128,13 +129,13 @@ export class SheetPushService {
       const row = nextRow++;
       const put = (key: keyof NonNullable<LayoutMapping['fields']>, label: string, value: string | number | null) => {
         const col = layout.fields[key];
-        if (col !== undefined && value !== null && value !== '') writes.push({ row, col, value, label: `${label} (новая строка)`, contractId: c.id, contractNo: c.number });
+        if (col !== undefined && value !== null && value !== '' && !sheet.cell(row, col).formula) writes.push({ row, col, value, label: `${label} (новая строка)`, contractId: c.id, contractNo: c.number });
       };
-      put('supplier', 'Контрагент', c.supplier.name); put('contractNo', 'Номер договора', c.number); put('goods', 'Товар', c.goods); put('project', 'Проект', c.project);
+      put('supplier', 'Контрагент', c.supplier.taxId && !c.supplier.name.includes(c.supplier.taxId) ? `${c.supplier.name}\nИНН: ${c.supplier.taxId}` : c.supplier.name); put('contractNo', 'Номер договора', c.number); put('goods', 'Товар', c.goods); put('project', 'Проект', c.project);
       put('amount', 'Сумма договора', Number(c.amount.toString())); put('currency', 'Валюта', c.currency); put('executor', 'Исполнитель', c.executor); put('notes', 'Примечание', c.notes);
       const t = paidTarget(c);
       put('paid', 'Оплачено', Number((src.writePaid ? t.total : dec(c.openingPaid.toString())).toFixed(2)));
-      for (const wc of layout.weekColumns) { const a = planBy.get(c.id)?.get(`${wc.month}-${wc.week}`); if (a !== undefined) writes.push({ row, col: wc.col, value: Number(a), label: `План ${wc.month}/W${wc.week} (новая строка)`, contractId: c.id, contractNo: c.number }); }
+      for (const wc of layout.weekColumns) { const a = planBy.get(c.id)?.get(`${wc.month}-${wc.week}`); if (a !== undefined && !sheet.cell(row, wc.col).formula) writes.push({ row, col: wc.col, value: Number(a), label: `План ${wc.month}/W${wc.week} (новая строка)`, contractId: c.id, contractNo: c.number }); }
       appended.push({ c, row });
     }
     for (const c of append.slice(MAX_APPEND)) skip(c, 'Новая строка', `за один раз добавляется не больше ${MAX_APPEND} строк — остальные в следующий раз`);

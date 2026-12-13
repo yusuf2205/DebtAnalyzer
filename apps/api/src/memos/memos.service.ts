@@ -240,7 +240,8 @@ export class MemosService {
     }
     const c = await this.prisma.contract.create({
       data: {
-        supplierId: sup.id, number: ex.contractNumber, contractDate: ex.contractDate && /^\d{4}-\d{2}-\d{2}$/.test(ex.contractDate) ? new Date(ex.contractDate) : null,
+        // Номер — как в реестре: «Договор №230 от 11.12.2026» (если в файле только «230»)
+        supplierId: sup.id, number: fullContractNo(ex.contractNumber, ex.contractDate), contractDate: ex.contractDate && /^\d{4}-\d{2}-\d{2}$/.test(ex.contractDate) ? new Date(ex.contractDate) : null,
         project: ex.orderNo, goods: ex.goods?.slice(0, 500) ?? null, amount: amount.toFixed(2), currency: ex.currency, openingPaid: '0',
         identityKey: `manual:${randomBytes(16).toString('hex')}`, paymentTerms: ex.paymentTerms.length ? (ex.paymentTerms as object[]) : undefined,
       },
@@ -483,4 +484,12 @@ export class MemosService {
   }
 
   stageLabel(s: string) { return STAGES[s as Stage] ?? s; }
+}
+
+/** «230» + 2026-12-11 → «Договор №230 от 11.12.2026»; номер, где уже есть слово «договор»/«спецификация»/«счёт», не меняется. */
+export function fullContractNo(no: string, date: string | null | undefined): string {
+  const n = no.trim();
+  if (/договор|контракт|шартнома|спецификац|сч[её]т/i.test(n)) return n;
+  const d = date && /^\d{4}-\d{2}-\d{2}$/.test(date) ? ` от ${date.slice(8, 10)}.${date.slice(5, 7)}.${date.slice(0, 4)}` : '';
+  return `Договор №${n}${d}`;
 }

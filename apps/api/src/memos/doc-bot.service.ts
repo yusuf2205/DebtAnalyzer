@@ -21,7 +21,7 @@ type Button = { text: string; callback_data: string };
 
 /** Черновик в диалоге: найденные договоры, выбранный договор, данные из файла, ожидание своего ввода. */
 interface ChatState {
-  step: 'idle' | 'pick' | 'choose' | 'custom' | 'notfound' | 'p_name' | 'p_phone' | 'p_start';
+  step: 'idle' | 'pick' | 'choose' | 'custom' | 'notfound' | 'c_project' | 'p_name' | 'p_phone' | 'p_start';
   /** Выбор суммы, отложенный до заполнения данных сотрудника (ФИО, телефон, номер записки) */
   pendingChoice?: MemoChoice | null;
   candidates?: string[];
@@ -266,6 +266,7 @@ export class DocBotService {
   private async onText(chatId: number, user: { id: string; email: string; name: string; permissions: readonly string[] }, text: string) {
     const st = await this.state(chatId);
     if (st.step === 'custom' && st.contractId) return this.createMemo(chatId, user, st, { custom: text });
+    if (st.step === 'c_project' && st.extracted && !text.startsWith('/')) return this.createFromFile(chatId, user, st, text);
     if (text === '/me') return this.askProfile(chatId, user.id, { step: 'idle' }, true);
     if (st.step === 'p_name' || st.step === 'p_phone' || st.step === 'p_start') {
       if (text.startsWith('/')) { await this.setState(chatId, { step: 'idle' }); return this.send(chatId, HELP); }
@@ -306,6 +307,15 @@ export class DocBotService {
     const why = ex && may && missing.length ? `\nСоздать договор из файла нельзя: в файле не найдено — ${missing.join(', ')}.`
       : ex && !may ? '\nНовый договор в реестр добавляет сотрудник с правом вести договоры.' : '';
     return this.send(chatId, `Договор «${number}» не найден в реестре. Если он записан под другим номером — напишите номер так, как он в таблице.${why}`);
+  }
+
+  /** Создание договора из файла (после вопроса про «№ Заказа/Проект»). */
+  private async createFromFile(chatId: number, user: { id: string; email: string; permissions: readonly string[] }, st: ChatState, project: string | null) {
+    if (!user.permissions.includes('contracts.manage')) return this.send(chatId, 'Нет права создавать договоры.');
+    const orderNo = project?.trim().slice(0, 300) || null;
+    const c = await this.memos.createContractFromExtract({ ...st.extracted!, orderNo }, user.id, user.email);
+    await this.send(chatId, `Договор №${shownContractNo(c.number)} создан в реестре${orderNo ? `, заказ/проект: ${orderNo}` : ''}. Он появится и в Google Таблице — новой строкой после последнего договора.`);
+    return this.choose(chatId, { ...st, step: 'idle', contractId: c.id }, user.id);
   }
 
   /** Карточка договора с расчётом и вариантами суммы. */
@@ -353,10 +363,13 @@ export class DocBotService {
     }
     if (data === 'newc' && st.step === 'notfound' && st.extracted) {
       if (!user.permissions.includes('contracts.manage')) return this.send(chatId, 'Нет права создавать договоры.');
-      const c = await this.memos.createContractFromExtract(st.extracted, user.id, user.email);
-      await this.send(chatId, `Договор №${shownContractNo(c.number)} создан в реестре (проверьте его в приложении).`);
-      return this.choose(chatId, { ...st, contractId: c.id }, user.id);
+      // Перед созданием — «№ Заказа/Проект» (в файле его обычно нет, а в реестре это отдельная колонка)
+      if (st.extracted.orderNo) return this.createFromFile(chatId, user, st, st.extracted.orderNo);
+      await this.setState(chatId, { ...st, step: 'c_project' });
+      return this.send(chatId, `Какой «№ Заказа/Проект» указать для договора №${st.extracted.contractNumber ?? ''}? Напишите номер заказа или проект (например: Завод учун или 10260274/6).`,
+        [[{ text: 'Пропустить', callback_data: 'nproj' }], [{ text: '✖ Отмена', callback_data: 'cancel' }]]);
     }
+    if (data === 'nproj' && st.step === 'c_project' && st.extracted) return this.createFromFile(chatId, user, st, null);
     if (data.startsWith('memo:')) {
       const id = data.slice(5);
       if (!/^[0-9a-f-]{36}$/i.test(id)) return;

@@ -59,11 +59,12 @@ const COL: Record<string, number> = { project: 3, number: 4, supplier: 5, goods:
 // недельные колонки: строка 3 — месяц, строка 4 — W1/W2 (декабрь)
 const grid = new Map<number, Map<number, string | number>>(); // строка -> (столбец -> значение)
 const writes: { range: string; value: unknown }[] = [];
+const formulas = new Set<string>(); // «строка:столбец» — ячейки с формулой
 let readCount = 0;
 const put = (r: number, c: number, v: string | number | null) => { const row = grid.get(r) ?? new Map(); if (v === null || v === '') row.delete(c); else row.set(c, v); grid.set(r, row); };
 const cell = (r: number, c: number) => grid.get(r)?.get(c);
 function resetGrid(rows: { sup: string; no: string; amount: number; paid: number; cur: string; project?: string; exec?: string; w1?: number }[]) {
-  grid.clear(); writes.length = 0;
+  grid.clear(); writes.length = 0; formulas.clear();
   HEAD.forEach((h, i) => h && put(5, i + 1, h));
   put(3, COL.w1, 'Декабрь'); put(3, COL.w2, 'Декабрь'); put(4, COL.w1, 'W1'); put(4, COL.w2, 'W2');
   rows.forEach((x, i) => {
@@ -76,7 +77,7 @@ function resetGrid(rows: { sup: string; no: string; amount: number; paid: number
 const cellJson = (v: string | number | undefined) => (v === undefined ? {} : typeof v === 'number' ? { effectiveValue: { numberValue: v } } : { effectiveValue: { stringValue: v } });
 function gridJson() {
   const maxR = Math.max(0, ...grid.keys()), maxC = 14;
-  const rowData = Array.from({ length: maxR }, (_, i) => ({ values: Array.from({ length: maxC }, (_, c) => cellJson(cell(i + 1, c + 1))) }));
+  const rowData = Array.from({ length: maxR }, (_, i) => ({ values: Array.from({ length: maxC }, (_, c) => ({ ...cellJson(cell(i + 1, c + 1)), ...(formulas.has(`${i + 1}:${c + 1}`) ? { userEnteredValue: { formulaValue: `=G${i + 1}-H${i + 1}` } } : {}) })) }));
   return { properties: { title: 'Живой реестр' }, sheets: [{ properties: { sheetId: 1, title: 'Реестр договоров' }, data: [{ startRow: 0, startColumn: 0, rowData }] }] };
 }
 const colNum = (letters: string) => letters.split('').reduce((a, ch) => a * 26 + ch.charCodeAt(0) - 64, 0);
@@ -275,13 +276,18 @@ describe('живая синхронизация: приложение → таб
 
   it('новый договор из приложения добавляется строкой в нужные колонки и затем «усыновляется» без дубля', async () => {
     const sup = (await post(admin, '/api/suppliers').send({ name: 'LV-DELTA LLC' })).body.id;
+    await prisma.supplier.update({ where: { id: sup }, data: { taxId: '301999888' } });
     const made = await post(admin, '/api/contracts').send({ supplierId: sup, number: 'Л-9 от 09.03.2026', amount: '777', currency: 'EUR', openingPaid: '0', project: 'Из приложения', goods: 'Щит', executor: 'Сергей' });
     expect(made.status).toBe(201);
+    // Ниже последнего договора — пустые строки с протянутой формулой «Остаток» (= 0): строку они не занимают
+    const lastData = Math.max(...[...grid.entries()].filter(([, cells]) => cells.has(COL.number)).map(([r]) => r));
+    for (let r = lastData + 1; r <= lastData + 30; r++) { put(r, COL.debt, 0); formulas.add(`${r}:${COL.debt}`); }
     writes.length = 0;
     await sync();
     const row = [...grid.entries()].find(([, cells]) => cells.get(COL.number) === 'Л-9 от 09.03.2026')?.[0];
-    expect(row).toBeGreaterThan(5);
-    expect(grid.get(row!)!.get(COL.supplier)).toBe('LV-DELTA LLC');
+    expect(row).toBe(lastData + 1);   // сразу после последнего договора, а не в самый низ листа
+    expect(writes.some((w) => w.range.endsWith(`!I${row}`))).toBe(false);   // формулу «Остаток» не трогаем
+    expect(grid.get(row!)!.get(COL.supplier)).toBe('LV-DELTA LLC\nИНН: 301999888');   // как в соседних строках: название, ниже ИНН
     expect(grid.get(row!)!.get(COL.amount)).toBe(777);
     expect(grid.get(row!)!.get(COL.currency)).toBe('EUR');
     expect(grid.get(row!)!.get(COL.executor)).toBe('Сергей');
