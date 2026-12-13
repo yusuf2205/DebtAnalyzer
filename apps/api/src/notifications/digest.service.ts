@@ -43,7 +43,7 @@ export class DigestService {
     const [pendingCount, oldest, fxPending] = await Promise.all([
       this.prisma.payment.count({ where: { status: 'PENDING' } }),
       this.prisma.payment.findFirst({ where: { status: 'PENDING' }, orderBy: { submittedAt: 'asc' }, select: { submittedAt: true, createdAt: true } }),
-      this.prisma.fxRate.count({ where: { status: 'PENDING_CONFIRMATION' } }),
+      this.prisma.fxRate.groupBy({ by: ['currency'], where: { status: 'PENDING_CONFIRMATION' } }).then((g) => g.length),   // валют со свежим курсом на подтверждение
     ]);
     const oneLine = (t: string | null | undefined, max: number) => { const v = (t ?? '').replace(/\s+/g, ' ').trim(); return v.length > max ? `${v.slice(0, max - 1)}…` : v; };
     const line = (x: any): Line => ({ number: x.number ? oneLine(x.number, 70) : null, supplier: oneLine(x.supplier?.name, 50), amount: x.amount, currency: x.currency, period: x.from ? `${x.from.slice(5)}…${x.to.slice(5)}` : undefined });

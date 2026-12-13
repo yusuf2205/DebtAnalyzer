@@ -186,7 +186,7 @@ export class TgAppController {
     const [requests, payments, fx, recon, changes, users, access] = await Promise.all([
       can('payments.approve') ? this.prisma.paymentRequest.count({ where: { status: 'REQUESTED', ...notMine } }) : null,
       can('payments.approve') ? this.prisma.payment.count({ where: { status: 'PENDING', ...notMine } }) : null,
-      can('fx.manage') ? this.prisma.fxRate.count({ where: { status: 'PENDING_CONFIRMATION' } }) : null,
+      can('fx.manage') ? this.prisma.fxRate.groupBy({ by: ['currency'], where: { status: 'PENDING_CONFIRMATION' } }).then((g) => g.length) : null,   // валют со свежим курсом на подтверждение
       can('reconciliation.view') ? this.prisma.reconciliationTask.count({ where: { status: { in: ['PENDING', 'MATCHED'] } } }) : null,
       can('sheets.changes') ? this.prisma.sheetChange.count({ where: { seenAt: null } }) : null,
       can('users.view') ? this.prisma.user.count({ where: { isActive: true } }) : null,

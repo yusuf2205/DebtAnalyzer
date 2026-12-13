@@ -47,6 +47,9 @@ export class FxController {
     if (!effectiveDate) throw new BadRequestException('У курса нет даты действия — укажите effectiveDate');
     const upd = await this.prisma.fxRate.update({ where: { id }, data: { status: 'CONFIRMED', effectiveDate, confirmedById: u.id, confirmedAt: new Date() } });
     await this.audit.log({ userId: u.id, userEmail: u.email, action: 'fx.confirm', entity: 'FxRate', entityId: id, before: r, after: upd, ip });
+    // Более старые неподтверждённые курсы этой валюты больше не нужны: заменены подтверждённым
+    const old = await this.prisma.fxRate.updateMany({ where: { currency: r.currency, status: 'PENDING_CONFIRMATION', id: { not: id }, OR: [{ effectiveDate: { lte: effectiveDate } }, { effectiveDate: null }] }, data: { status: 'REJECTED', confirmedById: u.id, confirmedAt: new Date() } });
+    if (old.count) await this.audit.log({ userId: u.id, userEmail: u.email, action: 'fx.superseded', entity: 'FxRate', entityId: id, meta: { currency: r.currency, closed: old.count }, ip });
     return upd;
   }
 

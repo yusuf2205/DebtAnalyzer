@@ -209,6 +209,21 @@ describe('курсы ЦБ', () => {
     expect(r.created).toEqual([]); expect(r.skipped.find((x: any) => x.currency === 'USD').reason).toMatch(/некорректные/);
     payload = [];
   });
+
+  it('копится только сегодняшний курс: новый курс ЦБ закрывает неподтверждённые за прошлые дни, подтверждение — тоже', async () => {
+    payload = rows('29.12.2031');
+    expect((await fetchRates(admin)).body.created).toHaveLength(3);
+    const pending = (c: string) => prisma.fxRate.findMany({ where: { currency: c, status: 'PENDING_CONFIRMATION', effectiveDate: { gte: new Date('2031-01-01') } } });
+    for (const c of ['USD', 'EUR', 'RUB']) expect((await pending(c)).map((r) => r.effectiveDate!.toISOString().slice(0, 10))).toEqual(['2031-12-29']);
+    expect(await prisma.auditLog.count({ where: { action: 'fx.superseded' } })).toBeGreaterThanOrEqual(1);
+    // старый неподтверждённый (например, из файла) + свежий; подтвердили свежий — старый закрыт
+    const old = await prisma.fxRate.create({ data: { currency: 'EUR', uzsPerUnit: '13000', effectiveDate: new Date('2031-12-20'), source: 'IMPORT:test', status: 'PENDING_CONFIRMATION' } });
+    const fresh = (await pending('EUR')).find((r) => r.id !== old.id)!;
+    expect((await post(admin, `/api/fx/rates/${fresh.id}/confirm`).send({})).status).toBe(201);
+    expect((await prisma.fxRate.findUniqueOrThrow({ where: { id: old.id } })).status).toBe('REJECTED');
+    expect(await pending('EUR')).toEqual([]);
+    payload = [];
+  });
   const viewerOf = () => mgr; // MANAGER без fx.manage
 });
 

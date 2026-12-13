@@ -197,7 +197,7 @@ function Home({ user, can, go }: { user: User; can: (p: string) => boolean; go: 
     { label: 'Новые сотрудники ждут доступа', n: ib.access ?? 0, v: { v: 'access' } },
     { label: 'Заявки на согласование', n: ib.requests ?? 0, v: { v: 'approvals', tab: 'requests' } },
     { label: 'Платежи на подтверждение', n: ib.payments ?? 0, v: { v: 'approvals', tab: 'payments' } },
-    { label: 'Курсы ЦБ ждут подтверждения', n: ib.fx ?? 0, v: { v: 'fx' } },
+    { label: 'Свежий курс ЦБ ждёт подтверждения', n: ib.fx ?? 0, v: { v: 'fx' } },
     { label: 'Изменения из Google Таблицы', n: ib.changes ?? 0, v: { v: 'changes' } },
   ] : [];
   const waits = waitsAll.filter((w) => w.n > 0);
@@ -655,10 +655,16 @@ function Fx({ can }: { can: (p: string) => boolean }) {
   const act = async (f: () => Promise<unknown>, ok: string) => { setBusy(true); setMsg(''); try { await f(); setMsg(ok); haptic('success'); reload(); } catch (e) { setMsg(`⚠ ${errText(e)}`); haptic('error'); } finally { setBusy(false); } };
   const latest = useMemo(() => {
     const m = new Map<string, Rate>();
-    for (const r of data ?? []) if (r.status === 'CONFIRMED' && !m.has(r.currency)) m.set(r.currency, r);   // список уже по дате, новые первыми
+    const today = new Date().toISOString().slice(0, 10);
+    for (const r of data ?? []) if (r.status === 'CONFIRMED' && (r.effectiveDate ?? '').slice(0, 10) <= today) { const x = m.get(r.currency); if (!x || (r.effectiveDate ?? '') > (x.effectiveDate ?? '')) m.set(r.currency, r); }
     return [...m.values()];
   }, [data]);
-  const pending = (data ?? []).filter((r) => r.status === 'PENDING_CONFIRMATION');
+  // Только самый свежий курс ЦБ по каждой валюте — прошлые дни не показываются
+  const pending = useMemo(() => {
+    const m = new Map<string, Rate>();
+    for (const r of data ?? []) if (r.status === 'PENDING_CONFIRMATION') { const x = m.get(r.currency); if (!x || (r.effectiveDate ?? '') > (x.effectiveDate ?? '')) m.set(r.currency, r); }
+    return [...m.values()];
+  }, [data]);
   return (
     <>
       <Title sub="UZS за 1 единицу валюты">Курсы валют</Title>
@@ -669,7 +675,7 @@ function Fx({ can }: { can: (p: string) => boolean }) {
           <div className="font-semibold mb-1">Действующие</div>
           {latest.length ? latest.map((r) => (
             <div key={r.id} className="flex justify-between py-1.5 text-[15px]" style={{ borderTop: '1px solid var(--border)' }}>
-              <span className="font-semibold">{r.currency}</span><span>{num(r.uzsPerUnit)} <Muted>с {dateRu(r.effectiveDate)}</Muted></span>
+              <span className="font-semibold">{r.currency}</span><span>{num(r.uzsPerUnit)} <Muted>с {dateRu(r.effectiveDate?.slice(0, 10))}</Muted></span>
             </div>
           )) : <Muted>Подтверждённых курсов нет — итоги в USD неполные</Muted>}
         </Card>
@@ -678,7 +684,7 @@ function Fx({ can }: { can: (p: string) => boolean }) {
             <div className="font-semibold mb-1">Ждут подтверждения</div>
             {pending.map((r) => (
               <div key={r.id} className="py-2" style={{ borderTop: '1px solid var(--border)' }}>
-                <div className="flex justify-between text-[15px]"><span className="font-semibold">{r.currency}</span><span>{num(r.uzsPerUnit)} <Muted>{r.effectiveDate ? `на ${dateRu(r.effectiveDate)}` : ''}{r.source.startsWith('CBU') ? ' · ЦБ' : ''}</Muted></span></div>
+                <div className="flex justify-between text-[15px]"><span className="font-semibold">{r.currency}</span><span>{num(r.uzsPerUnit)} <Muted>{r.effectiveDate ? `на ${dateRu(r.effectiveDate.slice(0, 10))}` : ''}{r.source.startsWith('CBU') ? ' · ЦБ' : ''}</Muted></span></div>
                 <div className="grid grid-cols-2 gap-2 mt-1.5">
                   <Btn disabled={busy} onClick={() => act(() => api('POST', `/fx/rates/${r.id}/confirm`, {}), `✅ Курс ${r.currency} подтверждён`)}>Подтвердить</Btn>
                   <Btn kind="ghost" disabled={busy} onClick={() => act(() => api('POST', `/fx/rates/${r.id}/reject`), `Курс ${r.currency} отклонён`)}>Отклонить</Btn>

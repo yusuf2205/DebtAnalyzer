@@ -46,6 +46,9 @@ export class CbuService {
       if (dup) { skipped.push({ currency: ccy, reason: dup.status === 'REJECTED' ? 'уже была отклонена вами' : 'уже есть' }); continue; }
       const r = await this.prisma.fxRate.create({ data: { currency: ccy, uzsPerUnit, effectiveDate: new Date(date), source: 'CBU:cbu.uz', status: 'PENDING_CONFIRMATION', setById: by?.id ?? null } });
       created.push({ currency: ccy, uzsPerUnit: uzsPerUnit.toFixed(2), effectiveDate: date });
+      // Неподтверждённые курсы ЦБ за прошлые дни устарели — показывается и ждёт подтверждения только свежий
+      const stale = await this.prisma.fxRate.updateMany({ where: { currency: ccy, status: 'PENDING_CONFIRMATION', source: { startsWith: 'CBU' }, effectiveDate: { lt: new Date(date) } }, data: { status: 'REJECTED', confirmedAt: new Date() } });
+      if (stale.count) await this.audit.log({ userId: by?.id ?? null, userEmail: by?.email ?? 'система', action: 'fx.superseded', entity: 'FxRate', entityId: r.id, meta: { currency: ccy, closed: stale.count }, ip: ip ?? null });
       await this.audit.log({ userId: by?.id ?? null, userEmail: by?.email ?? 'система', action: 'fx.cbu_fetch', entity: 'FxRate', entityId: r.id, after: { currency: ccy, uzsPerUnit: uzsPerUnit.toFixed(8), effectiveDate: date }, ip: ip ?? null });
     }
     if (created.length) this.log.log(`Курсы ЦБ: создано ${created.length} (ожидают подтверждения)`);

@@ -14,6 +14,7 @@ export default function FxPage() {
   const [rates, setRates] = useState<any[] | null>(null);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  const [history, setHistory] = useState(false);
   const [f, setF] = useState({ currency: 'USD', uzsPerUnit: '', effectiveDate: today(), source: '' });
   const formRef = useRef<HTMLFormElement>(null);
   const load = () => api<any[]>('GET', '/fx/rates').then(setRates).catch((e) => setError(e.message));
@@ -22,7 +23,9 @@ export default function FxPage() {
   const act = async (fn: () => Promise<any>, ok?: string) => { setError(''); setNotice(''); try { await fn(); await load(); if (ok) setNotice(ok); } catch (e) { setError((e as Error).message); } };
   const askDate = async (r: any) => (r.effectiveDate ? undefined : (await promptDialog('У курса нет даты. Укажите дату действия (ГГГГ-ММ-ДД):') ?? null));
   const manage = can('fx.manage');
-  const pendingAll = (rates ?? []).filter((r) => r.status === 'PENDING_CONFIRMATION');
+  // На подтверждение — только самый свежий курс каждой валюты (прошлые дни не нужны: при подтверждении они закрываются)
+  const newest = (list: any[]) => CURS.map((c) => list.filter((r) => r.currency === c).sort((a, b) => (b.effectiveDate ?? '').localeCompare(a.effectiveDate ?? '') || b.createdAt.localeCompare(a.createdAt))[0]).filter(Boolean);
+  const pendingAll = newest((rates ?? []).filter((r) => r.status === 'PENDING_CONFIRMATION'));
   const pendingDated = pendingAll.filter((r) => r.effectiveDate);
   async function fetchCbu() {
     setError(''); setNotice('');
@@ -44,6 +47,10 @@ export default function FxPage() {
 
   // Действующий курс валюты — подтверждённый с самой поздней датой не позже сегодня (так же выбирает расчёт).
   const current = CURS.map((c) => (rates ?? []).filter((r) => r.currency === c && r.status === 'CONFIRMED' && r.effectiveDate && r.effectiveDate.slice(0, 10) <= today()).sort((a, b) => b.effectiveDate.localeCompare(a.effectiveDate) || b.createdAt.localeCompare(a.createdAt))[0] ?? null);
+
+  // Таблица: по каждой валюте — действующий и свежий на подтверждение; остальное — по кнопке «История»
+  const shown = history ? (rates ?? []) : (rates ?? []).filter((r) => current.some((x) => x?.id === r.id) || pendingAll.some((x) => x.id === r.id));
+  const hidden = (rates?.length ?? 0) - shown.length;
 
   const edit = (r: any) => {
     setF({ currency: r.currency, uzsPerUnit: String(r.uzsPerUnit).includes('.') ? String(r.uzsPerUnit).replace(/\.?0+$/, '') : String(r.uzsPerUnit), effectiveDate: today(), source: '' });
@@ -83,8 +90,10 @@ export default function FxPage() {
         </ul>
       </div>
 
+      <div className="flex items-center justify-between gap-3 flex-wrap"><h2 className="font-semibold">{history ? 'Все курсы (история)' : 'Курсы на сегодня'}</h2>
+        {(hidden > 0 || history) && <button className="btn" onClick={() => setHistory(!history)}>{history ? 'Только сегодняшние' : `История (${hidden})`}</button>}</div>
       <div className="panel overflow-x-auto"><table className="tbl"><thead><tr><th>Валюта</th><th className="num">UZS за 1 ед.</th><th>Дата действия</th><th>Источник</th><th>Статус</th><th></th></tr></thead>
-        <tbody>{rates?.map((r) => { const st = ST[r.status]; return (
+        <tbody>{shown.map((r) => { const st = ST[r.status]; return (
           <tr key={r.id}><td><b>{r.currency}</b></td><td className="num">{money(r.uzsPerUnit)}</td><td>{r.effectiveDate?.slice(0, 10) ?? '—'}</td><td className="max-w-72 truncate" title={r.source}>{r.source.startsWith('IMPORT:') ? 'Из загруженной таблицы' : r.source}</td>
             <td><span className={`badge ${st[1]}`}>{st[0]}</span></td>
             <td className="whitespace-nowrap">{manage && (<>
