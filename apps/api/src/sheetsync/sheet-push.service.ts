@@ -1,10 +1,11 @@
 import { Injectable, Logger } from '@nestjs/common';
 import type { GoogleSource } from '@prisma/client';
 import { dec } from '@pf/shared';
-import { analyzeSheet, type LayoutMapping, type ParsedRow, type SheetData } from '@pf/shared/import';
+import { analyzeSheet, serviceStartRow, type LayoutMapping, type ParsedRow, type SheetData } from '@pf/shared/import';
 import { AuditService } from '../audit/audit.service';
 import { GoogleClient } from '../google/google-client.service';
 import { PrismaService } from '../prisma/prisma.service';
+import { splitSupplierInn } from '../memos/memo-format';
 
 const MAX_WRITES = 200;        // больше за один раз без явного подтверждения администратора не пишем (защита при первом включении)
 const MAX_APPEND = 50;
@@ -76,6 +77,7 @@ export class SheetPushService {
     const mayAppend = primary?.id === src.id;
     const writes: Write[] = [];
     const used = new Set<ParsedRow>();
+    const service = serviceStartRow(sheet, layout.headerRow);
     const append: (typeof contracts) = [];
     const skip = (c: (typeof contracts)[number], field: string, reason: string) => rep.skipped.push({ contract: c.number, field, reason });
 
@@ -85,7 +87,18 @@ export class SheetPushService {
         const keys = new Set(c.supplier.aliases.map((a) => a.exactKey));
         row = res.rows.find((r) => !used.has(r) && r.supplierExactKey && keys.has(r.supplierExactKey) && r.contractNoRaw === c.number && sameMoney(r.amount, c.amount.toString()) && r.currency === c.currency);
       }
-      if (!row) { if (mayAppend && c.sourceBatchId === null && src.writeBackAt && c.createdAt >= src.writeBackAt) append.push(c); continue; }   // только созданные ПОСЛЕ включения записи и только в основную таблицу
+      if (!row) {
+        // только созданные ПОСЛЕ включения записи и только в основную таблицу; уже записанный договор второй раз не добавляется
+        // (кроме ошибочно записанного под блоком «Курс валют / Итоговые суммы» — он переносится на место, см. ниже)
+        const misplaced = c.sourceRow !== null && !!service && c.sourceRow >= service;
+        const written = c.sourceRow !== null && !misplaced;
+        // записанный не туда (под итоги) переносится на место, даже если запись потом выключали и включали снова
+        if (mayAppend && c.sourceBatchId === null && ((src.writeBackAt && c.createdAt >= src.writeBackAt) || misplaced)) {
+          if (written) skip(c, 'Новая строка', `уже записан в строку ${c.sourceRow}, но при чтении таблицы строка не найдена — проверьте её вручную`);
+          else append.push(c);
+        }
+        continue;
+      }
       used.add(row);
       const w = (key: keyof NonNullable<LayoutMapping['fields']>, label: string, value: string | number | null, extra?: Partial<Write>) => {
         const col = layout.fields[key];
@@ -119,30 +132,62 @@ export class SheetPushService {
       }
     }
 
-    // новые договоры из приложения — в первую свободную строку после последнего договора.
-    // Ячейки с формулами (например «Остаток» = 0, протянутый вниз по пустым строкам) строку не занимают и не перезаписываются.
-    const sheetUsed = (r: number) => { for (let cc = 1; cc <= sheet.colCount; cc++) { const x = sheet.cell(r, cc); if (x.kind !== 'empty' && !x.formula) return true; } return false; };
-    let nextRow = Math.max(layout.headerRow, ...res.rows.map((r) => r.rowNumber)) + 1;
+    // Самоочистка: строки договоров приложения, по ошибке записанные под блоком «Курс валют / Итоговые суммы»
+    // (там их чтение не видит, и раньше они дописывались каждый раз заново) — стираются; договор записывается на своё место выше.
+    const F = layout.fields;
+    const val = (r: number, col: number | undefined) => { if (!col) return ''; const x = sheet.cell(r, col); return x.kind === 'empty' || x.kind === 'error' ? '' : norm(x.value); };
+    let cleared = 0;
+    if (service && F.contractNo && F.amount) {
+      const mine = contracts.filter((c) => c.sourceBatchId === null && c.number);
+      for (let r = service; r <= sheet.rowCount; r++) {
+        const c = mine.find((m) => val(r, F.contractNo) === norm(m.number) && sameMoney(val(r, F.amount), m.amount.toString()) && (!F.currency || val(r, F.currency) === m.currency));
+        if (!c) continue;
+        for (let cc = 1; cc <= sheet.colCount; cc++) { const x = sheet.cell(r, cc); if (x.kind !== 'empty' && !x.formula) writes.push({ row: r, col: cc, value: '', label: 'Стёрта ошибочная копия под итогами', contractId: c.id, contractNo: c.number }); }
+        cleared++;
+      }
+    }
+
+    // новые договоры из приложения — в первую свободную строку после последнего договора и ВЫШЕ служебного блока.
+    // Строку занимают только данные договора (проект, номер, контрагент, товар, сумма, оплачено, валюта): шаблонный текст
+    // в «Примечании» («Дата готовности производства:») и протянутые формулы — не занимают и не перезаписываются.
+    const dataCols = [F.project, F.contractNo, F.supplier, F.goods, F.amount, F.paid, F.currency].filter((x): x is number => x !== undefined);
+    const sheetUsed = (r: number) => dataCols.some((cc) => { const x = sheet.cell(r, cc); return x.kind !== 'empty' && !x.formula; }) && !writes.some((w) => w.row === r && w.value === '');
+    const lastData = Math.max(layout.headerRow, ...res.rows.map((r) => r.rowNumber));
+    let nextRow = lastData + 1;
     const appended: { c: (typeof contracts)[number]; row: number }[] = [];
+    // Формулы соседней строки (например «Остаток» = Сумма − Оплачено) — протягиваются в новую строку
+    const shift = (f: string, from: number, to: number) => f.replace(/(\$?[A-Z]{1,3})(\$?)(\d+)(?![\d(])/g, (m, c1: string, abs: string, n: string) => (abs === '' && Number(n) === from ? `${c1}${to}` : m));
     for (const c of append.slice(0, MAX_APPEND)) {
       while (sheetUsed(nextRow) || appended.some((a) => a.row === nextRow)) nextRow++;
+      if (service && nextRow >= service) { skip(c, 'Новая строка', 'нет свободной строки до блока «Курс валют / Итоговые суммы» — добавьте пустые строки над ним'); continue; }
       const row = nextRow++;
       const put = (key: keyof NonNullable<LayoutMapping['fields']>, label: string, value: string | number | null) => {
         const col = layout.fields[key];
         if (col !== undefined && value !== null && value !== '' && !sheet.cell(row, col).formula) writes.push({ row, col, value, label: `${label} (новая строка)`, contractId: c.id, contractNo: c.number });
       };
-      put('supplier', 'Контрагент', c.supplier.taxId && !c.supplier.name.includes(c.supplier.taxId) ? `${c.supplier.name}\nИНН: ${c.supplier.taxId}` : c.supplier.name); put('contractNo', 'Номер договора', c.number); put('goods', 'Товар', c.goods); put('project', 'Проект', c.project);
+      // Контрагент — как в соседних строках: название, ниже «ИНН …» (ИНН из названия переносится на свою строку)
+      const sup = splitSupplierInn(c.supplier.name, c.supplier.taxId);
+      put('supplier', 'Контрагент', sup.inn ? `${sup.name}\nИНН ${sup.inn}` : sup.name); put('contractNo', 'Номер договора', c.number); put('goods', 'Товар', c.goods); put('project', 'Проект', c.project);
       put('amount', 'Сумма договора', Number(c.amount.toString())); put('currency', 'Валюта', c.currency); put('executor', 'Исполнитель', c.executor); put('notes', 'Примечание', c.notes);
       const t = paidTarget(c);
-      put('paid', 'Оплачено', Number((src.writePaid ? t.total : dec(c.openingPaid.toString())).toFixed(2)));
+      const paid = src.writePaid ? t.total : dec(c.openingPaid.toString());
+      if (!paid.isZero()) put('paid', 'Оплачено', Number(paid.toFixed(2)));
       for (const wc of layout.weekColumns) { const a = planBy.get(c.id)?.get(`${wc.month}-${wc.week}`); if (a !== undefined && !sheet.cell(row, wc.col).formula) writes.push({ row, col: wc.col, value: Number(a), label: `План ${wc.month}/W${wc.week} (новая строка)`, contractId: c.id, contractNo: c.number }); }
+      if (lastData > layout.headerRow) {
+        for (let cc = 1; cc <= sheet.colCount; cc++) {
+          const f = sheet.cell(lastData, cc).formula, here = sheet.cell(row, cc);
+          if (f && !here.formula && here.kind === 'empty' && !writes.some((w) => w.row === row && w.col === cc)) writes.push({ row, col: cc, value: shift(f, lastData, row), label: 'Формула (новая строка)', contractId: c.id, contractNo: c.number });
+        }
+      }
       appended.push({ c, row });
     }
     for (const c of append.slice(MAX_APPEND)) skip(c, 'Новая строка', `за один раз добавляется не больше ${MAX_APPEND} строк — остальные в следующий раз`);
 
     if (!writes.length) return;
-    if (writes.length > MAX_WRITES && !o.force) {
-      rep.blocked = { planned: writes.length, limit: MAX_WRITES };
+    // Стирание своих ошибочных копий под итогами в лимит не входит (оно строго по номеру, сумме и валюте договора)
+    const planned = writes.filter((w) => w.label !== 'Стёрта ошибочная копия под итогами').length;
+    if (planned > MAX_WRITES && !o.force) {
+      rep.blocked = { planned, limit: MAX_WRITES };
       return;
     }
 
@@ -150,6 +195,7 @@ export class SheetPushService {
     const q = (name: string) => `'${name.replace(/'/g, "''")}'`;
     await this.client.writeValues(src.spreadsheetId, token, writes.map((x) => ({ range: `${q(src.sheetName)}!${addr(x.row, x.col)}`, values: [[x.value]] })));
     rep.written = writes.length; rep.rowsAppended = appended.length;
+    if (cleared) this.log.warn(`Стёрто ошибочных копий под итогами: ${cleared}`);
 
     // что записали — теперь и в приложении «учтено в таблице»
     for (const a of appended) await this.prisma.contract.update({ where: { id: a.c.id }, data: { sourceRow: a.row } });
@@ -160,7 +206,7 @@ export class SheetPushService {
     }
     await this.audit.log({
       userId: who.id, userEmail: who.email, action: 'sheet.write', entity: 'GoogleSource', entityId: src.id,
-      meta: { cells: writes.length, rowsAppended: appended.length, paidSynced: rep.paidSynced, sample: writes.slice(0, 15).map((x) => `${x.contractNo ?? '—'}: ${x.label} → ${x.value === '' ? '(пусто)' : x.value}`) }, ip,
+      meta: { cells: writes.length, rowsAppended: appended.length, strayRowsCleared: cleared, paidSynced: rep.paidSynced, sample: writes.slice(0, 15).map((x) => `${x.contractNo ?? '—'}: ${x.label} → ${x.value === '' ? '(пусто)' : x.value}`) }, ip,
     });
     this.log.log(`Запись в таблицу ${src.id}: ячеек ${writes.length}, новых строк ${appended.length}, оплат ${rep.paidSynced}`);
   }

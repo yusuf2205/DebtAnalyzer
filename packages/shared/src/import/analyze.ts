@@ -61,6 +61,17 @@ export interface AnalyzeOptions {
   allSheets?: SheetData[];
 }
 
+/** Первая строка служебного блока («Курс валют», «Итоговые суммы», «Итого»…) после заголовка; 0 — блока нет. Строки ниже — не договоры. */
+export function serviceStartRow(sheet: SheetData, headerRow: number): number {
+  for (let r = headerRow + 1; r <= sheet.rowCount; r++) {
+    for (let c = 2; c <= 7; c++) {
+      const cell = sheet.cell(r, c);
+      if (cell.kind === 'string' && SERVICE_MARKER.test(String(cell.value).trim())) return r;
+    }
+  }
+  return 0;
+}
+
 export function analyzeSheet(sheet: SheetData, opts: AnalyzeOptions = {}): AnalysisResult {
   const mapping = opts.mapping ?? detectLayout(sheet);
   if (!mapping) throw new Error(`На листе «${sheet.name}» не найдена строка заголовков (Номер контракта / Сумма / Валюта).`);
@@ -70,13 +81,7 @@ export function analyzeSheet(sheet: SheetData, opts: AnalyzeOptions = {}): Analy
   const get = (r: number, k: keyof typeof F): Cell => (col(k) ? sheet.cell(r, col(k)!) : { kind: 'empty', value: null });
 
   // 1) Служебный блок (курсы/итоги) — всё от первого маркера и до конца листа.
-  let serviceStart = 0;
-  for (let r = mapping.headerRow + 1; r <= sheet.rowCount && !serviceStart; r++) {
-    for (let c = 2; c <= 7; c++) {
-      const cell = sheet.cell(r, c);
-      if (cell.kind === 'string' && SERVICE_MARKER.test(String(cell.value).trim())) { serviceStart = r; break; }
-    }
-  }
+  const serviceStart = serviceStartRow(sheet, mapping.headerRow);
 
   const rows: ParsedRow[] = [];
   const allIssues: Issue[] = [];

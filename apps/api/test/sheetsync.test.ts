@@ -287,7 +287,7 @@ describe('живая синхронизация: приложение → таб
     const row = [...grid.entries()].find(([, cells]) => cells.get(COL.number) === 'Л-9 от 09.03.2026')?.[0];
     expect(row).toBe(lastData + 1);   // сразу после последнего договора, а не в самый низ листа
     expect(writes.some((w) => w.range.endsWith(`!I${row}`))).toBe(false);   // формулу «Остаток» не трогаем
-    expect(grid.get(row!)!.get(COL.supplier)).toBe('LV-DELTA LLC\nИНН: 301999888');   // как в соседних строках: название, ниже ИНН
+    expect(grid.get(row!)!.get(COL.supplier)).toBe('LV-DELTA LLC\nИНН 301999888');   // как в соседних строках: название, ниже ИНН
     expect(grid.get(row!)!.get(COL.amount)).toBe(777);
     expect(grid.get(row!)!.get(COL.currency)).toBe('EUR');
     expect(grid.get(row!)!.get(COL.executor)).toBe('Сергей');
@@ -311,6 +311,51 @@ describe('живая синхронизация: приложение → таб
     }
     await sync();
     expect([...grid.values()].some((cells) => cells.get(COL.number) === 'Л-10 от 10.03.2026')).toBe(true);   // основная снова эта — договор добавлен
+  });
+
+  it('шаблонный текст в пустых строках не мешает: новая строка — над блоком «Курс валют», копии под ним стираются, дублей нет', async () => {
+    const sup = (await post(admin, '/api/suppliers').send({ name: 'ООО «LV-OMEGA» ИНН 301777666' })).body.id;
+    const lastData = Math.max(...[...grid.entries()].filter(([, cells]) => cells.has(COL.number)).map(([r]) => r));
+    formulas.add(`${lastData}:${COL.debt}`);                       // «Остаток» в строке договора — формула
+    const NOTE = 14;
+    for (let r = lastData + 1; r <= lastData + 5; r++) put(r, NOTE, 'Дата готовности производства:');   // шаблон в пустых строках
+    const svc = lastData + 6;
+    put(svc, 2, 'Курс валют на 20.08.2026'); put(svc + 1, 2, 'Доллар'); put(svc + 1, 3, 11850);
+    const made = await post(admin, '/api/contracts').send({ supplierId: sup, number: 'Л-77 от 13.12.2026', amount: '30327080', currency: 'UZS', openingPaid: '0', project: 'Умумий' });
+    expect(made.status).toBe(201);
+    // Раньше программа записала его под итогами (там чтение строк не видит) — дважды
+    for (const r of [svc + 3, svc + 4]) { put(r, COL.project, 'Умумий'); put(r, COL.number, 'Л-77 от 13.12.2026'); put(r, COL.supplier, 'ООО «LV-OMEGA» ИНН 301777666'); put(r, COL.amount, 30327080); put(r, COL.paid, 0); put(r, COL.currency, 'UZS'); }
+    await prisma.contract.update({ where: { id: made.body.id }, data: { sourceRow: svc + 4 } });
+    // запись выключали и включили снова — дата включения новее договора, но записанный не туда всё равно переносится
+    const srcRow = await prisma.googleSource.findUniqueOrThrow({ where: { id: sourceId } });
+    await prisma.googleSource.update({ where: { id: sourceId }, data: { writeBackAt: new Date(Date.now() + 1000) } });
+    writes.length = 0;
+    await sync();
+    const rows = [...grid.entries()].filter(([, cells]) => cells.get(COL.number) === 'Л-77 от 13.12.2026').map(([r]) => r);
+    expect(rows).toEqual([lastData + 1]);                          // одна строка, сразу после последнего договора
+    const r = lastData + 1;
+    expect(cell(r, NOTE)).toBe('Дата готовности производства:'); // шаблон не тронут
+    expect(cell(r, COL.supplier)).toBe('ООО «LV-OMEGA»\nИНН 301777666');   // ИНН — отдельной строкой, один раз
+    expect(cell(r, COL.paid)).toBeUndefined();                      // ноль в «Оплачено» не пишем
+    expect(formulas.has(`${r}:${COL.debt}`) || cell(r, COL.debt) === `=G${r}-H${r}`).toBe(true);   // «Остаток» — формула (протянута, если её не было)
+    expect(cell(svc, 2)).toBe('Курс валют на 20.08.2026');          // блок курсов цел
+    expect(cell(svc + 3, COL.number)).toBeUndefined(); expect(cell(svc + 4, COL.supplier)).toBeUndefined();
+    // Следующие синхронизации ничего не добавляют
+    await sync(); await sync();
+    expect([...grid.values()].filter((cells) => cells.get(COL.number) === 'Л-77 от 13.12.2026')).toHaveLength(1);
+    await prisma.googleSource.update({ where: { id: sourceId }, data: { writeBackAt: srcRow.writeBackAt } });
+    // Свободных строк над итогами нет — договор не пишется под итоги, а пропускается с объяснением
+    const full = await post(admin, '/api/contracts').send({ supplierId: sup, number: 'Л-78 от 13.12.2026', amount: '5', currency: 'UZS', openingPaid: '0' });
+    for (let x = lastData + 2; x < svc; x++) put(x, COL.project, 'занято');
+    await sync();
+    expect([...grid.values()].some((cells) => cells.get(COL.number) === 'Л-78 от 13.12.2026')).toBe(false);
+    expect(((await prisma.googleSource.findUniqueOrThrow({ where: { id: sourceId } })).lastPush as any).skipped).toEqual(expect.arrayContaining([expect.objectContaining({ contract: 'Л-78 от 13.12.2026', reason: expect.stringMatching(/нет свободной строки до блока «Курс валют/) })]));
+    expect(full.status).toBe(201);
+    // убираем за собой: служебный блок, шаблон и занятые строки (следующие тесты считают строки листа)
+    await prisma.contract.update({ where: { id: full.body.id }, data: { status: 'ARCHIVED' } });
+    for (let x = lastData + 2; x <= svc + 4; x++) for (const cc of [2, 3, NOTE]) put(x, cc, null);
+    put(lastData + 1, NOTE, null);
+    await sync();
   });
 
   it('конфликт: если значение изменили и в таблице, и в приложении, побеждает таблица; запись оплат — только по отдельному выключателю и без двойного учёта', async () => {
