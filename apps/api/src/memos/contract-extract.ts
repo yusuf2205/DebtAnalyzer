@@ -237,12 +237,12 @@ export function docSpec(text: string): { no: string; date: string | null } | nul
   // Шапка — до номера договора («Приложение № 30 к Договору № 131»), иначе в «Предмете договора» найдётся «(Приложение №1)»
   const at = contractNoRe(60).exec(text)?.index ?? 0;
   const head = specOf(text.slice(0, Math.min(at, 500)));
-  const line = /(?:^|\n)[ \t]*((?:[CС]пецификаци[яи]|приложени[ея])[ \t]*№[^\n]*(?:\n[^\n]*)?)/i.exec(text);
+  const line = /(?:^|\n)[ \t]*((?:[CС]пецификаци[яи]|[CС]пец\.?|приложени[ея])[ \t]*№[^\n]*(?:\n[^\n]*)?)/i.exec(text);
   const a = head ?? (line ? specOf(line[1]!) : null);
   if (!a) return null;
   // Дата может быть в другой строке заголовка: «СПЕЦИФИКАЦИЯ № 30» … «от 11.12.2026» — берём из повторного упоминания с датой
   if (!a.date) {
-    for (const m of text.matchAll(/(?:[CС]пецификаци[яи]|приложени[ея])[^\n]{0,40}/gi)) {
+    for (const m of text.matchAll(/(?:[CС]пецификаци[яи]|[CС]пец(?:\.|(?![а-яёa-z]))|приложени[ея])[^\n]{0,40}/gi)) {
       const s = specOf(m[0]);
       if (s?.no === a.no && s.date) return s;
     }
