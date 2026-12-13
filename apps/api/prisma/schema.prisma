@@ -80,6 +80,8 @@ model User {
   /// Своя нумерация записок сотрудника: префикс («CO-») и следующий номер
   memoPrefix         String?
   memoNextSeq        Int?
+  /// false — пользователь пришёл через регистрацию в Telegram и ещё не задавал пароль для сайта (задаётся один раз в мини-приложении)
+  sitePasswordSet    Boolean     @default(true)
 }
 
 /// Настраиваемая роль: набор прав, который отмечает SUPER_ADMIN. Удалить роль с назначенными пользователями нельзя.
@@ -705,4 +707,28 @@ model BotChat {
   chatId    BigInt   @id
   state     Json
   updatedAt DateTime @updatedAt
+}
+
+/// Заявка на доступ из мини-приложения Telegram: сотрудник сам вводит ФИО и почту, администратор одобряет с ролью или отклоняет.
+model AccessRequest {
+  id             String    @id @default(uuid())
+  telegramUserId BigInt
+  chatId         BigInt
+  username       String?
+  name           String
+  email          String
+  phone          String?
+  note           String?
+  /// PENDING | APPROVED | REJECTED | CANCELLED
+  status         String    @default("PENDING")
+  createdAt      DateTime  @default(now())
+  decidedAt      DateTime?
+  decidedById    String?
+  /// Роль, с которой одобрено: встроенная (MANAGER…) или custom:<id>
+  roleKey        String?
+  userId         String?
+  rejectReason   String?
+
+  @@index([telegramUserId, status])
+  @@index([status, createdAt])
 }

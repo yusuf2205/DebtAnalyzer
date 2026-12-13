@@ -1,4 +1,4 @@
-import { Body, Controller, ForbiddenException, Get, HttpCode, Post, Put, Query, Req, UnauthorizedException } from '@nestjs/common';
+import { Body, ConflictException, Controller, ForbiddenException, Get, HttpCode, Param, ParseUUIDPipe, Post, Put, Query, Req, UnauthorizedException } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import type { Request } from 'express';
@@ -13,6 +13,9 @@ import { PrismaService } from '../prisma/prisma.service';
 import { DriveDocsService } from '../system/drive-docs.service';
 import { nextWeek, tashkentToday, weekLabel } from './doc-bot.service';
 import { MemosService } from './memos.service';
+import { AccessService } from './access.service';
+import { DocBotService } from './doc-bot.service';
+import { AuditService } from '../audit/audit.service';
 
 /**
  * Подпись initData мини-приложения Telegram (https://core.telegram.org/bots/webapps#validating-data-received-via-the-mini-app):
@@ -42,23 +45,112 @@ export function verifyInitData(initData: string, botToken: string, maxAgeSec = 2
  */
 @Controller('tg')
 export class TgAppController {
-  constructor(private prisma: PrismaService, private auth: AuthService, private memos: MemosService, private drive: DriveDocsService) {}
+  constructor(private prisma: PrismaService, private auth: AuthService, private memos: MemosService, private drive: DriveDocsService,
+    private access: AccessService, private bot: DocBotService, private audit: AuditService) {}
+
+  /** Подпись Telegram из тела запроса → пользователь Telegram (или 401). */
+  private tgFrom(body: unknown) {
+    const { initData } = parse(z.object({ initData: z.string().min(10).max(4096) }).passthrough(), body);
+    const token = loadConfig().DOC_BOT_TOKEN;
+    if (!token) throw new UnauthorizedException('Бот не настроен');
+    const tg = verifyInitData(initData, token);
+    if (!tg) throw new UnauthorizedException('Откройте приложение из Telegram-бота');
+    return tg;
+  }
+
+  private session(r: Awaited<ReturnType<AuthService['loginTelegram']>>) {
+    const u = r.user;
+    return { token: r.token, expiresAt: r.expiresAt, user: { id: u.id, email: u.email, name: u.name, role: u.role, customRole: u.customRole, permissions: u.permissions, mustChangePassword: u.mustChangePassword, csrfToken: u.csrfToken } };
+  }
 
   @Public()
   @Throttle({ default: { limit: 20, ttl: 60_000 } })
   @Post('auth')
   @HttpCode(200)
   async login(@Body() body: unknown, @Req() req: Request, @ClientIp() ip: string | null) {
-    const { initData } = parse(z.object({ initData: z.string().min(10).max(4096) }), body);
-    const token = loadConfig().DOC_BOT_TOKEN;
-    if (!token) throw new UnauthorizedException('Бот не настроен');
-    const tg = verifyInitData(initData, token);
-    if (!tg) throw new UnauthorizedException('Откройте приложение из Telegram-бота');
+    const tg = this.tgFrom(body);
     const link = await this.prisma.telegramLink.findUnique({ where: { telegramUserId: BigInt(tg.id) } });
-    if (!link) throw new ForbiddenException({ message: 'Этот Telegram ещё не привязан. На сайте: «Служебные записки» → «Подключить Telegram».', code: 'NOT_LINKED' });
-    const r = await this.auth.loginTelegram(link.userId, tg.id, ip, req.headers['user-agent'] ?? null);
-    const u = r.user;
-    return { token: r.token, expiresAt: r.expiresAt, user: { id: u.id, email: u.email, name: u.name, role: u.role, customRole: u.customRole, permissions: u.permissions, mustChangePassword: u.mustChangePassword, csrfToken: u.csrfToken } };
+    if (!link) throw new ForbiddenException({ message: 'Этот Telegram ещё не подключён: войдите своей почтой и паролем сайта или подайте заявку на доступ.', code: 'NOT_LINKED', request: await this.access.lastRequest(tg.id) });
+    return this.session(await this.auth.loginTelegram(link.userId, tg.id, ip, req.headers['user-agent'] ?? null));
+  }
+
+  /**
+   * «У меня уже есть доступ»: почта и пароль сайта прямо в мини-приложении (не в чате — пароль не остаётся в переписке).
+   * Те же правила, что при входе на сайт (блокировка после неудачных попыток, журнал). Успех — Telegram подключён и вход выполнен.
+   */
+  @Public()
+  @Throttle({ default: { limit: 5, ttl: 60_000 } })
+  @Post('link')
+  @HttpCode(200)
+  async linkByPassword(@Body() body: unknown, @Req() req: Request, @ClientIp() ip: string | null) {
+    const tg = this.tgFrom(body);
+    const d = parse(z.object({ email: z.string().trim().min(3).max(200), password: z.string().min(1).max(200) }).passthrough(), body);
+    if (await this.prisma.telegramLink.findUnique({ where: { telegramUserId: BigInt(tg.id) } })) throw new ConflictException('Этот Telegram уже подключён — откройте приложение заново');
+    const user = await this.auth.verifyCredentials(d.email, d.password, ip);
+    await this.prisma.telegramLink.create({ data: { telegramUserId: BigInt(tg.id), chatId: BigInt(tg.id), userId: user.id, username: tg.username } });
+    await this.prisma.accessRequest.updateMany({ where: { telegramUserId: BigInt(tg.id), status: 'PENDING' }, data: { status: 'CANCELLED', decidedAt: new Date() } });
+    await this.audit.log({ userId: user.id, userEmail: user.email, action: 'telegram.link', entity: 'TelegramLink', entityId: tg.id, meta: { username: tg.username, via: 'mini-app-password' }, ip });
+    return this.session(await this.auth.loginTelegram(user.id, tg.id, ip, req.headers['user-agent'] ?? null));
+  }
+
+  /** «Я новый сотрудник»: заявка на доступ (ФИО, почта, телефон, отдел) → администраторам в бот с кнопками ролей. */
+  @Public()
+  @Throttle({ default: { limit: 5, ttl: 60_000 } })
+  @Post('register')
+  @HttpCode(200)
+  async register(@Body() body: unknown) {
+    const tg = this.tgFrom(body);
+    const { request: r } = await this.access.register(tg, body);
+    const notified = await this.bot.notifyAccessRequest(r).catch(() => 0);
+    return { request: await this.access.lastRequest(tg.id), notified };
+  }
+
+  // ───────── Заявки на доступ (право «Управление пользователями») ─────────
+
+  @Get('access-requests')
+  @RequirePermission('users.manage')
+  async accessRequests(@CurrentUser() u: AuthUser) {
+    const items = await this.access.pending();
+    return {
+      roles: await this.access.roleChoices(u),
+      items: items.map((r) => ({ id: r.id, name: r.name, email: r.email, phone: r.phone, note: r.note, username: r.username, createdAt: r.createdAt })),
+    };
+  }
+
+  @Post('access-requests/:id/approve')
+  @RequirePermission('users.manage')
+  async approveAccess(@CurrentUser() u: AuthUser, @Param('id', ParseUUIDPipe) id: string, @Body() body: unknown, @ClientIp() ip: string | null) {
+    const { role } = parse(z.object({ role: z.string().min(1).max(60) }), body);
+    const res = await this.access.approve(u, id, role, ip);
+    await this.bot.notifyApplicant(res.request.chatId, { roleLabel: res.roleLabel });
+    return { userId: res.user.id, role: res.roleLabel };
+  }
+
+  @Post('access-requests/:id/reject')
+  @RequirePermission('users.manage')
+  async rejectAccess(@CurrentUser() u: AuthUser, @Param('id', ParseUUIDPipe) id: string, @Body() body: unknown, @ClientIp() ip: string | null) {
+    const { reason } = parse(z.object({ reason: z.string().trim().max(300).optional() }), body ?? {});
+    const r = await this.access.reject(u, id, reason ?? null, ip);
+    await this.bot.notifyApplicant(r.chatId, null, reason);
+    return { ok: true };
+  }
+
+  // ───────── Мой вход на сайт ─────────
+
+  /** Почта (логин сайта) и задан ли пароль для сайта. */
+  @Get('me')
+  async me(@CurrentUser() u: AuthUser) {
+    const x = await this.prisma.user.findUniqueOrThrow({ where: { id: u.id }, select: { email: true, sitePasswordSet: true } });
+    return { email: x.email, sitePasswordSet: x.sitePasswordSet };
+  }
+
+  /** Пароль для сайта — один раз, для сотрудника, зарегистрированного через Telegram. */
+  @Post('site-password')
+  @HttpCode(200)
+  async sitePassword(@CurrentUser() u: AuthUser, @Body() body: unknown, @ClientIp() ip: string | null) {
+    const { password } = parse(z.object({ password: z.string().min(1).max(200) }), body);
+    await this.auth.setFirstSitePassword(u, password, ip);
+    return { ok: true };
   }
 
   private async bounds(): Promise<WeekBounds> {
@@ -91,15 +183,16 @@ export class TgAppController {
   private async inbox(u: AuthUser) {
     const can = (p: string) => u.permissions.includes(p as never);
     const notMine = u.role === 'SUPER_ADMIN' ? {} : { createdById: { not: u.id } };
-    const [requests, payments, fx, recon, changes, users] = await Promise.all([
+    const [requests, payments, fx, recon, changes, users, access] = await Promise.all([
       can('payments.approve') ? this.prisma.paymentRequest.count({ where: { status: 'REQUESTED', ...notMine } }) : null,
       can('payments.approve') ? this.prisma.payment.count({ where: { status: 'PENDING', ...notMine } }) : null,
       can('fx.manage') ? this.prisma.fxRate.count({ where: { status: 'PENDING_CONFIRMATION' } }) : null,
       can('reconciliation.view') ? this.prisma.reconciliationTask.count({ where: { status: { in: ['PENDING', 'MATCHED'] } } }) : null,
       can('sheets.changes') ? this.prisma.sheetChange.count({ where: { seenAt: null } }) : null,
       can('users.view') ? this.prisma.user.count({ where: { isActive: true } }) : null,
+      can('users.manage') ? this.prisma.accessRequest.count({ where: { status: 'PENDING' } }) : null,
     ]);
-    return { requests, payments, fx, recon, changes, users };
+    return { requests, payments, fx, recon, changes, users, access };
   }
 
   private async weekData(next: boolean) {

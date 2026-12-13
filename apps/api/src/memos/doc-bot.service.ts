@@ -9,6 +9,7 @@ import { extractContract, type Extracted, type FileKind } from './contract-extra
 import { DEFAULT_WEEK_BOUNDS, validateBounds, weekOfDate, weekRange, type Week, type WeekBounds } from '@pf/shared';
 import { contractTitle, fmtAmount, fmtDateRu, fmtPercent, shownContractNo } from './memo-format';
 import { MEMO_MAX_LINES, MemosService, type MemoChoice } from './memos.service';
+import { AccessService, type Approver } from './access.service';
 
 type TgUser = { id: number; username?: string; first_name?: string };
 type TgMessage = {
@@ -94,7 +95,7 @@ type BotUser = { id: string; email: string; name: string; permissions: readonly 
 export class DocBotService {
   private log = new Logger('DocBot');
   private stopped = false;
-  constructor(private prisma: PrismaService, private memos: MemosService, private auth: AuthService, private audit: AuditService) {}
+  constructor(private prisma: PrismaService, private memos: MemosService, private auth: AuthService, private audit: AuditService, private access: AccessService) {}
 
   private cfg(): Config { return loadConfig(); }
   private base() { const c = this.cfg(); return `${(c.NODE_ENV === 'test' && c.DOC_BOT_API_BASE) || 'https://api.telegram.org'}`; }
@@ -212,12 +213,16 @@ export class DocBotService {
       if (code) return this.link(chatId, from, code);
     }
     const user = await this.userFor(from.id);
-    if (!user) {
-      return this.send(chatId, 'Этот Telegram ещё не привязан к Procurement Finance.\nОткройте в приложении «Служебные записки» → «Подключить Telegram» и нажмите ссылку (или пришлите сюда команду /start с кодом).');
-    }
-    if (!user.permissions.includes('payments.create')) return this.send(chatId, 'У вашей роли нет права создавать заявки на оплату — служебную записку подготовить нельзя.');
+    if (!user) return this.notLinked(chatId, from.id);
 
     try {
+      // Заявки на доступ: «одобрить с ролью» / «отклонить» — у администратора, независимо от права на записки
+      if (cq?.data && /^ac[cr]:/.test(cq.data)) return await this.onAccessButton(chatId, user, cq.data);
+      if (!user.permissions.includes('payments.create')) {
+        // Роль без записок (просмотр, финансы, администратор): всё, что доступно роли, — в приложении
+        const app = this.appUrl();
+        return await this.send(chatId, `Здравствуйте, ${user.name}!\nВсё, что доступно вашей роли, — в приложении: кнопка «Приложение» слева от поля ввода или ниже.${app ? '' : '\n(Приложение недоступно: на сервере не задан адрес сайта с https.)'}`, app ? [[{ text: '📱 Открыть приложение', web_app: { url: app } }]] : undefined);
+      }
       if (cq?.data) return await this.onButton(chatId, user, cq.data);
       if (u.message?.document || u.message?.photo) return await this.onFile(chatId, user, u.message);
       if (text === '/start' || text === '/help') return await this.send(chatId, `Здравствуйте, ${user.name}!\n${HELP}`, this.appUrl() ? [[{ text: '📱 Открыть приложение', web_app: { url: this.appUrl()! } }]] : undefined);
@@ -234,6 +239,62 @@ export class DocBotService {
       if (!(e instanceof HttpException)) this.log.error((e as Error).stack ?? String(e));
       return this.send(chatId, `⚠ ${m}`);
     }
+  }
+
+  /** Telegram не подключён: войти своим логином сайта или подать заявку на доступ — в мини-приложении. */
+  private async notLinked(chatId: number, tgUserId: number) {
+    const app = this.appUrl();
+    const req = await this.access.lastRequest(String(tgUserId));
+    const status = req?.status === 'PENDING' ? `\n\n🕓 Ваша заявка на доступ (${req.name}, ${req.email}) ждёт одобрения администратора — я сообщу, как только её рассмотрят.`
+      : req?.status === 'REJECTED' ? `\n\n✖ Заявка на доступ отклонена${req.rejectReason ? `: ${req.rejectReason}` : ''}. Можно подать новую.` : '';
+    return this.send(chatId,
+      `Здравствуйте! Это бот Procurement Finance. Этот Telegram ещё не подключён.\n\n• Есть доступ к сайту — нажмите «Войти или зарегистрироваться» и войдите своей почтой и паролем: Telegram подключится сам.\n• Новый сотрудник — там же «Я новый сотрудник»: заполните ФИО и почту, администратор одобрит заявку.${status}`,
+      app ? [[{ text: '📝 Войти или зарегистрироваться', web_app: { url: app } }]] : undefined);
+  }
+
+  /** Новая заявка на доступ → всем, кто может одобрять (право users.manage и подключён Telegram): кнопки ролей и «Отклонить». */
+  async notifyAccessRequest(r: { id: string; name: string; email: string; phone: string | null; note: string | null; username: string | null }) {
+    if (!this.configured()) return 0;
+    const links = await this.prisma.telegramLink.findMany({ select: { chatId: true, userId: true } });
+    let sent = 0;
+    for (const l of links) {
+      const a = await this.auth.userWithPermissions(l.userId);
+      if (!a?.permissions.includes('users.manage')) continue;
+      const roles = await this.access.roleChoices(a);
+      const rows: Button[][] = [];
+      for (let i = 0; i < roles.length; i += 2) rows.push(roles.slice(i, i + 2).map((c, j) => ({ text: `✅ ${c.label}`, callback_data: `acc:${r.id}:${i + j}` })));
+      rows.push([{ text: '✖ Отклонить', callback_data: `acr:${r.id}` }]);
+      try {
+        await this.send(Number(l.chatId), `🆕 Заявка на доступ\n${r.name}\n✉ ${r.email}${r.phone ? `\n📞 ${r.phone}` : ''}${r.note ? `\n💬 ${r.note}` : ''}${r.username ? `\nTelegram: @${r.username}` : ''}\n\nС какой ролью открыть доступ?`, rows);
+        sent++;
+      } catch (e) { this.log.warn(`заявка на доступ → ${l.userId}: ${(e as Error).message}`); }
+    }
+    return sent;
+  }
+
+  /** Сотруднику — итог по его заявке. */
+  async notifyApplicant(chatId: bigint | number, approved: { roleLabel: string } | null, reason?: string | null) {
+    if (!this.configured()) return;
+    const app = this.appUrl();
+    const text = approved
+      ? `✅ Доступ открыт! Роль: ${approved.roleLabel}.\nОткройте приложение — кнопка «Приложение» слева от поля ввода или ниже. Пароль для сайта можно задать в приложении: «Настройки» → «Пароль для сайта».`
+      : `✖ Заявка на доступ отклонена${reason ? `: ${reason}` : ''}.`;
+    try { await this.send(Number(chatId), text, approved && app ? [[{ text: '📱 Открыть приложение', web_app: { url: app } }]] : undefined); }
+    catch (e) { this.log.warn(`итог заявки: ${(e as Error).message}`); }
+  }
+
+  private async onAccessButton(chatId: number, user: { id: string; email: string; name: string; role: Approver['role']; permissions: readonly string[] }, data: string) {
+    const [kind, id, idx] = data.split(':');
+    if (kind === 'acr') {
+      const r = await this.access.reject(user, id!, null);
+      await this.notifyApplicant(r.chatId, null);
+      return this.send(chatId, `✖ Заявка отклонена: ${r.name} (${r.email}).`);
+    }
+    const role = (await this.access.roleChoices(user))[Number(idx)];
+    if (!role) return this.send(chatId, 'Список ролей изменился — откройте заявку в приложении: «Управление» → «Заявки на доступ».');
+    const res = await this.access.approve(user, id!, role.key);
+    await this.notifyApplicant(res.request.chatId, { roleLabel: res.roleLabel });
+    return this.send(chatId, `✅ Доступ открыт: ${res.user.name} (${res.user.email}) — ${res.roleLabel}. Telegram подключён, сотруднику отправлено сообщение.`);
   }
 
   private async link(chatId: number, from: TgUser, code: string) {

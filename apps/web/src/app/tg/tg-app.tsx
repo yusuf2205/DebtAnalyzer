@@ -25,8 +25,10 @@ const dateRu = (iso: string | null | undefined) => (iso ? `${iso.slice(8, 10)}.$
 const shownNo = (n: string | null) => (n ?? '—').replace(/^\s*(?:договор|счет\s*-?\s*договор|счёт\s*-?\s*договор)\s*/i, '').replace(/^№\s*/, '').replace(/\s+/g, ' ').trim() || '—';
 
 interface User { id: string; name: string; permissions: string[]; mustChangePassword: boolean }
+type Session = { token: string; user: User & { csrfToken: string } };
+interface AccessReq { id: string; status: 'PENDING' | 'REJECTED'; name: string; email: string; createdAt: string; rejectReason: string | null }
 type View = { v: 'home' } | { v: 'search'; q?: string } | { v: 'contract'; id: string } | { v: 'debt' } | { v: 'week' } | { v: 'memos' } | { v: 'folders' } | { v: 'settings'; note?: string }
-  | { v: 'approvals'; tab?: 'requests' | 'payments' } | { v: 'fx' } | { v: 'changes' } | { v: 'users' } | { v: 'audit' } | { v: 'system' };
+  | { v: 'approvals'; tab?: 'requests' | 'payments' } | { v: 'access' } | { v: 'fx' } | { v: 'changes' } | { v: 'users' } | { v: 'audit' } | { v: 'system' };
 interface Found { id: string; number: string | null; contractDate: string | null; supplier: { id: string; name: string }; goods: string | null; currency: string; amount: string; paid: string; debt: string }
 
 // ───────── мелкие элементы ─────────
@@ -81,11 +83,18 @@ function useLoad<T>(url: string | null, delay = 0) {
 export function TgApp() {
   const [user, setUser] = useState<User | null>(null);
   const [fatal, setFatal] = useState('');
+  const [onboard, setOnboard] = useState<{ initData: string; request: AccessReq | null } | null>(null);
+  const [mustChange, setMustChange] = useState(false);
   const [stack, setStack] = useState<View[]>([{ v: 'home' }]);
   const view = stack[stack.length - 1]!;
   const go = useCallback((v: View) => { haptic(); setStack((s) => [...s, v]); window.scrollTo(0, 0); }, []);
   const back = useCallback(() => setStack((s) => (s.length > 1 ? s.slice(0, -1) : s)), []);
   const can = useCallback((p: string) => !!user?.permissions.includes(p), [user]);
+
+  const enter = useCallback((r: Session) => {
+    setBearer(r.token); setCsrf(r.user.csrfToken); setUser(r.user); setOnboard(null);
+    setMustChange(r.user.mustChangePassword);
+  }, []);
 
   // Вход по подписи Telegram
   useEffect(() => {
@@ -103,13 +112,17 @@ export function TgApp() {
       if (t?.colorScheme === 'dark') document.documentElement.classList.add('dark');
       else if (t?.colorScheme === 'light') document.documentElement.classList.add('light');
       try {
-        const r = await api<{ token: string; user: User & { csrfToken: string } }>('POST', '/tg/auth', { initData });
-        setBearer(r.token); setCsrf(r.user.csrfToken); setUser(r.user);
-        if (r.user.mustChangePassword) setFatal('Сначала смените пароль на сайте — после этого приложение заработает.');
-      } catch (e) { setFatal(errText(e)); }
+        enter(await api<Session>('POST', '/tg/auth', { initData }));
+      } catch (e) {
+        // Telegram не подключён: вход своей почтой и паролем или заявка на доступ
+        if (e instanceof ApiError && e.code === 'NOT_LINKED') {
+          const st = await fetch('/api/tg/auth', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ initData }) }).then((r) => r.json()).catch(() => ({}));
+          setOnboard({ initData, request: (st as { request?: AccessReq | null }).request ?? null });
+        } else setFatal(errText(e));
+      }
     };
     start();
-  }, []);
+  }, [enter]);
 
   // Кнопка «Назад» Telegram
   useEffect(() => {
@@ -120,7 +133,9 @@ export function TgApp() {
   }, [stack.length, back]);
 
   if (fatal) return <Shell><div className="pt-16 text-center"><div className="text-4xl mb-3">🔒</div><div className="text-[15px]">{fatal}</div></div></Shell>;
+  if (onboard) return <Shell><Onboarding initData={onboard.initData} request={onboard.request} onEnter={enter} /></Shell>;
   if (!user) return <Shell><Spinner /></Shell>;
+  if (mustChange) return <Shell><ChangePassword onDone={() => { setMustChange(false); setUser({ ...user, mustChangePassword: false }); }} /></Shell>;
 
   return (
     <Shell>
@@ -134,6 +149,7 @@ export function TgApp() {
       {view.v === 'folders' && <Folders />}
       {view.v === 'settings' && <Settings note={view.note} can={can} />}
       {view.v === 'approvals' && <Approvals tab={view.tab ?? 'requests'} go={go} />}
+      {view.v === 'access' && <AccessRequests />}
       {view.v === 'fx' && <Fx can={can} />}
       {view.v === 'changes' && <Changes go={go} />}
       {view.v === 'users' && <Users me={user.id} can={can} />}
@@ -148,7 +164,7 @@ function Shell({ children }: { children: ReactNode }) {
 }
 
 // ───────── Главная ─────────
-interface Inbox { requests: number | null; payments: number | null; fx: number | null; recon: number | null; changes: number | null; users: number | null }
+interface Inbox { requests: number | null; payments: number | null; fx: number | null; recon: number | null; changes: number | null; users: number | null; access: number | null }
 interface HomeData {
   name: string; role: string; appUrl: string | null; executor: string | null; inbox: Inbox;
   debt?: { contracts: number; suppliers: number; totals: { currency: string; amount: string }[] };
@@ -163,13 +179,14 @@ function Home({ user, can, go }: { user: User; can: (p: string) => boolean; go: 
     { icon: 'calendar', label: 'План недели', hint: 'что платим', v: { v: 'week' }, perm: 'plans.view' },
     { icon: 'memo', label: 'Мои записки', hint: 'статус и печать', v: { v: 'memos' }, perm: 'payments.view' },
     { icon: 'folder', label: 'Папки Drive', hint: 'документы поставщиков', v: { v: 'folders' }, perm: 'contracts.view' },
-    { icon: 'user', label: 'Настройки', hint: 'исполнитель, мои данные', v: { v: 'settings' }, perm: 'payments.create' },
+    { icon: 'user', label: 'Настройки', hint: 'исполнитель, мои данные, пароль', v: { v: 'settings' }, perm: '' },
   ];
   // Управление — по правам роли (администратор, финансы, суперадмин, настраиваемые роли)
   const adminAll: { icon: IconName; label: string; hint: string; v: View; perm: string }[] = [
     { icon: 'check', label: 'Согласование', hint: 'заявки и платежи', v: { v: 'approvals' }, perm: 'payments.approve' },
     { icon: 'fx', label: 'Курсы валют', hint: 'ЦБ, подтверждение', v: { v: 'fx' }, perm: 'fx.view' },
     { icon: 'sheet', label: 'Изменения в таблице', hint: 'что поменяли в Google Sheets', v: { v: 'changes' }, perm: 'sheets.changes' },
+    { icon: 'key', label: 'Заявки на доступ', hint: 'новые сотрудники', v: { v: 'access' }, perm: 'users.manage' },
     { icon: 'users', label: 'Пользователи', hint: 'роли, доступ', v: { v: 'users' }, perm: 'users.view' },
     { icon: 'shield', label: 'Журнал', hint: 'кто что сделал', v: { v: 'audit' }, perm: 'audit.view' },
     { icon: 'system', label: 'Система', hint: 'копии, воркер, диск', v: { v: 'system' }, perm: 'settings.manage' },
@@ -177,6 +194,7 @@ function Home({ user, can, go }: { user: User; can: (p: string) => boolean; go: 
   const admin = adminAll.filter((t) => can(t.perm));
   const ib = data?.inbox;
   const waitsAll: { label: string; n: number; v: View }[] = ib ? [
+    { label: 'Новые сотрудники ждут доступа', n: ib.access ?? 0, v: { v: 'access' } },
     { label: 'Заявки на согласование', n: ib.requests ?? 0, v: { v: 'approvals', tab: 'requests' } },
     { label: 'Платежи на подтверждение', n: ib.payments ?? 0, v: { v: 'approvals', tab: 'payments' } },
     { label: 'Курсы ЦБ ждут подтверждения', n: ib.fx ?? 0, v: { v: 'fx' } },
@@ -209,7 +227,7 @@ function Home({ user, can, go }: { user: User; can: (p: string) => boolean; go: 
         </Card>}
       </div>
       <div className="grid grid-cols-2 gap-2.5">
-        {tiles.filter((t) => can(t.perm)).map((t) => (
+        {tiles.filter((t) => !t.perm || can(t.perm)).map((t) => (
           <Card key={t.label} onClick={() => go(t.v)}>
             <div className="h-9 w-9 rounded-xl grid place-items-center mb-2" style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}><Icon name={t.icon} size={20} /></div>
             <div className="font-semibold text-[15px] leading-tight">{t.label}</div><Muted>{t.hint}</Muted>
@@ -512,6 +530,14 @@ function Settings({ note, can }: { note?: string; can: (p: string) => boolean })
         className="w-full rounded-xl px-3 py-2.5 text-[15px] outline-none mt-0.5" style={{ background: 'var(--panel-2)', border: '1px solid var(--border)', color: 'var(--text)' }} /></label>
   );
   const chips = useMemo(() => ex.data?.choices ?? [], [ex.data]);
+  const me = useLoad<{ email: string; sitePasswordSet: boolean }>('/tg/me');
+  const [pw, setPw] = useState({ a: '', b: '' });
+  const setSitePw = async () => {
+    setErr('');
+    if (pw.a !== pw.b) { setErr('Пароли не совпадают'); return; }
+    try { await api('POST', '/tg/site-password', { password: pw.a }); setOk(`Пароль для сайта задан. Вход на сайт: ${me.data?.email} и этот пароль.`); setPw({ a: '', b: '' }); me.reload(); haptic('success'); }
+    catch (e) { setErr(errText(e)); haptic('error'); }
+  };
   return (
     <>
       <Title>Настройки</Title>
@@ -529,6 +555,16 @@ function Settings({ note, can }: { note?: string; can: (p: string) => boolean })
           <input value={own} onChange={(e) => setOwn(e.target.value)} placeholder="Другое имя" className="flex-1 min-w-0 rounded-xl px-3 py-2.5 text-[15px] outline-none" style={{ background: 'var(--panel-2)', border: '1px solid var(--border)', color: 'var(--text)' }} />
           <button type="button" disabled={!own.trim()} onClick={() => setExec(own.trim())} className="rounded-xl px-4 font-semibold disabled:opacity-50" style={{ background: 'var(--accent)', color: 'var(--on-accent)' }}>OK</button>
         </div>
+      </Card>}
+      {me.data && <Card className="mb-3">
+        <div className="font-semibold">Вход на сайт</div>
+        <Muted>Почта (логин): <b>{me.data.email}</b></Muted>
+        {me.data.sitePasswordSet ? <Muted>Пароль задан. Сменить — на сайте, в меню профиля.</Muted> : <div className="mt-2 space-y-2">
+          <Muted>Задайте пароль для сайта (не короче 8 символов):</Muted>
+          <input type="password" autoComplete="new-password" value={pw.a} onChange={(e) => setPw({ ...pw, a: e.target.value })} placeholder="Новый пароль" className="w-full rounded-xl px-3 py-2.5 text-[15px] outline-none" style={inputStyle} />
+          <input type="password" autoComplete="new-password" value={pw.b} onChange={(e) => setPw({ ...pw, b: e.target.value })} placeholder="Ещё раз" className="w-full rounded-xl px-3 py-2.5 text-[15px] outline-none" style={inputStyle} />
+          <Btn disabled={pw.a.length < 8} onClick={setSitePw}>Задать пароль</Btn>
+        </div>}
       </Card>}
       {form && <Card>
         <div className="font-semibold mb-1">Мои данные для служебных записок</div>
@@ -775,6 +811,113 @@ function SystemStatus() {
         ))}</div>
         <div className="mt-3"><Btn kind="ghost" onClick={reload}>Обновить</Btn></div>
       </>}
+    </>
+  );
+}
+
+// ───────── Вход или регистрация (Telegram ещё не подключён) ─────────
+const field = (value: string, set: (v: string) => void, ph: string, type = 'text', auto?: string) => (
+  <input value={value} onChange={(e) => set(e.target.value)} placeholder={ph} type={type} autoComplete={auto}
+    className="w-full rounded-xl px-3 py-3 text-[16px] outline-none" style={inputStyle} />
+);
+function Onboarding({ initData, request, onEnter }: { initData: string; request: AccessReq | null; onEnter: (s: Session) => void }) {
+  const [tab, setTab] = useState<'login' | 'register'>(request ? 'register' : 'login');
+  const [req, setReq] = useState(request);
+  const [email, setEmail] = useState(''), [pass, setPass] = useState('');
+  const [f, setF] = useState({ name: '', email: '', phone: '', note: '' });
+  const [busy, setBusy] = useState(false), [err, setErr] = useState(''), [edit, setEdit] = useState(false);
+  const login = async () => {
+    setBusy(true); setErr('');
+    try { onEnter(await api<Session>('POST', '/tg/link', { initData, email, password: pass })); haptic('success'); }
+    catch (e) { setErr(errText(e)); haptic('error'); } finally { setBusy(false); }
+  };
+  const register = async () => {
+    setBusy(true); setErr('');
+    try { const r = await api<{ request: AccessReq }>('POST', '/tg/register', { initData, ...f }); setReq(r.request); setEdit(false); haptic('success'); }
+    catch (e) { setErr(errText(e)); haptic('error'); } finally { setBusy(false); }
+  };
+  return (
+    <>
+      <div className="pt-4 mb-4 text-center"><div className="text-4xl mb-2">👋</div><div className="text-[21px] font-bold">Procurement Finance</div><Muted>Подключите Telegram, чтобы пользоваться приложением</Muted></div>
+      <div className="grid grid-cols-2 gap-2 mb-3 p-1 rounded-xl" style={{ background: 'var(--panel-2)' }}>
+        {(['login', 'register'] as const).map((t) => <button key={t} type="button" onClick={() => { setTab(t); setErr(''); }} className="rounded-lg py-2 text-[14px] font-semibold" style={tab === t ? { background: 'var(--panel)', boxShadow: 'var(--shadow-sm)' } : { color: 'var(--muted)' }}>{t === 'login' ? 'У меня есть доступ' : 'Я новый сотрудник'}</button>)}
+      </div>
+      {tab === 'login' && <Card>
+        <Muted>Войдите почтой и паролем от сайта — Telegram подключится сам, больше вводить ничего не придётся.</Muted>
+        <div className="space-y-2 mt-3">
+          {field(email, setEmail, 'Рабочая почта', 'email', 'username')}
+          {field(pass, setPass, 'Пароль от сайта', 'password', 'current-password')}
+          <Btn disabled={busy || !email.trim() || !pass} onClick={login}>Войти и подключить Telegram</Btn>
+        </div>
+      </Card>}
+      {tab === 'register' && (req?.status === 'PENDING' && !edit ? <Card>
+        <div className="text-[16px] font-semibold">🕓 Заявка отправлена</div>
+        <div className="text-[14px] mt-1">{req.name} · {req.email}</div>
+        <Muted>Администратор получил её в Telegram. Когда он откроет доступ, бот пришлёт сообщение — откройте приложение снова.</Muted>
+        <div className="mt-3"><Btn kind="ghost" onClick={() => { setF({ name: req.name, email: req.email, phone: '', note: '' }); setEdit(true); }}>Исправить заявку</Btn></div>
+      </Card> : <Card>
+        {req?.status === 'REJECTED' && <div className="mb-2"><ErrorBox text={`Прошлая заявка отклонена${req.rejectReason ? `: ${req.rejectReason}` : ''}. Можно подать новую.`} /></div>}
+        <Muted>Заполните — администратор одобрит заявку и выберет вашу роль.</Muted>
+        <div className="space-y-2 mt-3">
+          {field(f.name, (v) => setF({ ...f, name: v }), 'Фамилия Имя Отчество', 'text', 'name')}
+          {field(f.email, (v) => setF({ ...f, email: v }), 'Рабочая почта (будет логином сайта)', 'email', 'email')}
+          {field(f.phone, (v) => setF({ ...f, phone: v }), 'Рабочий телефон', 'tel', 'tel')}
+          {field(f.note, (v) => setF({ ...f, note: v }), 'Отдел / должность')}
+          <Btn disabled={busy || f.name.trim().length < 5 || !f.email.includes('@')} onClick={register}>Отправить заявку</Btn>
+        </div>
+      </Card>)}
+      {err && <div className="mt-3"><ErrorBox text={err} /></div>}
+    </>
+  );
+}
+
+/** Пароль, выданный администратором (или слабый), нужно сменить — прямо здесь, без сайта. */
+function ChangePassword({ onDone }: { onDone: () => void }) {
+  const [cur, setCur] = useState(''), [a, setA] = useState(''), [b, setB] = useState(''), [err, setErr] = useState(''), [busy, setBusy] = useState(false);
+  const save = async () => {
+    setErr('');
+    if (a !== b) { setErr('Новые пароли не совпадают'); return; }
+    setBusy(true);
+    try { await api('POST', '/auth/change-password', { current: cur, next: a }); haptic('success'); onDone(); }
+    catch (e) { setErr(errText(e)); haptic('error'); } finally { setBusy(false); }
+  };
+  return (
+    <>
+      <Title sub="Временный пароль от администратора нужно заменить своим — один раз">Смените пароль</Title>
+      <Card><div className="space-y-2">
+        {field(cur, setCur, 'Текущий (временный) пароль', 'password', 'current-password')}
+        {field(a, setA, 'Новый пароль, не короче 8 символов', 'password', 'new-password')}
+        {field(b, setB, 'Новый пароль ещё раз', 'password', 'new-password')}
+        <Btn disabled={busy || !cur || a.length < 8} onClick={save}>Сохранить</Btn>
+      </div></Card>
+      {err && <div className="mt-3"><ErrorBox text={err} /></div>}
+    </>
+  );
+}
+
+// ───────── Заявки на доступ (администратор) ─────────
+function AccessRequests() {
+  const { data, err, loading, reload } = useLoad<{ roles: { key: string; label: string }[]; items: { id: string; name: string; email: string; phone: string | null; note: string | null; username: string | null; createdAt: string }[] }>('/tg/access-requests');
+  const [role, setRole] = useState<Record<string, string>>({});
+  return (
+    <>
+      <Title sub="Сотрудник подал заявку из Telegram — выберите роль и откройте доступ">Заявки на доступ</Title>
+      {err && <ErrorBox text={err} />}
+      {loading && !data && <Spinner />}
+      {data && (data.items.length ? <div className="space-y-2">{data.items.map((r) => (
+        <Decide key={r.id} approveLabel="Открыть доступ"
+          onApprove={async () => { if (!role[r.id]) throw new Error('Выберите роль'); await api('POST', `/tg/access-requests/${r.id}/approve`, { role: role[r.id] }); setTimeout(reload, 1200); }}
+          onReject={async (reason) => { await api('POST', `/tg/access-requests/${r.id}/reject`, { reason }); setTimeout(reload, 1200); }}>
+          <div className="font-semibold text-[15px]">{r.name}</div>
+          <Muted>✉ {r.email}{r.phone ? ` · 📞 ${r.phone}` : ''}</Muted>
+          {(r.note || r.username) && <Muted>{r.note ?? ''}{r.note && r.username ? ' · ' : ''}{r.username ? `@${r.username}` : ''}</Muted>}
+          <Muted>подана {new Date(r.createdAt).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}</Muted>
+          <div className="flex flex-wrap gap-1.5 mt-2">{data.roles.map((c) => (
+            <button key={c.key} type="button" onClick={() => { haptic(); setRole({ ...role, [r.id]: c.key }); }} className="rounded-full px-3 py-1.5 text-[13px]"
+              style={role[r.id] === c.key ? { background: 'var(--accent)', color: 'var(--on-accent)' } : { background: 'var(--accent-soft)' }}>{role[r.id] === c.key ? '✓ ' : ''}{c.label}</button>
+          ))}</div>
+        </Decide>
+      ))}</div> : <Empty>Новых заявок нет 👍</Empty>)}
     </>
   );
 }

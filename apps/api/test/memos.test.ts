@@ -608,7 +608,7 @@ describe('бот документов', () => {
     // Без привязки бот ничего не делает, только объясняет
     calls.length = 0;
     await bot.handle(msg({ text: 'TB-77' }));
-    expect(texts().at(-1)).toMatch(/не привязан/);
+    expect(texts().at(-1)).toMatch(/не подключён/);
 
     const link = await post(mgr, '/api/memos/telegram/link');
     expect(link.status).toBe(201);
@@ -995,7 +995,7 @@ describe('бот документов', () => {
     const hv = (await V.get('/api/tg/home')).body, hf = (await F.get('/api/tg/home')).body, hm = (await M.get('/api/tg/home')).body, ha = (await A.get('/api/tg/home')).body;
     expect(hv.role).toBe('Просмотр'); expect(hf.role).toBe('Финансы'); expect(hm.role).toBe('Менеджер'); expect(ha.role).toBe('Суперадмин');
     // Просмотр: ничего не согласует и не управляет
-    expect(hv.inbox).toEqual({ requests: null, payments: null, fx: null, recon: expect.any(Number), changes: null, users: null });
+    expect(hv.inbox).toEqual({ requests: null, payments: null, fx: null, recon: expect.any(Number), changes: null, users: null, access: null });
     // Финансы: заявки, платежи, курсы; пользователей и систему не видит
     expect(hf.inbox.requests).toBeGreaterThanOrEqual(1);
     expect(hf.inbox).toMatchObject({ payments: expect.any(Number), fx: expect.any(Number), users: null, changes: null });
@@ -1022,6 +1022,115 @@ describe('бот документов', () => {
     expect(ap.status, JSON.stringify(ap.body)).toBe(201);
     expect(ap.body.status).toBe('APPROVED');
     expect((await F.get('/api/tg/home')).body.inbox.requests).toBe(hf.inbox.requests - 1);
+  });
+
+  it('самостоятельная регистрация: заявка из мини-приложения → администратору в бот → одобрение с ролью → вход, пароль для сайта; вход своим паролем подключает Telegram', async () => {
+    const { DocBotService } = await import('../src/memos/doc-bot.service');
+    const bot = app.get(DocBotService);
+    const { createHmac } = await import('node:crypto');
+    const init = (tgId: number) => {
+      const f: Record<string, string> = { auth_date: String(Math.floor(Date.now() / 1000)), user: JSON.stringify({ id: tgId, username: `u${tgId}` }) };
+      const check = Object.keys(f).sort().map((k) => `${k}=${f[k]}`).join('\n');
+      return new URLSearchParams({ ...f, hash: createHmac('sha256', createHmac('sha256', 'WebAppData').update('DOCTOKEN').digest()).update(check).digest('hex') }).toString();
+    };
+    const anon = () => request(app.getHttpServer());
+    const base = 770000 + Math.floor(Math.random() * 1000) * 10;
+    const adminTg = base + 1, newTg = base + 2, oldTg = base + 3, badTg = base + 4;
+    const root = await prisma.user.findUniqueOrThrow({ where: { email: 'root@example.test' } });
+    await prisma.telegramLink.upsert({ where: { telegramUserId: BigInt(adminTg) }, create: { telegramUserId: BigInt(adminTg), chatId: BigInt(adminTg), userId: root.id }, update: { userId: root.id } });
+    const sessionOf = async (tgId: number) => {
+      const r = await anon().post('/api/tg/auth').send({ initData: init(tgId) });
+      return r;
+    };
+
+    // Новый человек: не подключён, заявки нет; бот на /start предлагает «Войти или зарегистрироваться» (мини-приложение)
+    const first = await sessionOf(newTg);
+    expect(first.status).toBe(403);
+    expect(first.body).toMatchObject({ code: 'NOT_LINKED', request: null });
+    calls.length = 0;
+    await bot.handle({ update_id: 1, message: { message_id: 1, chat: { id: newTg, type: 'private' }, from: { id: newTg }, text: '/start' } } as any);
+    expect(calls.at(-1)!.body.reply_markup.inline_keyboard[0][0]).toEqual({ text: '📝 Войти или зарегистрироваться', web_app: { url: 'https://pf.example.test/tg' } });
+
+    // Заявка: проверка полей, подделка подписи
+    expect((await anon().post('/api/tg/register').send({ initData: init(newTg), name: 'Ив', email: 'x' })).status).toBe(400);
+    expect((await anon().post('/api/tg/register').send({ initData: init(newTg).replace(/hash=\w+/, 'hash=' + '0'.repeat(64)), name: 'Тестов Новый Сотрудник', email: 'a@b.cd' })).status).toBe(401);
+    const email = `new-${uniq()}@example.test`;
+    calls.length = 0;
+    const reg = await anon().post('/api/tg/register').send({ initData: init(newTg), name: 'Тестов Новый Сотрудник', email: email.toUpperCase(), phone: '+998 90 000 00 00', note: 'Снабжение' });
+    expect(reg.status, JSON.stringify(reg.body)).toBe(200);
+    expect(reg.body.request).toMatchObject({ status: 'PENDING', email, name: 'Тестов Новый Сотрудник' });
+    expect(reg.body.notified).toBeGreaterThanOrEqual(1);
+    // Администратору — заявка с кнопками ролей
+    const note = calls.find((c) => c.method === 'sendMessage' && c.body.chat_id === adminTg)!;
+    expect(note.body.text).toContain('Заявка на доступ');
+    expect(note.body.text).toContain(email);
+    const btns = note.body.reply_markup.inline_keyboard.flat() as { text: string; callback_data: string }[];
+    expect(btns.map((b) => b.text)).toEqual(expect.arrayContaining(['✅ Менеджер', '✅ Финансы', '✅ Просмотр', '✅ Администратор', '✖ Отклонить']));
+    expect(btns.some((b) => /Суперадмин/.test(b.text))).toBe(false);
+    // Повторная отправка — та же заявка (исправление), а не вторая
+    expect((await anon().post('/api/tg/register').send({ initData: init(newTg), name: 'Тестов Новый Сотрудник', email, note: 'Снабжение, склад' })).status).toBe(200);
+    expect(await prisma.accessRequest.count({ where: { telegramUserId: BigInt(newTg), status: 'PENDING' } })).toBe(1);
+    expect((await sessionOf(newTg)).body.request).toMatchObject({ status: 'PENDING' });
+
+    // Менеджер заявки не видит и не одобряет
+    const reqId = reg.body.request.id as string;
+    expect((await get(mgr, '/api/tg/access-requests')).status).toBe(403);
+    expect((await post(mgr, `/api/tg/access-requests/${reqId}/approve`).send({ role: 'ADMIN' })).status).toBe(403);
+    // Список у администратора (сайт/мини-приложение)
+    const list = await get(admin, '/api/tg/access-requests');
+    expect(list.body.items.map((x: any) => x.id)).toContain(reqId);
+
+    // Одобрение кнопкой в боте: «✅ Менеджер»
+    const mgrBtn = btns.find((b) => b.text === '✅ Менеджер')!;
+    calls.length = 0;
+    await bot.handle({ update_id: 2, callback_query: { id: 'q', from: { id: adminTg }, data: mgrBtn.callback_data, message: { message_id: 9, chat: { id: adminTg, type: 'private' } } } } as any);
+    const said = (id: number) => calls.filter((c) => c.method === 'sendMessage' && c.body.chat_id === id).map((c) => c.body.text as string);
+    expect(said(adminTg).at(-1)).toContain('Доступ открыт');
+    expect(said(newTg).at(-1)).toContain('Доступ открыт! Роль: Менеджер');
+    // Повторное нажатие — уже обработана
+    calls.length = 0;
+    await bot.handle({ update_id: 3, callback_query: { id: 'q', from: { id: adminTg }, data: mgrBtn.callback_data, message: { message_id: 9, chat: { id: adminTg, type: 'private' } } } } as any);
+    expect(said(adminTg).at(-1)).toMatch(/уже обработана/);
+
+    // Сотрудник входит в мини-приложение; пароль для сайта задаёт сам — один раз
+    const s1 = await sessionOf(newTg);
+    expect(s1.status).toBe(200);
+    expect(s1.body.user.permissions).toContain('payments.create');
+    const tok = s1.body.token, csrf = s1.body.user.csrfToken;
+    const g = (u: string) => anon().get(u).set('authorization', `Bearer ${tok}`);
+    const p = (u: string) => anon().post(u).set('authorization', `Bearer ${tok}`).set('x-csrf-token', csrf);
+    expect((await g('/api/tg/home')).body.role).toBe('Менеджер');
+    expect((await g('/api/tg/me')).body).toEqual({ email, sitePasswordSet: false });
+    expect((await p('/api/tg/site-password').send({ password: '12345678' })).status).toBe(400);   // слабый
+    expect((await p('/api/tg/site-password').send({ password: 'Snab-Parol-2026!' })).status).toBe(200);
+    expect((await g('/api/tg/me')).body.sitePasswordSet).toBe(true);
+    expect((await p('/api/tg/site-password').send({ password: 'Other-Parol-2026!' })).status).toBe(403);   // второй раз — только на сайте с текущим
+    expect((await login(email, 'Snab-Parol-2026!')).status).toBe(200);
+
+    // Почта уже занята → одобрить нельзя
+    const dup = await anon().post('/api/tg/register').send({ initData: init(badTg), name: 'Дубликатов Иван', email });
+    const dupId = dup.body.request.id as string;
+    const dupRes = await post(admin, `/api/tg/access-requests/${dupId}/approve`).send({ role: 'VIEWER' });
+    expect(dupRes.status).toBe(409);
+    // Отклонение с причиной → сотрудник видит причину
+    calls.length = 0;
+    expect((await post(admin, `/api/tg/access-requests/${dupId}/reject`).send({ reason: 'такой сотрудник уже есть' })).status).toBe(201);
+    expect(said(badTg).at(-1)).toContain('такой сотрудник уже есть');
+    expect((await sessionOf(badTg)).body.request).toMatchObject({ status: 'REJECTED', rejectReason: 'такой сотрудник уже есть' });
+
+    // «У меня уже есть доступ»: почта и пароль сайта подключают Telegram
+    const oldEmail = `old-${uniq()}@example.test`;
+    await user(admin, oldEmail, { role: 'VIEWER' }, 'Старов Пётр');
+    expect((await anon().post('/api/tg/link').send({ initData: init(oldTg), email: oldEmail, password: 'wrong-password-1' })).status).toBe(401);
+    const ln = await anon().post('/api/tg/link').send({ initData: init(oldTg), email: oldEmail, password: PW + '2' });
+    expect(ln.status, JSON.stringify(ln.body)).toBe(200);
+    expect(ln.body.user.name).toBe('Старов Пётр');
+    expect((await sessionOf(oldTg)).status).toBe(200);
+    expect((await anon().post('/api/tg/link').send({ initData: init(oldTg), email: oldEmail, password: PW + '2' })).status).toBe(409);
+    // Роль без записок: бот не «запрещает», а ведёт в приложение
+    calls.length = 0;
+    await bot.handle({ update_id: 4, message: { message_id: 1, chat: { id: oldTg, type: 'private' }, from: { id: oldTg }, text: '/start' } } as any);
+    expect(calls.at(-1)!.body.text).toContain('Всё, что доступно вашей роли, — в приложении');
   });
 
   it('команды: /find, /debt, /week, /memos и кнопка «📝 Записка» из поиска; меню команд в Telegram', async () => {

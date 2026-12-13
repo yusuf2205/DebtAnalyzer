@@ -66,6 +66,17 @@ export class AuthService implements OnApplicationBootstrap {
   }
 
   async login(emailRaw: string, password: string, ip: string | null, userAgent: string | null) {
+    const user = await this.verifyCredentials(emailRaw, password, ip);
+    const { token, csrfToken, session } = await this.newSession(user.id, ip, userAgent, this.cfg.SESSION_TTL_HOURS);
+    await this.audit.log({ userId: user.id, userEmail: user.email, action: 'auth.login', entity: 'Session', entityId: session.id, ip });
+    return { token, expiresAt: session.expiresAt, user: await this.toAuthUser(user, session.id, csrfToken) };
+  }
+
+  /**
+   * Проверка почты и пароля (без сессии): те же правила, что при входе на сайт — блокировка после неудачных попыток,
+   * журнал, слабый пароль → обязательная смена. Используется и для привязки Telegram из мини-приложения.
+   */
+  async verifyCredentials(emailRaw: string, password: string, ip: string | null) {
     const email = emailRaw.trim().toLowerCase();
     const user = await this.prisma.user.findUnique({ where: { email }, include: { customRole: true } });
     if (!user || !user.isActive) {
@@ -92,9 +103,7 @@ export class AuthService implements OnApplicationBootstrap {
     if (weak) await this.audit.log({ userId: user.id, userEmail: email, action: 'auth.weak_password', entity: 'User', entityId: user.id, ip });
     await this.prisma.user.update({ where: { id: user.id }, data: { failedLogins: 0, lockedUntil: null, ...(weak ? { mustChangePassword: true } : {}) } });
     if (weak) user.mustChangePassword = true;
-    const { token, csrfToken, session } = await this.newSession(user.id, ip, userAgent, this.cfg.SESSION_TTL_HOURS);
-    await this.audit.log({ userId: user.id, userEmail: email, action: 'auth.login', entity: 'Session', entityId: session.id, ip });
-    return { token, expiresAt: session.expiresAt, user: await this.toAuthUser(user, session.id, csrfToken) };
+    return user;
   }
 
   private async newSession(userId: string, ip: string | null, userAgent: string | null, hours: number) {
@@ -139,7 +148,7 @@ export class AuthService implements OnApplicationBootstrap {
     const u = await this.prisma.user.findUnique({ where: { id: userId }, include: { customRole: true } });
     if (!u || !u.isActive) return null;
     const permissions = u.customRole ? PERMISSIONS.filter((p) => u.customRole!.permissions.includes(p) && !NON_ASSIGNABLE_PERMISSIONS.includes(p)) : await this.rolePermissions(u.role as Role);
-    return { id: u.id, email: u.email, name: u.name, permissions };
+    return { id: u.id, email: u.email, name: u.name, role: u.role as Role, permissions };
   }
 
   private async toAuthUser(u: { id: string; email: string; name: string; role: string; customRole?: { id: string; name: string; permissions: string[] } | null; mustChangePassword: boolean }, sessionId: string, csrfToken: string): Promise<AuthUser> {
@@ -170,6 +179,19 @@ export class AuthService implements OnApplicationBootstrap {
       this.prisma.session.updateMany({ where: { userId: u.id, id: { not: user.sessionId }, revokedAt: null }, data: { revokedAt: new Date() } }),
     ]);
     await this.audit.log({ userId: u.id, userEmail: u.email, action: 'auth.password_changed', entity: 'User', entityId: u.id, ip });
+  }
+
+  /**
+   * Пароль для сайта у сотрудника, зарегистрированного через Telegram: задаётся один раз в мини-приложении (текущего пароля
+   * у него нет — его никто не знает). Дальше пароль меняется обычным способом, с текущим паролем.
+   */
+  async setFirstSitePassword(user: AuthUser, next: string, ip: string | null) {
+    const u = await this.prisma.user.findUniqueOrThrow({ where: { id: user.id } });
+    if (u.sitePasswordSet) throw new ForbiddenException('Пароль для сайта уже задан — сменить его можно на сайте (нужен текущий пароль)');
+    checkPasswordPolicy(next, u.email);
+    const r = await this.prisma.user.updateMany({ where: { id: u.id, sitePasswordSet: false }, data: { passwordHash: await this.hashPassword(next), sitePasswordSet: true, mustChangePassword: false } });
+    if (r.count !== 1) throw new ForbiddenException('Пароль для сайта уже задан');
+    await this.audit.log({ userId: u.id, userEmail: u.email, action: 'auth.site_password_set', entity: 'User', entityId: u.id, meta: { via: 'telegram-mini-app' }, ip });
   }
 
   async purgeExpired() {
