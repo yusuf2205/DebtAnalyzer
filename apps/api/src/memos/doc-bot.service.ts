@@ -21,7 +21,7 @@ type Button = { text: string; callback_data: string };
 
 /** Черновик в диалоге: найденные договоры, выбранный договор, данные из файла, ожидание своего ввода. */
 interface ChatState {
-  step: 'idle' | 'find' | 'pick' | 'choose' | 'custom' | 'notfound' | 'c_project' | 'c_exec' | 'plan' | 'plan_date' | 'p_name' | 'p_phone' | 'p_start';
+  step: 'idle' | 'find' | 'exec_set' | 'pick' | 'choose' | 'custom' | 'notfound' | 'c_project' | 'c_exec' | 'plan' | 'plan_date' | 'p_name' | 'p_phone' | 'p_start';
   /** Выбор суммы, отложенный до заполнения данных сотрудника (ФИО, телефон, номер записки) */
   pendingChoice?: MemoChoice | null;
   candidates?: string[];
@@ -42,6 +42,8 @@ interface ChatState {
   /** Создание договора: ответ про «№ Заказа/Проект» и варианты «Исполнителя» */
   pendingProject?: string | null;
   execList?: string[];
+  /** «Исполнитель» подставлен из запомненного, без вопроса */
+  execAuto?: boolean;
   /** Срок оплаты по записке: что планировать и предложенные недели */
   planFor?: { contractId: string; amount: string; currency: string; memoNumber: string } | null;
   planWeeks?: { year: number; month: number; week: number }[];
@@ -60,6 +62,7 @@ const HELP = [
   '/week — что запланировано к оплате на эту неделю (/week next — на следующую)',
   '/memos — мои последние служебные записки и их статус',
   '/me — мои ФИО, телефон и номер записок',
+  '/exec — сменить «Исполнителя», которого я ставлю в новые договоры',
   '/cancel — отменить текущее действие',
 ].join('\n');
 
@@ -70,6 +73,7 @@ export const BOT_COMMANDS = [
   { command: 'week', description: 'Платежи по плану на эту неделю' },
   { command: 'memos', description: 'Мои служебные записки' },
   { command: 'me', description: 'Мои ФИО, телефон, номер записок' },
+  { command: 'exec', description: 'Сменить «Исполнителя» для новых договоров' },
   { command: 'cancel', description: 'Отменить текущее действие' },
   { command: 'help', description: 'Что умеет бот' },
 ];
@@ -290,6 +294,8 @@ export class DocBotService {
       if (st.step === 'plan_date') return this.send(chatId, 'Напишите дату оплаты, например 25.12.2026, или нажмите «Не планировать».');
     }
     if (text === '/me') return this.askProfile(chatId, user.id, { step: 'idle' }, true);
+    if (/^\/exec(?:@\w+)?$/i.test(text)) return this.askExecDefault(chatId, user.id);
+    if (st.step === 'exec_set' && !text.startsWith('/')) return this.setExecDefault(chatId, user.id, text);
     if (st.step === 'p_name' || st.step === 'p_phone' || st.step === 'p_start') {
       if (text.startsWith('/')) { await this.setState(chatId, { step: 'idle' }); return this.send(chatId, HELP); }
       return this.onProfileAnswer(chatId, user, st, text);
@@ -369,6 +375,11 @@ export class DocBotService {
   /** Перед созданием договора — «Исполнитель» (ответственный; колонка «Исполнитель» в Google Таблице). */
   private async askExecutor(chatId: number, userId: string, st: ChatState, project: string | null) {
     const ch = await this.memos.executorChoices(userId);
+    // Один раз спросили — дальше не спрашиваем: ставим запомненного (сменить — /exec)
+    if (ch.remembered) {
+      const user = await this.auth.userWithPermissions(userId);
+      if (user) return this.createFromFile(chatId, user, { ...st, execAuto: true }, project, ch.remembered);
+    }
     await this.setState(chatId, { ...st, step: 'c_exec', pendingProject: project?.trim().slice(0, 300) || null, execList: ch.list });
     const buttons: Button[][] = ch.list.map((n, i) => [{ text: `${n === ch.suggested ? '✅ ' : ''}${n.slice(0, 40)}`, callback_data: `exe:${i}` }]);
     buttons.push([{ text: 'Пропустить', callback_data: 'nexe' }], [{ text: '✖ Отмена', callback_data: 'cancel' }]);
@@ -382,8 +393,25 @@ export class DocBotService {
     const exec = executor?.trim().slice(0, 100) || null;
     if (exec) await this.memos.rememberExecutor(user.id, exec);
     const c = await this.memos.createContractFromExtract({ ...st.extracted!, orderNo }, user.id, user.email, st.supplierHint, exec);
-    await this.send(chatId, `${st.extracted!.specNo ? '' : 'Договор №'}${shownContractNo(c.number)} — создан в реестре${orderNo ? `, заказ/проект: ${orderNo}` : ''}${exec ? `, исполнитель: ${exec}` : ''}. Он появится и в Google Таблице — новой строкой после последнего договора.`);
-    return this.choose(chatId, { ...st, step: 'idle', contractId: c.id, supplierHint: null, pendingProject: null, execList: undefined }, user.id);
+    await this.send(chatId, `${st.extracted!.specNo ? '' : 'Договор №'}${shownContractNo(c.number)} — создан в реестре${orderNo ? `, заказ/проект: ${orderNo}` : ''}${exec ? `, исполнитель: ${exec}${st.execAuto ? ' (как в прошлый раз; сменить — /exec)' : ' (запомнил — дальше спрашивать не буду; сменить — /exec)'}` : ''}. Он появится и в Google Таблице — новой строкой после последнего договора.`);
+    return this.choose(chatId, { ...st, step: 'idle', contractId: c.id, supplierHint: null, pendingProject: null, execList: undefined, execAuto: undefined }, user.id);
+  }
+
+  /** /exec — сменить запомненного «Исполнителя». */
+  private async askExecDefault(chatId: number, userId: string) {
+    const ch = await this.memos.executorChoices(userId);
+    await this.setState(chatId, { step: 'exec_set', execList: ch.list });
+    const buttons: Button[][] = ch.list.map((n, i) => [{ text: `${n === ch.remembered ? '✅ ' : ''}${n.slice(0, 40)}`, callback_data: `exs:${i}` }]);
+    buttons.push([{ text: '✖ Отмена', callback_data: 'cancel' }]);
+    return this.send(chatId, `Кого ставить «Исполнителем» в новые договоры? Выберите или напишите имя.${ch.remembered ? ` Сейчас: ${ch.remembered}.` : ''}`, buttons);
+  }
+
+  private async setExecDefault(chatId: number, userId: string, name: string) {
+    const n = name.trim().slice(0, 100);
+    if (!n) return this.send(chatId, 'Напишите имя.');
+    await this.memos.rememberExecutor(userId, n);
+    await this.setState(chatId, { step: 'idle' });
+    return this.send(chatId, `Запомнил: «Исполнитель» в новых договорах — ${n}.`);
   }
 
   private async bounds(): Promise<WeekBounds> {
@@ -464,6 +492,10 @@ export class DocBotService {
       const name = st.execList?.[Number(data.slice(4))];
       if (!name) return this.send(chatId, 'Список устарел — напишите имя исполнителя сообщением.');
       return this.createFromFile(chatId, user, st, st.pendingProject ?? null, name);
+    }
+    if (data.startsWith('exs:') && st.step === 'exec_set') {
+      const n = st.execList?.[Number(data.slice(4))];
+      if (n) return this.setExecDefault(chatId, user.id, n);
     }
     if (data === 'nexe' && st.step === 'c_exec' && st.extracted) return this.createFromFile(chatId, user, st, st.pendingProject ?? null, null);
     if (data.startsWith('plan:') && (st.step === 'plan' || st.step === 'plan_date') && st.planFor) {

@@ -768,7 +768,7 @@ describe('бот документов', () => {
     const c = await prisma.contract.findFirstOrThrow({ where: { number: { startsWith: 'Договор №TB-77' }, status: 'ACTIVE' }, include: { supplier: true } });
     expect(c.project).toBe('Завод учун');
     expect(c.executor).toBe('Юсуф');
-    expect(texts().join('\n')).toMatch(/создан в реестре, заказ\/проект: Завод учун, исполнитель: Юсуф/);
+    expect(texts().join('\n')).toMatch(/создан в реестре, заказ\/проект: Завод учун, исполнитель: Юсуф \(запомнил — дальше спрашивать не буду; сменить — \/exec\)/);
     expect(c.supplier).toMatchObject({ taxId: '399000111' });
     expect(c.amount.toFixed(2)).toBe('100000000.00');
     expect(texts().at(-1)).toMatch(/Сколько оплачиваем/);
@@ -783,8 +783,18 @@ describe('бот документов', () => {
     const plan = await prisma.planEntry.findFirstOrThrow({ where: { contractId: c.id, year: 2026, month: 12, week: 4 } });
     expect(plan.amount.toFixed(2)).toBe('30000000.00');
     expect(plan.note).toMatch(/Служебная записка /);
-    // В следующий раз «Юсуф» предлагается первым (запомнен)
-    expect((await app.get(MemosServiceRef()).executorChoices(mgr.id)).suggested).toBe('Юсуф');
+    // Запомнен: в следующий раз бот не спрашивает. Сменить — /exec (кнопкой или своим именем)
+    expect((await app.get(MemosServiceRef()).executorChoices(mgr.id)).remembered).toBe('Юсуф');
+    await bot.handle(msg({ text: '/exec' }));
+    const ex = calls.filter((x) => x.method === 'sendMessage').at(-1)!.body;
+    expect(ex.text).toMatch(/Кого ставить «Исполнителем» в новые договоры\? Выберите или напишите имя\. Сейчас: Юсуф\./);
+    expect(ex.reply_markup.inline_keyboard[0][0]).toEqual({ text: '✅ Юсуф', callback_data: 'exs:0' });
+    await bot.handle(msg({ text: 'Тест Тестович' }));
+    expect(texts().at(-1)).toBe('Запомнил: «Исполнитель» в новых договорах — Тест Тестович.');
+    await bot.handle(msg({ text: '/exec' }));
+    await bot.handle({ update_id: 7, callback_query: { id: 'q7', from: { id: chat }, data: 'exs:0', message: { message_id: 7, chat: { id: chat, type: 'private' } } } });
+    expect(texts().at(-1)).toBe('Запомнил: «Исполнитель» в новых договорах — Тест Тестович.');
+    await app.get(MemosServiceRef()).rememberExecutor(mgr.id, 'Юсуф');
   });
   const asDocx = async (...lines: string[]) => {
     const zip = new JSZip();
@@ -824,10 +834,12 @@ describe('бот документов', () => {
     await press('newc');
     expect(texts().at(-1)).toMatch(new RegExp(`Какой «№ Заказа/Проект» указать для спецификации №30 к договору №${no}\\?`));
     await press('nproj');
-    expect(texts().at(-1)).toMatch(new RegExp(`Кто «Исполнитель» \\(ответственный\\) по спецификации №30\\?`));
-    await press('nexe');
+    // «Исполнителя» больше не спрашивает: запомнен с прошлого раза
+    expect(texts().join('\n')).toMatch(/создан в реестре, исполнитель: Юсуф \(как в прошлый раз; сменить — \/exec\)/);
+    expect(texts().join('\n')).not.toMatch(/по спецификации №30\? Выберите или напишите имя/);
     const c = await prisma.contract.findFirstOrThrow({ where: { number: `Спецификация №30 от 11.12.2026 к договору №${no} от 09.06.2026` } });
     expect(c.supplierId).toBe(sup.body.id);
+    expect(c.executor).toBe('Юсуф');
     expect(c.contractDate?.toISOString().slice(0, 10)).toBe('2026-12-11');
     expect(c.amount.toFixed(2)).toBe('1290240.00');
     expect(texts().at(-1)).toMatch(/Сколько оплачиваем/);
@@ -895,7 +907,7 @@ describe('бот документов', () => {
     const a = await contract(`FIND-${tag}-1`, '1000', '400', '301000111');
     const b = await contract(`FIND-${tag}-2`, '2000', '2000');
     await prisma.contract.update({ where: { id: a }, data: { goods: `Арматура ${tag}` } });
-    expect(BOT_COMMANDS.map((c) => c.command)).toEqual(['find', 'debt', 'week', 'memos', 'me', 'cancel', 'help']);
+    expect(BOT_COMMANDS.map((c) => c.command)).toEqual(['find', 'debt', 'week', 'memos', 'me', 'exec', 'cancel', 'help']);
 
     calls.length = 0;
     await bot.handle(msg({ text: `/find FIND-${tag}` }));

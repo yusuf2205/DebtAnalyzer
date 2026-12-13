@@ -264,7 +264,7 @@ export class MemosService {
    * Варианты для «Исполнителя»: имена из реестра (чаще встречающиеся — первыми). Предлагаемый — тот, кого этот
    * сотрудник выбирал в прошлый раз, иначе имя из реестра, которое есть в его ФИО («Юсуф» в «Адилов Юсуф»).
    */
-  async executorChoices(userId: string): Promise<{ suggested: string | null; list: string[] }> {
+  async executorChoices(userId: string): Promise<{ suggested: string | null; remembered: string | null; list: string[] }> {
     const rows = await this.prisma.contract.groupBy({ by: ['executor'], where: { status: 'ACTIVE', executor: { not: null } }, _count: { _all: true } });
     const list = rows.filter((r) => r.executor && r.executor.trim()).sort((a, b) => b._count._all - a._count._all).map((r) => r.executor!.trim());
     const mem = ((await this.prisma.appSetting.findUnique({ where: { key: 'docBotExecutor' } }))?.value as Record<string, string> | null)?.[userId] ?? null;
@@ -275,7 +275,7 @@ export class MemosService {
       suggested = list.find((e) => words.includes(e.toLowerCase().split(/\s+/)[0]!)) ?? null;
     }
     const top = [...new Set([...(suggested ? [suggested] : []), ...list])].slice(0, 8);
-    return { suggested, list: top };
+    return { suggested, remembered: mem, list: top };
   }
 
   async rememberExecutor(userId: string, name: string) {
