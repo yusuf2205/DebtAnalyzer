@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { api, loginAs } from '../helpers';
+import { api, loginAs, answerDialogs } from '../helpers';
 
 async function contractId(page: import('@playwright/test').Page, q: string) {
   return (await (await api(page)).get(`/contracts?q=${q}`)).items[0].id as string;
@@ -48,7 +48,7 @@ test.describe('Платежи: создание → подтверждение �
     const id = await contractId(fin.page, 'E2E-001');
     const pay = (await fa.get(`/payments?contractId=${id}`)).items[0];
     await fin.page.goto(`/payments/${pay.id}`);
-    fin.page.once('dialog', (d) => d.accept('ошибочный платёж (E2E)'));
+    await answerDialogs(fin.page, 'ошибочный платёж (E2E)', { once: true });
     await fin.page.getByRole('button', { name: 'Сторнировать' }).click();
     await expect(fin.page.getByText('сторнирован', { exact: false }).first()).toBeVisible();
     expect(await fa.get(`/contracts/${id}`)).toMatchObject({ debt: '8000.00', newPaid: '0.00' });

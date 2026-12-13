@@ -2,6 +2,7 @@
 import Link from 'next/link';
 import { useCallback, useEffect, useState } from 'react';
 import { api } from './api';
+import { confirmDialog } from '@/lib/dialogs';
 
 type Ops = {
   drive: { enabled: boolean; keepDays: number; folderId?: string | null; folderOwner?: string | null; lastAt?: string | null; lastOk?: boolean | null; lastDetail?: string | null; files: number; googleEmail: string | null; available: boolean };
@@ -69,7 +70,7 @@ export function OpsPanel() {
             <span className="muted text-xs">версия: {u.state.current?.slice(0, 7) ?? '—'}{u.state.available && u.state.available !== u.state.current ? ` → доступна ${u.state.available.slice(0, 7)}` : ''} · проверено {when(u.state.at)}</span>
           </div>
           {u.request ? <p className="text-sm b-warn">Заявка на обновление принята ({when(u.request.at)}, {u.request.byEmail}) — NAS начнёт в течение 5 минут.</p>
-            : <button className="btn" disabled={!!busy || u.state.status === 'running'} onClick={() => window.confirm('Обновить приложение до последней проверенной версии? Перед обновлением делается резервная копия; работа прервётся на 1–2 минуты.') && run('upd', async () => { await api('POST', '/system/update'); return 'Заявка принята'; })}>Обновить</button>}
+            : <button className="btn" disabled={!!busy || u.state.status === 'running'} onClick={async () => await confirmDialog('Обновить приложение до последней проверенной версии? Перед обновлением делается резервная копия; работа прервётся на 1–2 минуты.') && run('upd', async () => { await api('POST', '/system/update'); return 'Заявка принята'; })}>Обновить</button>}
         </>)}
       </section>
       {msg && <p className="text-sm b-ok">{msg}</p>}

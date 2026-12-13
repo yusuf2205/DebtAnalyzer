@@ -1,6 +1,6 @@
 import ExcelJS from 'exceljs';
 import { expect, test } from '@playwright/test';
-import { api, loginAs } from '../helpers';
+import { api, loginAs, answerDialogs } from '../helpers';
 
 const today = new Date().toISOString().slice(0, 10);
 const uniq = () => Math.random().toString(36).slice(2, 8);
@@ -32,7 +32,7 @@ test.describe('Заявки на оплату, сверка с банком, з�
     await m.ctx.close();
 
     const f = await loginAs(browser, 'finance');
-    f.page.on('dialog', (d) => d.accept(d.type() === 'prompt' ? 'п/п 15' : undefined));
+    await answerDialogs(f.page, 'п/п 15');
     await f.page.goto('/payment-requests');
     const r2 = f.page.getByRole('listitem').filter({ hasText: no });
     await r2.getByRole('button', { name: 'Согласовать' }).click();
@@ -45,7 +45,7 @@ test.describe('Заявки на оплату, сверка с банком, з�
 
   test('выписка банка: списание без учёта → «Создать платёж»; закрытие месяца видно на «Платежах»', async ({ browser }) => {
     const f = await loginAs(browser, 'finance');
-    f.page.on('dialog', (d) => d.accept(d.type() === 'prompt' ? 'налог' : undefined));
+    await answerDialogs(f.page, 'налог');
     const sup = `E2E-BANK ${uniq()} MCHJ`, no = `B-${uniq()}`;
     const m = await loginAs(browser, 'manager');
     await contract(m.page, sup, no);

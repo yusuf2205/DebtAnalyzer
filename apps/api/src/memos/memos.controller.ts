@@ -89,7 +89,7 @@ export class MemosController {
     let target: string | null = contractId ?? null;
     let candidates: Awaited<ReturnType<MemosService['findContracts']>> = [];
     if (!target) {
-      candidates = await this.memos.findContracts({ number: ex.contractNumber, inn: ex.supplierInn, inns: ex.supplierInns, supplierName: ex.supplierName });
+      candidates = await this.memos.findContracts({ number: ex.contractNumber, inn: ex.supplierInn, inns: ex.supplierInns, supplierName: ex.supplierName, specNo: ex.specNo, specDate: ex.specDate, date: ex.contractDate });
       if (candidates.length === 1 && candidates[0]!.sure) target = candidates[0]!.id;
     }
     if (target) return { ...common, ...(await this.attach(u, target, r.file, ex, ip)), token: null, candidates: [] };

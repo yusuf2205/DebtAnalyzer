@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { api, loginAs } from '../helpers';
+import { api, loginAs, answerDialogs } from '../helpers';
 
 test.describe('Настраиваемые роли', () => {
   test('SUPER_ADMIN создаёт роль галочками, назначает пользователю; права действуют в меню и на сервере; правки — сразу', async ({ browser }) => {
@@ -74,7 +74,7 @@ test.describe('Настраиваемые роли', () => {
     await expect(page.getByRole('complementary').getByRole('link', { name: 'Договоры' })).toBeVisible();
 
     // 5. Роль с пользователями удалить нельзя
-    admin.page.once('dialog', (d) => d.accept());
+    await answerDialogs(admin.page, undefined, { once: true });
     await admin.page.getByRole('button', { name: 'Удалить роль' }).click();
     await expect(admin.page.locator('p[role=alert]')).toContainText('назначена пользователям');
 

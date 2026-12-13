@@ -4,6 +4,7 @@ import { PERMISSIONS, PERMISSION_GROUPS, PERMISSION_REQUIRES, withRequirements, 
 import { api } from '@/lib/api';
 import { GROUPS, NAV } from '@/lib/nav';
 import { useSession } from '@/lib/session';
+import { confirmDialog } from '@/lib/dialogs';
 
 type Builtin = { key: string; label: string; permissions: Permission[]; defaults: Permission[]; editable: boolean; customized: boolean; userCount: number; hiddenNav: string[] };
 type Custom = { id: string; name: string; description: string | null; permissions: Permission[]; userCount: number; hiddenNav: string[] };
@@ -67,13 +68,13 @@ export default function RolesPage() {
     } catch (e) { setError((e as Error).message); } finally { setBusy(false); }
   };
   const resetBuiltin = async () => {
-    if (sel.kind !== 'builtin' || !confirm('Вернуть роли стандартные права?')) return;
+    if (sel.kind !== 'builtin' || !await confirmDialog('Вернуть роли стандартные права?')) return;
     setBusy(true); setError(''); setNotice('');
     try { const r = await api<{ permissions: Permission[] }>('DELETE', `/roles/builtin/${sel.key}`); setPerms(new Set(r.permissions.filter((p) => ASSIGNABLE.includes(p)))); setNotice('Стандартные права возвращены.'); await load(); }
     catch (e) { setError((e as Error).message); } finally { setBusy(false); }
   };
   const remove = async () => {
-    if (sel.kind !== 'custom' || !confirm(`Удалить роль «${name}»?`)) return;
+    if (sel.kind !== 'custom' || !await confirmDialog(`Удалить роль «${name}»?`)) return;
     setBusy(true); setError('');
     try { await api('DELETE', `/roles/${sel.id}`); select({ kind: 'new' }); await load(); setNotice('Роль удалена.'); }
     catch (e) { setError((e as Error).message); } finally { setBusy(false); }

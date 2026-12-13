@@ -5,6 +5,7 @@ import { ROLE_LABELS, type Role } from '@pf/shared';
 import { useLiveRefresh } from '@/lib/live';
 import { api } from '@/lib/api';
 import { useSession } from '@/lib/session';
+import { promptDialog } from '@/lib/dialogs';
 
 type RolesList = { builtin: { key: Role; label: string }[]; custom: { id: string; name: string; permissions: string[] }[] };
 /** Значение выпадающего списка: встроенная роль — её ключ; настраиваемая — «custom:<id>». */
@@ -56,7 +57,7 @@ export default function UsersPage() {
               {u.lockedUntil && new Date(u.lockedUntil) > new Date() && <span className="badge b-err ml-1" title="5 неверных паролей подряд">заблокирован до {new Date(u.lockedUntil).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })}</span>}</td>
             <td className="whitespace-nowrap">{manage && u.id !== me?.id && (u.role !== 'SUPER_ADMIN' || isSuper) && <>
               <button className="btn" onClick={() => act(() => api('PATCH', `/users/${u.id}`, { isActive: !u.isActive }))}>{u.isActive ? 'Отключить' : 'Включить'}</button>
-              <button className="btn ml-1" onClick={() => { const pw = window.prompt(`Временный пароль для ${u.email} (от 8 символов). Пользователь сменит его при входе; все его сеансы будут закрыты, блокировка снята.`); if (pw) act(() => api('POST', `/users/${u.id}/reset-password`, { password: pw })); }}>Сбросить пароль</button>
+              <button className="btn ml-1" onClick={async () => { const pw = await promptDialog(`Временный пароль для ${u.email} (от 8 символов). Пользователь сменит его при входе; все его сеансы будут закрыты, блокировка снята.`); if (pw) act(() => api('POST', `/users/${u.id}/reset-password`, { password: pw })); }}>Сбросить пароль</button>
             </>}</td></tr>))}</tbody></table></div>
       {manage && (
         <form className="panel p-4 grid sm:grid-cols-2 md:grid-cols-5 gap-3 items-end" onSubmit={(e: FormEvent) => { e.preventDefault(); act(async () => { await api('POST', '/users', { email: f.email, name: f.name, password: f.password, ...roleBody(f.role) }); setF({ email: '', name: '', role: 'VIEWER', password: '' }); }); }}>

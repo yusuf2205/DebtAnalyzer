@@ -12,7 +12,7 @@ import { loadConfig } from '../config';
 import { PrismaService } from '../prisma/prisma.service';
 import { storeBuffer } from '../common/documents';
 import { extractContract, type Extracted, type ExtractResult, type FileKind } from './contract-extract';
-import { amountInWords, checkMemoName, checkPhone, contractNoKeys, DEFAULT_TEMPLATE, parseMemoStart, shownContractNo, type MemoProfile, fmtAmount, fmtDateRu, memoNote, normContractNo, parseCustom, STAGES, suggest, type MemoTemplate, type PaymentTerm, type Stage, type Suggestion } from './memo-format';
+import { amountInWords, checkMemoName, checkPhone, contractNoKeys, DEFAULT_TEMPLATE, parseMemoStart, shownContractNo, type MemoProfile, fmtAmount, fmtDateRu, memoNote, normContractNo, parseCustom, STAGES, suggest, type MemoTemplate, type PaymentTerm, type Stage, type Suggestion, numberHasDate, splitSupplierInn, specOf } from './memo-format';
 import { renderMemoPdf, type MemoRow } from './memo-pdf';
 import { GoogleClient } from '../google/google-client.service';
 import { DriveDocsService } from '../system/drive-docs.service';
@@ -34,6 +34,9 @@ const AMOUNT_TITLE: Record<string, string> = { UZS: 'Сумма оплаты в 
 const CUR_SHORT: Record<string, string> = { UZS: 'сум', USD: 'USD', EUR: 'EUR', RUB: 'руб.' };
 const contractInclude = { supplier: { select: { id: true, name: true, taxId: true } } } satisfies Prisma.ContractInclude;
 type ContractFull = Prisma.ContractGetPayload<{ include: typeof contractInclude }>;
+/** Что известно о файле для поиска в реестре. */
+export type FileQuery = { number?: string | null; inn?: string | null; inns?: string[]; supplierName?: string | null; specNo?: string | null; specDate?: string | null; date?: string | null };
+type Hit = ContractFull & { sure: boolean };
 export type MemoChoice = { option: 'term' | 'rest' } | { custom: string };
 export type StoredFile = { filename: string; mime: string; size: number; sha256: string; path: string };
 /** Какие файлы читаются как договор (текст PDF, Word, фото/скан через ИИ). */
@@ -194,18 +197,35 @@ export class MemosService {
   }
 
   /** Поиск договоров по номеру (и, если указан, по ИНН или названию поставщика). Только действующие. */
-  async findContracts(q: { number?: string | null; inn?: string | null; inns?: string[]; supplierName?: string | null }) {
+  async findContracts(q: FileQuery) {
+    return (await this.matchFile(q)).hits;
+  }
+
+  /**
+   * Договоры реестра для файла: номер, поставщик, спецификация, прошлые выборы пользователей.
+   * - Спецификация: у договора 131 в реестре строки «Спецификация №10…№26» — файл «Спецификация №30 к договору №131» берёт только №30;
+   *   если такой нет — это новая спецификация (newSpec), а не выбор из 17 чужих.
+   * - Память: если раньше для такого же файла (номер + спецификация + поставщик) выбрали договор вручную — он находится сразу.
+   */
+  async matchFile(q: FileQuery): Promise<{ hits: Hit[]; newSpec: { specs: string[]; supplierId: string | null } | null; remembered: boolean }> {
     const key = normContractNo(q.number);
-    if (!key) return [];
-    const all = await this.prisma.contract.findMany({ where: { status: 'ACTIVE', number: { not: null } }, include: contractInclude });
+    if (!key) return { hits: [], newSpec: null, remembered: false };
+    const mem = await this.recall(q);
+    if (mem) {
+      const c = await this.prisma.contract.findFirst({ where: { id: mem, status: 'ACTIVE' }, include: contractInclude });
+      if (c) return { hits: [{ ...c, sure: true }], newSpec: null, remembered: true };
+    }
+    const all = await this.prisma.contract.findMany({ where: { status: 'ACTIVE', number: { not: null } }, include: { supplier: { select: { id: true, name: true, taxId: true, aliases: { select: { alias: true } } } } } });
     const inns = new Set([q.inn, ...(q.inns ?? [])].filter(Boolean) as string[]);
     const nameKey = q.supplierName ? supplierMatchKey(q.supplierName) : '';
-    // Поставщик из файла: true — тот же, false — другой, null — сравнить не с чем
+    // Поставщик из файла: true — тот же, false — другой, null — сравнить не с чем. Названия, выученные из прошлых выборов (псевдонимы), тоже считаются.
     const sameSupplier = (c: (typeof all)[number]): boolean | null => {
       if (inns.size && c.supplier.taxId) return inns.has(c.supplier.taxId);
       if (nameKey.length >= 4) {
-        const s = supplierMatchKey(c.supplier.name);
-        return s.length >= 4 && (s.includes(nameKey) || nameKey.includes(s));
+        return [c.supplier.name, ...c.supplier.aliases.map((a) => a.alias)].some((n) => {
+          const s = supplierMatchKey(n);
+          return s.length >= 4 && (s.includes(nameKey) || nameKey.includes(s));
+        });
       }
       return null;
     };
@@ -220,15 +240,92 @@ export class MemosService {
       const bySupplier = hits.filter((c) => sameSupplier(c) === true);
       if (bySupplier.length) hits = bySupplier;
     }
-    return hits.slice(0, 8);
+    // Спецификация: сравниваем номер (и дату, если есть в обоих) со строками-спецификациями реестра
+    let newSpec: { specs: string[]; supplierId: string | null } | null = null;
+    const spec = q.specNo?.trim().toLowerCase();
+    if (spec) {
+      const withSpec = hits.filter((c) => specOf(c.number));
+      if (withSpec.length) {
+        const same = withSpec.filter((c) => specOf(c.number)!.no === spec);
+        if (same.length) {
+          const dateOf = (c: (typeof all)[number]) => specOf(c.number)!.date ?? (c.contractDate ? c.contractDate.toISOString().slice(0, 10) : null);
+          hits = same.map((c) => ({ ...c, sure: c.sure && (!q.specDate || !dateOf(c) || dateOf(c) === q.specDate) }));
+        } else {
+          const own = withSpec.filter((c) => c.sure);
+          newSpec = { specs: [...new Set(withSpec.map((c) => specOf(c.number)!.no))].sort((a, b) => parseInt(a) - parseInt(b)), supplierId: own[0]?.supplier.id ?? null };
+          hits = [];
+        }
+      }
+    }
+    return { hits: hits.slice(0, 8).map(({ supplier: { aliases: _a, ...supplier }, ...c }) => ({ ...c, supplier })), newSpec, remembered: false };
+  }
+
+  // ───────── Самообучение бота: что пользователь выбрал вручную, запоминается ─────────
+
+  private memKey(q: FileQuery) {
+    const who = q.inn || (q.supplierName ? supplierMatchKey(q.supplierName) : '');
+    const no = normContractNo(q.number);
+    return no && who ? `${no}|${q.specNo?.toLowerCase() ?? ''}|${q.date ?? ''}|${who}` : null;
+  }
+  private async recall(q: FileQuery): Promise<string | null> {
+    const k = this.memKey(q);
+    if (!k) return null;
+    const m = (await this.prisma.appSetting.findUnique({ where: { key: 'docBotMemory' } }))?.value as Record<string, string> | null;
+    return m?.[k] ?? null;
+  }
+
+  /**
+   * Запоминает выбор пользователя для файла: (1) номер + спецификация + поставщик из файла → договор — в следующий раз без вопросов;
+   * (2) ИНН из файла — поставщику, у которого ИНН ещё нет (если он не занят другим); (3) название поставщика из файла — как псевдоним.
+   * Возвращает строки «что выучил» для ответа пользователю.
+   */
+  async learn(contractId: string, ex: Extracted, userId: string, userEmail: string, manual: boolean): Promise<string[]> {
+    const c = await this.prisma.contract.findUnique({ where: { id: contractId }, include: { supplier: { include: { aliases: true } } } });
+    if (!c) return [];
+    const out: string[] = [];
+    const q: FileQuery = { number: ex.contractNumber, inn: ex.supplierInn, supplierName: ex.supplierName, specNo: ex.specNo, date: ex.contractDate };
+    // (1) Выбор вручную (из списка или номером) — запоминаем соответствие «такой файл → этот договор»
+    const k = manual ? this.memKey(q) : null;
+    if (k) {
+      const row = await this.prisma.appSetting.findUnique({ where: { key: 'docBotMemory' } });
+      const m = { ...((row?.value as Record<string, string> | null) ?? {}) };
+      if (m[k] !== contractId) {
+        m[k] = contractId;
+        const ks = Object.keys(m);
+        for (const old of ks.slice(0, Math.max(0, ks.length - 3000))) delete m[old]; // не растёт бесконечно
+        await this.prisma.appSetting.upsert({ where: { key: 'docBotMemory' }, create: { key: 'docBotMemory', value: m }, update: { value: m } });
+      }
+    }
+    // (2) ИНН
+    if (ex.supplierInn && !c.supplier.taxId && /^\d{9}$/.test(ex.supplierInn)) {
+      const busy = await this.prisma.supplier.findFirst({ where: { taxId: ex.supplierInn, id: { not: c.supplierId } }, select: { id: true } });
+      if (!busy) {
+        await this.prisma.supplier.update({ where: { id: c.supplierId }, data: { taxId: ex.supplierInn } });
+        await this.audit.log({ userId, userEmail, action: 'supplier.update', entity: 'Supplier', entityId: c.supplierId, before: { taxId: null }, after: { taxId: ex.supplierInn }, meta: { via: 'doc-bot-learn' } });
+        out.push(`ИНН ${ex.supplierInn} — поставщику ${c.supplier.name}`);
+      }
+    }
+    // (3) Название из файла как псевдоним поставщика (если ещё не узнаётся)
+    if (ex.supplierName) {
+      const k2 = supplierMatchKey(ex.supplierName);
+      const known = [c.supplier.name, ...c.supplier.aliases.map((a) => a.alias)].some((n) => { const s = supplierMatchKey(n); return s === k2 || (s.length >= 4 && k2.length >= 4 && (s.includes(k2) || k2.includes(s))); });
+      const exactKey = supplierExactKey(ex.supplierName);
+      if (!known && k2.length >= 3 && exactKey && !(await this.prisma.supplierAlias.findUnique({ where: { exactKey } }))) {
+        await this.prisma.supplierAlias.create({ data: { supplierId: c.supplierId, alias: ex.supplierName.slice(0, 300), exactKey, source: 'BOT' } });
+        out.push(`«${ex.supplierName}» — это ${c.supplier.name}`);
+      }
+    }
+    return out;
   }
 
   /** Находит или создаёт поставщика (по ИНН, затем по названию) и создаёт договор из данных файла. */
-  async createContractFromExtract(ex: Extracted, userId: string, userEmail: string) {
+  async createContractFromExtract(ex: Extracted, userId: string, userEmail: string, supplierId?: string | null) {
     if (!ex.contractNumber || !ex.supplierName || !ex.amount || !ex.currency) throw new BadRequestException('Не хватает данных: нужны номер, поставщик, сумма и валюта договора');
     const amount = money(ex.amount);
     if (amount.lte(0)) throw new BadRequestException('Сумма договора должна быть больше нуля');
-    let sup = ex.supplierInn ? await this.prisma.supplier.findFirst({ where: { taxId: ex.supplierInn, status: 'ACTIVE' } }) : null;
+    // Новая спецификация к договору, который уже есть в реестре, — тот же поставщик, что у прошлых спецификаций
+    let sup = supplierId ? await this.prisma.supplier.findFirst({ where: { id: supplierId, status: 'ACTIVE' } }) : null;
+    if (!sup && ex.supplierInn) sup = await this.prisma.supplier.findFirst({ where: { taxId: ex.supplierInn, status: 'ACTIVE' } });
     if (!sup) {
       const k = supplierMatchKey(ex.supplierName);
       const cands = await this.prisma.supplier.findMany({ where: { status: 'ACTIVE' }, include: { aliases: true } });
@@ -241,7 +338,9 @@ export class MemosService {
     const c = await this.prisma.contract.create({
       data: {
         // Номер — как в реестре: «Договор №230 от 11.12.2026» (если в файле только «230»)
-        supplierId: sup.id, number: fullContractNo(ex.contractNumber, ex.contractDate), contractDate: ex.contractDate && /^\d{4}-\d{2}-\d{2}$/.test(ex.contractDate) ? new Date(ex.contractDate) : null,
+        // Спецификация — как в реестре: «Спецификация №30 от 11.12.2026 к договору №131 от 09.06.2026», дата — дата спецификации
+        supplierId: sup.id, number: ex.specNo ? specContractNo(ex) : fullContractNo(ex.contractNumber, ex.contractDate),
+        contractDate: isoDate(ex.specNo ? ex.specDate : ex.contractDate) ? new Date((ex.specNo ? ex.specDate : ex.contractDate)!) : null,
         project: ex.orderNo, goods: ex.goods?.slice(0, 500) ?? null, amount: amount.toFixed(2), currency: ex.currency, openingPaid: '0',
         identityKey: `manual:${randomBytes(16).toString('hex')}`, paymentTerms: ex.paymentTerms.length ? (ex.paymentTerms as object[]) : undefined,
       },
@@ -392,11 +491,13 @@ export class MemosService {
     const mixed = currencies.size > 1;
     const printRows: MemoRow[] = rows.map((r) => {
       const c = r.contract;
-      const date = c.contractDate ? ` от ${fmtDateRu(c.contractDate.toISOString().slice(0, 10))}.` : '';
-      // ИНН (СТИР) поставщика: из реестра, иначе прочитанный из файла договора
-      const inn = c.supplier.taxId || ((r.extracted as { supplierInn?: string | null } | null)?.supplierInn ?? null);
+      const no = shownContractNo(c.number);
+      // дата — только если её нет в самом номере («ДОГ №871 от 12.12.2026», без повтора)
+      const date = c.contractDate && !numberHasDate(no) ? ` от ${fmtDateRu(c.contractDate.toISOString().slice(0, 10))}.` : '';
+      // ИНН (СТИР) поставщика: из реестра, иначе из названия или из файла договора — один раз, отдельной строкой
+      const sup = splitSupplierInn(c.supplier.name, c.supplier.taxId || ((r.extracted as { supplierInn?: string | null } | null)?.supplierInn ?? null));
       return {
-        contract: `ДОГ №${shownContractNo(c.number) || '—'}${date}`, supplier: `${c.supplier.name}${inn ? `\nИНН/СТИР: ${inn}` : ''}`,
+        contract: `ДОГ №${no || '—'}${date}`, supplier: `${sup.name}${sup.inn ? `\nИНН/СТИР: ${sup.inn}` : ''}`,
         orderNo: r.orderNo ?? '', amount: `${fmtAmount(r.amount.toString())}${mixed ? ` ${CUR_SHORT[r.currency] ?? r.currency}` : ''}`, note: r.note,
       };
     });
@@ -428,8 +529,8 @@ export class MemosService {
       const docs = await this.prisma.contractDocument.findMany({ where: { contractId: c.id, deletedAt: null }, orderBy: { createdAt: 'desc' }, select: { id: true, filename: true, driveFileId: true } });
       const doc = (r.documentId && docs.find((d) => d.id === r.documentId)) || null;
       out.push({
-        position: r.position, contractId: c.id, number: shownContractNo(c.number), contractDate: c.contractDate?.toISOString().slice(0, 10) ?? null,
-        supplier: c.supplier.name, inn: c.supplier.taxId || ((r.extracted as { supplierInn?: string | null } | null)?.supplierInn ?? null),
+        position: r.position, contractId: c.id, number: shownContractNo(c.number), contractDate: c.contractDate && !numberHasDate(shownContractNo(c.number)) ? c.contractDate.toISOString().slice(0, 10) : null,
+        ...(({ name, inn }) => ({ supplier: name, inn }))(splitSupplierInn(c.supplier.name, c.supplier.taxId || ((r.extracted as { supplierInn?: string | null } | null)?.supplierInn ?? null))),
         amount: r.amount.toString(), currency: r.currency, note: r.note, remaining: st.suggestion.remaining,
         requestStatus: r.requestId ? reqs.get(r.requestId) ?? null : null,
         documents: docs.length, file: doc ? { filename: doc.filename, driveUrl: doc.driveFileId ? DriveDocsService.url(doc.driveFileId) : null } : null,
@@ -487,6 +588,13 @@ export class MemosService {
 }
 
 /** «230» + 2026-12-11 → «Договор №230 от 11.12.2026»; номер, где уже есть слово «договор»/«спецификация»/«счёт», не меняется. */
+const isoDate = (d: string | null | undefined) => !!d && /^\d{4}-\d{2}-\d{2}$/.test(d);
+const ruDate = (d: string | null | undefined) => (d && isoDate(d) ? ` от ${d.slice(8, 10)}.${d.slice(5, 7)}.${d.slice(0, 4)}` : '');
+/** «Спецификация №30 от 11.12.2026 к договору №131 от 09.06.2026». */
+export function specContractNo(ex: Pick<Extracted, 'specNo' | 'specDate' | 'contractNumber' | 'contractDate'>): string {
+  return `Спецификация №${ex.specNo}${ruDate(ex.specDate)} к договору №${shownContractNo(ex.contractNumber)}${ruDate(ex.contractDate)}`;
+}
+
 export function fullContractNo(no: string, date: string | null | undefined): string {
   const n = no.trim();
   if (/договор|контракт|шартнома|спецификац|сч[её]т/i.test(n)) return n;

@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useLiveRefresh } from '@/lib/live';
 import { api } from '@/lib/api';
 import { useSession } from '@/lib/session';
+import { confirmDialog } from '@/lib/dialogs';
 
 const STATUS: Record<string, [string, string]> = {
   UPLOADED: ['Загружен', 'b-mute'], ANALYZED: ['Ожидает подтверждения', 'b-warn'], COMMITTING: ['Сохраняется…', 'b-info'], COMMITTED: ['Сохранён', 'b-ok'], FAILED: ['Ошибка', 'b-err'],
@@ -23,7 +24,7 @@ export default function ImportsPage() {
   useLiveRefresh(load);
 
   async function remove(b: any) {
-    if (!window.confirm(`Удалить черновик «${b.filename}» от ${new Date(b.createdAt).toLocaleString('ru-RU')}? Он не сохранён и на данные не влиял.`)) return;
+    if (!await confirmDialog(`Удалить черновик «${b.filename}» от ${new Date(b.createdAt).toLocaleString('ru-RU')}? Он не сохранён и на данные не влиял.`)) return;
     setError('');
     try { await api('DELETE', `/imports/${b.id}`); await load(); } catch (e) { setError((e as Error).message); }
   }

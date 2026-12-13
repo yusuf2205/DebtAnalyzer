@@ -6,6 +6,7 @@ import { useLiveRefresh } from './live';
 import { PeekShell, Row, Tile } from './peek-shell';
 import { useSession } from './session';
 import { PAY_KIND, PayBadge, StateBadge } from './ui';
+import { confirmDialog, promptDialog } from '@/lib/dialogs';
 
 const num = (v: any) => Number(v ?? 0);
 const dt = (v: string) => new Date(v).toLocaleDateString('ru-RU');
@@ -97,13 +98,13 @@ export function PaymentPeek({ id, onClose, onChanged }: { id: string; onClose: (
     setBusy(true); setActErr('');
     try { await api('POST', `/payments/${id}/approve`, {}); done(); }
     catch (e) {
-      if (e instanceof ApiError && e.code === 'OVERPAYMENT' && confirm(`${e.message}\n\nПодтвердить с переплатой?`)) {
+      if (e instanceof ApiError && e.code === 'OVERPAYMENT' && await confirmDialog(`${e.message}\n\nПодтвердить с переплатой?`)) {
         try { await api('POST', `/payments/${id}/approve`, { confirmOverpayment: true }); done(); } catch (e2) { setActErr((e2 as Error).message); }
       } else setActErr((e as Error).message);
     } finally { setBusy(false); }
   }
   async function reject() {
-    const reason = prompt('Причина отклонения (не менее 3 символов):');
+    const reason = await promptDialog('Причина отклонения (не менее 3 символов):');
     if (!reason || reason.trim().length < 3) return;
     setBusy(true); setActErr('');
     try { await api('POST', `/payments/${id}/reject`, { reason: reason.trim() }); done(); } catch (e) { setActErr((e as Error).message); } finally { setBusy(false); }

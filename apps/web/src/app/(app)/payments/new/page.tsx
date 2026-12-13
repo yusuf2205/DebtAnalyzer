@@ -3,6 +3,7 @@ import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { Suspense, useEffect, useRef, useState, type FormEvent } from 'react';
 import { api, ApiError, money } from '@/lib/api';
+import { confirmDialog } from '@/lib/dialogs';
 
 export default function Page() { return <Suspense fallback={<p className="muted">Загрузка…</p>}><NewPayment /></Suspense>; }
 
@@ -32,7 +33,7 @@ function NewPayment() {
     for (const k of ['bankDocument', 'transactionNo', 'comment']) if (!body[k]) delete body[k];
     try { const r = await api<{ id: string }>('POST', '/payments', body); router.push(`/payments/${r.id}`); }
     catch (e) {
-      if (e instanceof ApiError && e.code === 'DUPLICATE_SUSPECT' && confirm(`${e.message}\n\nСоздать ещё один платёж?`)) return send(submit, true);
+      if (e instanceof ApiError && e.code === 'DUPLICATE_SUSPECT' && await confirmDialog(`${e.message}\n\nСоздать ещё один платёж?`)) return send(submit, true);
       setError((e as Error).message);
     } finally { setBusy(false); }
   }

@@ -7,6 +7,7 @@ import { HistoryList } from '@/lib/history';
 import { useLiveRefresh } from '@/lib/live';
 import { useSession } from '@/lib/session';
 import { PAY_KIND, PayBadge } from '@/lib/ui';
+import { confirmDialog, promptDialog } from '@/lib/dialogs';
 
 export default function PaymentPage() {
   const { id } = useParams<{ id: string }>();
@@ -33,12 +34,12 @@ export default function PaymentPage() {
     setBusy(true); setError('');
     try { await api('POST', `/payments/${id}/approve`, {}); }
     catch (e) {
-      if (e instanceof ApiError && e.code === 'OVERPAYMENT' && confirm(`${e.message}\n\nПодтвердить с переплатой?`)) {
+      if (e instanceof ApiError && e.code === 'OVERPAYMENT' && await confirmDialog(`${e.message}\n\nПодтвердить с переплатой?`)) {
         try { await api('POST', `/payments/${id}/approve`, { confirmOverpayment: true }); } catch (e2) { setError((e2 as Error).message); }
       } else setError((e as Error).message);
     } finally { setBusy(false); await load(); }
   }
-  const ask = (t: string) => { const v = prompt(t); return v && v.trim().length >= 3 ? v.trim() : null; };
+  const ask = async (t: string) => { const v = await promptDialog(t); return v && v.trim().length >= 3 ? v.trim() : null; };
 
   return (
     <div className="space-y-4 max-w-4xl">
@@ -54,11 +55,11 @@ export default function PaymentPage() {
         {canEdit && p.status === 'DRAFT' && <button className="btn btn-primary" disabled={busy} onClick={() => act(() => api('POST', `/payments/${id}/submit`))}>Отправить на подтверждение</button>}
         {p.status === 'PENDING' && can('payments.approve') && <>
           <button className="btn btn-primary" disabled={busy || ownApproval} title={ownApproval ? 'Платёж не может подтверждать тот, кто его создал' : ''} onClick={approve}>Подтвердить</button>
-          <button className="btn" disabled={busy} onClick={() => { const r = ask('Причина отклонения (не менее 3 символов):'); if (r) act(() => api('POST', `/payments/${id}/reject`, { reason: r })); }}>Отклонить</button></>}
+          <button className="btn" disabled={busy} onClick={async () => { const r = await ask('Причина отклонения (не менее 3 символов):'); if (r) act(() => api('POST', `/payments/${id}/reject`, { reason: r })); }}>Отклонить</button></>}
         {(p.status === 'DRAFT' || p.status === 'PENDING' || p.status === 'REJECTED') && (mine || can('payments.approve')) && can('payments.create') &&
-          <button className="btn" disabled={busy} onClick={() => confirm('Отменить платёж?') && act(() => api('POST', `/payments/${id}/cancel`, {}))}>Отменить</button>}
+          <button className="btn" disabled={busy} onClick={async () => await confirmDialog('Отменить платёж?') && act(() => api('POST', `/payments/${id}/cancel`, {}))}>Отменить</button>}
         {reversible && <>
-          <button className="btn" disabled={busy} onClick={() => { const r = ask('Причина сторно (не менее 3 символов). Будет создана отдельная запись, оригинал останется в истории:'); if (r) act(() => api('POST', `/payments/${id}/reverse`, { reason: r })); }}>Сторнировать</button>
+          <button className="btn" disabled={busy} onClick={async () => { const r = await ask('Причина сторно (не менее 3 символов). Будет создана отдельная запись, оригинал останется в истории:'); if (r) act(() => api('POST', `/payments/${id}/reverse`, { reason: r })); }}>Сторнировать</button>
           <button className="btn" disabled={busy} onClick={() => setCorrect({ reason: '', amount: p.amount, paymentDate: p.paymentDate, bankDocument: p.bankDocument ?? '', transactionNo: p.transactionNo ?? '', comment: p.comment ?? '' })}>Исправить</button></>}
       </div>
       {ownApproval && p.status === 'PENDING' && <p className="muted text-xs">Подтвердить этот платёж должен другой сотрудник (разделение обязанностей).</p>}
@@ -111,7 +112,7 @@ export default function PaymentPage() {
         <ul className="text-sm space-y-1">{p.documents.map((d: any) => (
           <li key={d.id} className="flex gap-2 items-center flex-wrap"><a className="underline" href={`/api/payments/${id}/documents/${d.id}`} download>{d.filename}</a>
             <span className="muted text-xs">{(d.size / 1024).toFixed(0)} КБ · {new Date(d.createdAt).toLocaleDateString('ru-RU')} · sha256 {d.sha256.slice(0, 8)}…</span>
-            {p.status !== 'APPROVED' && (can('payments.create') || can('payments.approve')) && <button className="btn" onClick={() => confirm('Удалить документ? Запись останется в журнале.') && act(() => api('DELETE', `/payments/${id}/documents/${d.id}`))}>Удалить</button>}</li>))}
+            {p.status !== 'APPROVED' && (can('payments.create') || can('payments.approve')) && <button className="btn" onClick={async () => await confirmDialog('Удалить документ? Запись останется в журнале.') && act(() => api('DELETE', `/payments/${id}/documents/${d.id}`))}>Удалить</button>}</li>))}
           {!p.documents.length && <li className="muted">Документов нет.</li>}</ul>
       </section>
 

@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { api, loginAs } from '../helpers';
+import { api, loginAs, answerDialogs } from '../helpers';
 
 const uniq = () => Math.random().toString(36).slice(2, 8);
 
@@ -63,7 +63,7 @@ test.describe('Меню по разделам и служебные записк
     expect(pdf.headers()['content-type']).toBe('application/pdf');
     expect((await pdf.body()).subarray(0, 4).toString()).toBe('%PDF');
 
-    m.page.on('dialog', (d) => d.accept());
+    await answerDialogs(m.page);
     await row.getByRole('button', { name: 'Отменить' }).click();
     await expect(row).toContainText('отменена');
     await m.ctx.close();

@@ -5,6 +5,7 @@ import { useLiveRefresh } from '@/lib/live';
 import { api, ApiError, money } from '@/lib/api';
 import { useSession } from '@/lib/session';
 import { PAY_KIND } from '@/lib/ui';
+import { confirmDialog, promptDialog } from '@/lib/dialogs';
 
 const ST: Record<string, [string, string]> = { PENDING: ['Ожидает проверки', 'b-warn'], MATCHED: ['Сопоставлено', 'b-info'], CONFIRMED: ['Подтверждено', 'b-ok'], REJECTED: ['Отклонено', 'b-mute'] };
 const FIELD: Record<string, string> = { openingPaid: 'Оплачено (историческое)', amount: 'Сумма договора', currency: 'Валюта' };
@@ -70,7 +71,7 @@ function Task({ t, onDone }: { t: any; onDone: () => void }) {
     try { await api('POST', `/reconciliation/${t.id}/confirm`, { paymentIds: sel, note: note || undefined }); onDone(); }
     catch (e) {
       if (e instanceof ApiError && e.code === 'RECON_DIFFERENCE') {
-        if (confirm(`${e.message}\n\nПринять расхождение и применить данные источника?`)) { try { await api('POST', `/reconciliation/${t.id}/confirm`, { paymentIds: sel, note: note || undefined, acceptDifference: true }); onDone(); } catch (e2) { setError((e2 as Error).message); } }
+        if (await confirmDialog(`${e.message}\n\nПринять расхождение и применить данные источника?`)) { try { await api('POST', `/reconciliation/${t.id}/confirm`, { paymentIds: sel, note: note || undefined, acceptDifference: true }); onDone(); } catch (e2) { setError((e2 as Error).message); } }
       } else setError((e as Error).message);
     } finally { setBusy(false); }
   };
@@ -102,14 +103,14 @@ function Task({ t, onDone }: { t: any; onDone: () => void }) {
           <div className="flex gap-2 flex-wrap">
             <button className="btn" disabled={busy || picked > delta} onClick={() => run(() => api('POST', `/reconciliation/${t.id}/match`, { paymentIds: sel, note: note || undefined }))}>Сопоставить (сохранить выбор)</button>
             <button className="btn btn-primary" disabled={busy || (delta > 0 && picked > delta)} onClick={confirmTask}>Подтвердить и применить</button>
-            <button className="btn" disabled={busy} onClick={() => { const r = prompt('Причина отклонения (данные приложения останутся без изменений):'); if (r && r.trim().length >= 3) run(() => api('POST', `/reconciliation/${t.id}/reject`, { reason: r.trim() })); }}>Отклонить</button>
+            <button className="btn" disabled={busy} onClick={async () => { const r = await promptDialog('Причина отклонения (данные приложения останутся без изменений):'); if (r && r.trim().length >= 3) run(() => api('POST', `/reconciliation/${t.id}/reject`, { reason: r.trim() })); }}>Отклонить</button>
           </div>) : <p className="muted text-xs">Решения принимают пользователи с правом сверки (FINANCE, администраторы).</p>}
       </>)}
       {!closed && delta === null && (<div className="space-y-2">
         <p className="text-sm">Изменилась сумма или валюта договора в источнике.</p>
         {error && <p role="alert" className="b-err text-sm">{error}</p>}
         {can('reconciliation.resolve') && <div className="flex gap-2"><button className="btn btn-primary" disabled={busy} onClick={confirmTask}>Подтвердить и применить</button>
-          <button className="btn" disabled={busy} onClick={() => { const r = prompt('Причина отклонения:'); if (r && r.trim().length >= 3) run(() => api('POST', `/reconciliation/${t.id}/reject`, { reason: r.trim() })); }}>Отклонить</button></div>}</div>)}
+          <button className="btn" disabled={busy} onClick={async () => { const r = await promptDialog('Причина отклонения:'); if (r && r.trim().length >= 3) run(() => api('POST', `/reconciliation/${t.id}/reject`, { reason: r.trim() })); }}>Отклонить</button></div>}</div>)}
       {closed && <p className="text-sm muted">{t.status === 'CONFIRMED' ? `Применено ${t.resolvedBy?.name ?? ''}: сопоставлено ${money(t.resolution?.matchedAmount)}${t.resolution?.acceptedDifference ? `, принято расхождение ${money(t.resolution.difference)}` : ''}` : `Отклонено ${t.resolvedBy?.name ?? ''}: ${t.resolution?.reason ?? ''}`}{t.resolution?.note ? ` — ${t.resolution.note}` : ''}</p>}
     </section>
   );

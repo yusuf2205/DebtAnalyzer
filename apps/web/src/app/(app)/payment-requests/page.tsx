@@ -5,6 +5,7 @@ import { api, money } from '@/lib/api';
 import { useLiveRefresh } from '@/lib/live';
 import { useSession } from '@/lib/session';
 import { ContractPicker, Modal, type PickedContract } from '@/lib/ui';
+import { confirmDialog, promptDialog } from '@/lib/dialogs';
 
 type Req = {
   id: string; contract: { id: string; number: string | null; status: string }; supplier: { id: string; name: string }; amount: string; currency: string; dueDate: string; comment: string | null; status: string;
@@ -53,8 +54,8 @@ function ReqRow({ r, onDone }: { r: Req; onDone: () => void }) {
     setBusy(true); setError('');
     try { await api('POST', `/payment-requests/${r.id}/${path}`, body); onDone(); } catch (e) { setError((e as Error).message); } finally { setBusy(false); }
   };
-  const reject = () => { const reason = window.prompt('Причина отклонения:'); if (reason) act('reject', { reason }); };
-  const paid = () => { const note = window.prompt('Оплачено. Чем (номер платёжки, «видно в таблице» и т. п.):', 'оплачено'); if (note) act('paid', { note }); };
+  const reject = async () => { const reason = await promptDialog('Причина отклонения:'); if (reason) act('reject', { reason }); };
+  const paid = async () => { const note = await promptDialog('Оплачено. Чем (номер платёжки, «видно в таблице» и т. п.):', 'оплачено'); if (note) act('paid', { note }); };
   const mine = me?.id === r.createdBy.id;
   const [label, tone] = ST[r.status] ?? [r.status, ''];
   return (
@@ -73,7 +74,7 @@ function ReqRow({ r, onDone }: { r: Req; onDone: () => void }) {
         {r.status === 'REQUESTED' && can('payments.approve') && (!mine || me?.role === 'SUPER_ADMIN') && <button className="btn btn-primary" style={{ padding: '2px 10px' }} disabled={busy} onClick={() => act('approve')}>Согласовать</button>}
         {['REQUESTED', 'APPROVED'].includes(r.status) && can('payments.approve') && <button className="btn" style={{ padding: '2px 10px' }} disabled={busy} onClick={reject}>Отклонить</button>}
         {r.status === 'APPROVED' && can('payments.create') && <button className="btn" style={{ padding: '2px 10px' }} disabled={busy} onClick={paid}>Оплачено</button>}
-        {['REQUESTED', 'APPROVED', 'REJECTED'].includes(r.status) && (mine || can('payments.approve')) && <button className="btn" style={{ padding: '2px 10px' }} disabled={busy} onClick={() => window.confirm('Отменить заявку?') && act('cancel')}>Отменить</button>}
+        {['REQUESTED', 'APPROVED', 'REJECTED'].includes(r.status) && (mine || can('payments.approve')) && <button className="btn" style={{ padding: '2px 10px' }} disabled={busy} onClick={async () => await confirmDialog('Отменить заявку?') && act('cancel')}>Отменить</button>}
         {error && <span role="alert" className="b-err text-xs">{error}</span>}
       </div>
     </li>

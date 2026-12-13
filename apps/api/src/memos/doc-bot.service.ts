@@ -7,7 +7,7 @@ import { loadConfig, type Config } from '../config';
 import { PrismaService } from '../prisma/prisma.service';
 import { extractContract, type Extracted, type FileKind } from './contract-extract';
 import { DEFAULT_WEEK_BOUNDS, validateBounds, weekOfDate, weekRange, type Week, type WeekBounds } from '@pf/shared';
-import { fmtAmount, fmtDateRu, fmtPercent, shownContractNo } from './memo-format';
+import { contractTitle, fmtAmount, fmtDateRu, fmtPercent, shownContractNo } from './memo-format';
 import { MEMO_MAX_LINES, MemosService, type MemoChoice } from './memos.service';
 
 type TgUser = { id: number; username?: string; first_name?: string };
@@ -33,6 +33,12 @@ interface ChatState {
   /** Следующий договор добавляется в эту записку (кнопка «➕ Добавить ещё договор») */
   appendTo?: string | null;
   appendNumber?: string | null;
+  /** Поставщик для новой спецификации (тот же, что у прошлых спецификаций договора) */
+  supplierHint?: string | null;
+  /** Договор выбран пользователем вручную (из списка или номером) — бот запоминает выбор */
+  manual?: boolean;
+  /** Договор найден по прошлому выбору */
+  remembered?: boolean;
 }
 
 const KINDS: Record<string, { kind: FileKind; name: string }> = {
@@ -250,6 +256,7 @@ export class DocBotService {
     const r = await extractContract(this.cfg(), buf, KINDS[ext]!.kind, file.mime, ownInn, m.document?.file_name ?? null);
     const ex = r.data;
     const found = [
+      ex.specNo && `Спецификация №${ex.specNo}${ex.specDate ? ` от ${fmtDateRu(ex.specDate)}` : ''}`,
       ex.contractNumber && `Договор № ${ex.contractNumber}${ex.contractDate ? ` от ${fmtDateRu(ex.contractDate)}` : ''}${r.fromFilename ? ' (из названия файла)' : ''}`,
       ex.supplierName && `${ex.supplierName}${ex.supplierInn ? `, ИНН ${ex.supplierInn}` : ''}`,
       ex.amount && `сумма ${fmtAmount(ex.amount)} ${ex.currency ?? ''}`.trim(),
@@ -274,48 +281,70 @@ export class DocBotService {
     }
     if (text.startsWith('/')) return this.send(chatId, HELP);
     // Иначе — номер договора (данные из ранее присланного файла сохраняются для выбора поставщика и графика)
-    return this.lookup(chatId, user, text, { step: 'idle', extracted: st.step === 'notfound' || st.step === 'pick' ? st.extracted : null, method: st.method, file: st.step === 'notfound' || st.step === 'pick' ? st.file : null, appendTo: st.appendTo ?? null, appendNumber: st.appendNumber ?? null });
+    const keep = st.step === 'notfound' || st.step === 'pick';
+    return this.lookup(chatId, user, text, { step: 'idle', extracted: keep ? st.extracted : null, method: st.method, file: keep ? st.file : null, appendTo: st.appendTo ?? null, appendNumber: st.appendNumber ?? null, manual: keep && !!st.extracted });
   }
 
   private async lookup(chatId: number, user: { id: string; email: string; name: string; permissions: readonly string[] }, number: string, base: ChatState) {
     const ex = base.extracted;
-    const hits = await this.memos.findContracts({ number, inn: ex?.supplierInn, inns: ex?.supplierInns, supplierName: ex?.supplierName });
-    if (hits.length === 1 && hits[0]!.sure) return this.choose(chatId, { ...base, contractId: hits[0]!.id }, user.id);
-    if (hits.length) {
-      await this.setState(chatId, { ...base, step: 'pick', candidates: hits.map((h) => h.id) });
-      // Номер совпал, а поставщик в файле другой — не прикрепляем молча, спрашиваем
-      const other = hits.every((h) => !h.sure);
-      const head = other
-        ? `В реестре есть договор «${number}», но у другого поставщика${ex?.supplierName ? ` (в файле — ${ex.supplierName})` : ''}. Если это он — выберите; если нет — нажмите «Отмена».`
-        : `Нашлось несколько договоров «${number}». Выберите:`;
-      const buttons: Button[][] = hits.map((h, i) => [{ text: `${shownContractNo(h.number).slice(0, 25)} · ${h.supplier.name.slice(0, 30)} · ${fmtAmount(h.amount.toString())} ${h.currency}`, callback_data: `pick:${i}` }]);
-      buttons.push([{ text: '✖ Отмена', callback_data: 'cancel' }]);
-      return this.send(chatId, head, buttons);
-    }
-    await this.setState(chatId, { ...base, step: 'notfound', extracted: ex ? { ...ex, contractNumber: ex.contractNumber ?? number } : null });
+    const r = await this.memos.matchFile({ number, inn: ex?.supplierInn, inns: ex?.supplierInns, supplierName: ex?.supplierName, specNo: ex?.specNo, specDate: ex?.specDate, date: ex?.contractDate });
+    const hits = r.hits;
+    if (hits.length === 1 && hits[0]!.sure) return this.choose(chatId, { ...base, contractId: hits[0]!.id, remembered: r.remembered }, user.id);
     const may = user.permissions.includes('contracts.manage');
     const missing = ex ? [!ex.supplierName && 'поставщик', !ex.amount && 'сумма', !ex.currency && 'валюта'].filter(Boolean) as string[] : [];
     const canCreate = may && !!ex && !missing.length;
+    const why = ex && may && missing.length ? `Создать из файла нельзя: в файле не найдено — ${missing.join(', ')}.`
+      : ex && !may ? 'Новый договор в реестр добавляет сотрудник с правом вести договоры.' : '';
+    const pickButtons = (prefix: string): Button[][] => hits.map((h, i) => [{ text: `${prefix}${shownContractNo(h.number).replace(/\s+/g, ' ').slice(0, 25)} · ${h.supplier.name.slice(0, 30)} · ${fmtAmount(h.amount.toString())} ${h.currency}`, callback_data: `pick:${i}` }]);
+    const exd = ex?.contractDate ?? null;
+    // Номер совпал, но поставщик другой и дата другая — это другой (новый) договор: у разных поставщиков номера повторяются
+    const other = hits.length > 0 && hits.every((h) => !h.sure);
+    const newLikely = other && !!ex?.supplierName && !hits.some((h) => exd && h.contractDate?.toISOString().slice(0, 10) === exd);
+    if (hits.length && !newLikely) {
+      await this.setState(chatId, { ...base, step: 'pick', candidates: hits.map((h) => h.id) });
+      const head = other
+        ? `В реестре есть договор «${number}», но у другого поставщика${ex?.supplierName ? ` (в файле — ${ex.supplierName})` : ''}. Если это он — выберите; если нет — нажмите «Отмена».`
+        : `Нашлось несколько договоров «${number}». Выберите:`;
+      return this.send(chatId, head, [...pickButtons(''), [{ text: '✖ Отмена', callback_data: 'cancel' }]]);
+    }
+    const title = `№${number}${exd ? ` от ${fmtDateRu(exd)}` : ''}`;
+    const offer = (what: string) => (canCreate ? `Создать ${what} по данным файла: ${ex!.supplierName}, ${fmtAmount(ex!.amount!)} ${ex!.currency}?` : why);
+    if (newLikely) {
+      await this.setState(chatId, { ...base, step: 'pick', candidates: hits.map((h) => h.id), extracted: { ...ex!, contractNumber: ex!.contractNumber ?? number } });
+      const buttons: Button[][] = canCreate ? [[{ text: '➕ Создать договор из файла', callback_data: 'newc' }]] : [];
+      return this.send(chatId, [
+        `Договора ${title} с ${ex!.supplierName} в реестре нет — похоже, это новый договор.`,
+        `Под номером «${number}» в реестре есть договоры других поставщиков (ниже) — это не ошибка, у разных поставщиков номера совпадают.`,
+        offer('новый договор'), 'Если всё же это один из них — выберите его.',
+      ].filter(Boolean).join('\n'), [...buttons, ...pickButtons('Это он: '), [{ text: '✖ Отмена', callback_data: 'cancel' }]]);
+    }
+    await this.setState(chatId, { ...base, step: 'notfound', supplierHint: r.newSpec?.supplierId ?? null, extracted: ex ? { ...ex, contractNumber: ex.contractNumber ?? number } : null });
+    if (r.newSpec && ex?.specNo) {
+      const sp = r.newSpec.specs;
+      const have = sp.length > 3 ? `№${sp[0]}–№${sp.at(-1)}` : sp.map((x) => `№${x}`).join(', ');
+      return this.send(chatId, [
+        `Спецификации №${ex.specNo}${ex.specDate ? ` от ${fmtDateRu(ex.specDate)}` : ''} к договору ${title} ещё нет в реестре (есть спецификации ${have}) — похоже, это новая спецификация.`,
+        offer('её'),
+      ].filter(Boolean).join('\n'), canCreate ? [[{ text: '➕ Создать спецификацию из файла', callback_data: 'newc' }], [{ text: '✖ Отмена', callback_data: 'cancel' }]] : undefined);
+    }
     // Новый договор из файла — сразу предлагаем создать (одна кнопка), а не просим номер
     if (canCreate) {
       return this.send(chatId, [
-        `Договора №${number}${ex!.contractDate ? ` от ${fmtDateRu(ex!.contractDate)}` : ''} ещё нет в реестре — похоже, это новый договор.`,
-        `Создать его по данным файла: ${ex!.supplierName}, ${fmtAmount(ex!.amount!)} ${ex!.currency}?`,
+        `Договора ${title} ещё нет в реестре — похоже, это новый договор.`,
+        offer('его'),
         'Если он уже есть в таблице под другим номером — просто напишите этот номер.',
       ].join('\n'), [[{ text: '➕ Создать договор из файла', callback_data: 'newc' }], [{ text: '✖ Отмена', callback_data: 'cancel' }]]);
     }
-    const why = ex && may && missing.length ? `\nСоздать договор из файла нельзя: в файле не найдено — ${missing.join(', ')}.`
-      : ex && !may ? '\nНовый договор в реестр добавляет сотрудник с правом вести договоры.' : '';
-    return this.send(chatId, `Договор «${number}» не найден в реестре. Если он записан под другим номером — напишите номер так, как он в таблице.${why}`);
+    return this.send(chatId, `Договор «${number}» не найден в реестре. Если он записан под другим номером — напишите номер так, как он в таблице.${why ? `\n${why}` : ''}`);
   }
 
   /** Создание договора из файла (после вопроса про «№ Заказа/Проект»). */
   private async createFromFile(chatId: number, user: { id: string; email: string; permissions: readonly string[] }, st: ChatState, project: string | null) {
     if (!user.permissions.includes('contracts.manage')) return this.send(chatId, 'Нет права создавать договоры.');
     const orderNo = project?.trim().slice(0, 300) || null;
-    const c = await this.memos.createContractFromExtract({ ...st.extracted!, orderNo }, user.id, user.email);
-    await this.send(chatId, `Договор №${shownContractNo(c.number)} создан в реестре${orderNo ? `, заказ/проект: ${orderNo}` : ''}. Он появится и в Google Таблице — новой строкой после последнего договора.`);
-    return this.choose(chatId, { ...st, step: 'idle', contractId: c.id }, user.id);
+    const c = await this.memos.createContractFromExtract({ ...st.extracted!, orderNo }, user.id, user.email, st.supplierHint);
+    await this.send(chatId, `${st.extracted!.specNo ? '' : 'Договор №'}${shownContractNo(c.number)} — создан в реестре${orderNo ? `, заказ/проект: ${orderNo}` : ''}. Он появится и в Google Таблице — новой строкой после последнего договора.`);
+    return this.choose(chatId, { ...st, step: 'idle', contractId: c.id, supplierHint: null }, user.id);
   }
 
   /** Карточка договора с расчётом и вариантами суммы. */
@@ -329,6 +358,12 @@ export class DocBotService {
       documentId = (await this.memos.attachDocument(c.id, st.file, st.extracted ?? null, userId, u?.email ?? '', 'doc-bot')).id;
     }
     if (st.extracted?.paymentTerms?.length) { await this.memos.rememberTerms(c.id, st.extracted.paymentTerms); }
+    // Самообучение: ИНН и название поставщика из файла, а выбор вручную — «этот файл = этот договор»
+    const learned = st.extracted && st.file ? await this.memos.learn(c.id, st.extracted, userId, (await this.prisma.user.findUnique({ where: { id: userId }, select: { email: true } }))?.email ?? '', !!st.manual) : [];
+    if (!c.supplier.taxId && st.file) {
+      const t = (await this.prisma.supplier.findUnique({ where: { id: c.supplier.id }, select: { taxId: true } }))?.taxId;
+      if (t) { c.supplier.taxId = t; if (!learned.some((l) => l.startsWith('ИНН'))) learned.unshift(`ИНН ${t} — поставщику ${c.supplier.name}`); }
+    }
     const fresh = st.extracted?.paymentTerms?.length && !g.terms.length ? await this.memos.contractState(c.id) : s;
     const gg = fresh.suggestion;
     const warn: string[] = [];
@@ -336,7 +371,9 @@ export class DocBotService {
     if (st.extracted?.currency && st.extracted.currency !== c.currency) warn.push(`⚠ В файле валюта ${st.extracted.currency}, в реестре ${c.currency}.`);
     const lines = [
       st.appendTo ? `➕ Добавляется в записку ${st.appendNumber ?? ''}`.trim() : null,
-      `📄 Договор №${shownContractNo(c.number)}${c.contractDate ? ` от ${fmtDateRu(c.contractDate.toISOString().slice(0, 10))}` : ''}`,
+      st.remembered ? '🧠 Узнал договор по прошлому выбору.' : null,
+      learned.length ? `🧠 Запомнил: ${learned.join('; ')}.` : null,
+      `📄 ${contractTitle(c.number, c.contractDate)}`,
       `Поставщик: ${c.supplier.name}${c.supplier.taxId ? `, ИНН ${c.supplier.taxId}` : ''}`,
       c.project ? `Заказ/проект: ${c.project}` : null,
       `Сумма договора: ${fmtAmount(gg.amount)} ${c.currency}`,
@@ -346,7 +383,7 @@ export class DocBotService {
       gg.terms.length ? `График: ${gg.terms.map((t) => `${fmtPercent(t.percent)} %${t.label ? ` ${t.label}` : ''}`).join(' → ')}` : null,
       ...warn, '', `💡 ${gg.reason}`,
     ].filter((x) => x !== null) as string[];
-    await this.setState(chatId, { ...st, step: 'choose', documentId, file: null });
+    await this.setState(chatId, { ...st, step: 'choose', documentId, file: null, manual: false, remembered: false });
     if (!gg.options.length) return this.send(chatId, lines.join('\n'));
     const buttons: Button[][] = gg.options.map((o) => [{ text: `${o.recommended ? '✅ ' : ''}${fmtPercent(o.percent)} % — ${fmtAmount(o.amount)} ${c.currency}`, callback_data: `opt:${o.key}` }]);
     buttons.push([{ text: '✏️ Другой процент или сумма', callback_data: 'custom' }], [{ text: '✖ Отмена', callback_data: 'cancel' }]);
@@ -359,14 +396,14 @@ export class DocBotService {
     if (data.startsWith('pick:') && st.step === 'pick') {
       const id = st.candidates?.[Number(data.slice(5))];
       if (!id) return this.send(chatId, 'Список устарел — пришлите договор ещё раз.');
-      return this.choose(chatId, { ...st, contractId: id, candidates: undefined }, user.id);
+      return this.choose(chatId, { ...st, contractId: id, candidates: undefined, manual: true }, user.id);
     }
-    if (data === 'newc' && st.step === 'notfound' && st.extracted) {
+    if (data === 'newc' && (st.step === 'notfound' || st.step === 'pick') && st.extracted) {
       if (!user.permissions.includes('contracts.manage')) return this.send(chatId, 'Нет права создавать договоры.');
       // Перед созданием — «№ Заказа/Проект» (в файле его обычно нет, а в реестре это отдельная колонка)
       if (st.extracted.orderNo) return this.createFromFile(chatId, user, st, st.extracted.orderNo);
       await this.setState(chatId, { ...st, step: 'c_project' });
-      return this.send(chatId, `Какой «№ Заказа/Проект» указать для договора №${st.extracted.contractNumber ?? ''}? Напишите номер заказа или проект (например: Завод учун или 10260274/6).`,
+      return this.send(chatId, `Какой «№ Заказа/Проект» указать для ${st.extracted.specNo ? `спецификации №${st.extracted.specNo} к договору` : 'договора'} №${st.extracted.contractNumber ?? ''}? Напишите номер заказа или проект (например: Завод учун или 10260274/6).`,
         [[{ text: 'Пропустить', callback_data: 'nproj' }], [{ text: '✖ Отмена', callback_data: 'cancel' }]]);
     }
     if (data === 'nproj' && st.step === 'c_project' && st.extracted) return this.createFromFile(chatId, user, st, null);

@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { loginAs } from '../helpers';
+import { loginAs, answerDialogs } from '../helpers';
 
 test.describe('Ежедневная работа: панели, массовые действия, поиск, представления', () => {
   test('панели справа для контрагента и платежа открываются кликом без перехода', async ({ browser }) => {
@@ -33,7 +33,7 @@ test.describe('Ежедневная работа: панели, массовые
     await expect(row3).toBeVisible();
     await row3.getByRole('checkbox', { name: /Выбрать договор/ }).check();
     await expect(page.getByText('Выбрано: 1')).toBeVisible();
-    page.once('dialog', (d) => d.accept());
+    await answerDialogs(page, undefined, { once: true });
     await page.getByRole('button', { name: 'В архив', exact: true }).click();
     await expect(page.getByRole('status')).toContainText('Изменено: 1');
     await expect(page.getByRole('row', { name: /E2E-003/ })).toHaveCount(0); // ушёл из активных
@@ -49,7 +49,7 @@ test.describe('Ежедневная работа: панели, массовые
     const row2 = page.getByRole('row', { name: /E2E-002/ });
     await row2.getByRole('checkbox').check();
     await page.getByLabel('Исполнитель для выбранных').fill('Тест-исполнитель');
-    page.once('dialog', (d) => d.accept());
+    await answerDialogs(page, undefined, { once: true });
     await page.getByRole('button', { name: 'Назначить' }).click();
     await expect(page.getByRole('status')).toContainText('Изменено: 1');
     await expect(page.getByRole('row', { name: /E2E-002/ })).toContainText('Тест-исполнитель');

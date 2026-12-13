@@ -2,6 +2,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api } from '@/lib/api';
 import { OpsPanel } from '@/lib/ops';
+import { confirmDialog } from '@/lib/dialogs';
 
 const LEVEL: Record<string, [string, string]> = { ok: ['OK', 'b-ok'], warn: ['Внимание', 'b-warn'], error: ['Проблема', 'b-err'] };
 
@@ -11,7 +12,7 @@ export default function SystemPage() {
   const load = useCallback(() => api('GET', '/system/status').then((r) => { setS(r); setError(''); }).catch((e) => setError(e.message)), []);
   useEffect(() => { load(); const t = setInterval(load, 30000); return () => clearInterval(t); }, [load]);
 
-  const markPc = async () => { if (!confirm('Подтвердите: резервная копия восстановлена на другом компьютере, данные проверены.')) return; try { await api('POST', '/system/mark-restore-pc'); await load(); } catch (e) { setError((e as Error).message); } };
+  const markPc = async () => { if (!await confirmDialog('Подтвердите: резервная копия восстановлена на другом компьютере, данные проверены.')) return; try { await api('POST', '/system/mark-restore-pc'); await load(); } catch (e) { setError((e as Error).message); } };
   const [requireDoc, setRequireDoc] = useState<boolean | null>(null);
   useEffect(() => { api<{ requireDocument: boolean }>('GET', '/system/policy').then((r) => setRequireDoc(r.requireDocument)).catch(() => {}); }, []);
   const toggleDoc = async (v: boolean) => { try { const r = await api<{ requireDocument: boolean }>('PUT', '/system/policy', { requireDocument: v }); setRequireDoc(r.requireDocument); } catch (e) { setError((e as Error).message); } };

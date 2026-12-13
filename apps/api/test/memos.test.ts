@@ -5,7 +5,9 @@ import { randomUUID } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { parseContractText, parseFilename, parseSupplier } from '../src/memos/contract-extract';
+import { docSpec, findAmount, parseContractText, parseFilename, parseSupplier, wordsToAmount } from '../src/memos/contract-extract';
+import { numberHasDate, specOf, splitSupplierInn } from '../src/memos/memo-format';
+import { specContractNo } from '../src/memos/memos.service';
 import { encryptSecret } from '../src/google/google-client.service';
 import { amountInWords, contractNoKeys, DEFAULT_TEMPLATE, shownContractNo, fmtAmount, memoNote, normContractNo, parseCustom, shortName, suggest } from '../src/memos/memo-format';
 
@@ -117,6 +119,23 @@ describe('служебная записка: расчёт суммы', () => {
       `Жами 15 178 571.43 1 821 428.57 17 000 000.00\nШартноманинг умумий миқдори Ўн етти миллион сум 00 тийин (сумма сўзлар билан), (17 000 000.00)\n` +
       `Бажарувчи\nСТИР: 301234567\nБуюртмачи\nСТИР: 308824313`;
     expect(parseContractText(f, '308824313')).toMatchObject({ contractNumber: '230', contractDate: '2026-12-11', supplierName: '"TEST NEFT" MCHJ', supplierInn: '301234567', amount: '17000000.00', currency: 'UZS', goods: 'Дизтопливо (1000 литр)' });
+    // сумма прописью, тийины, «-00» вместо копеек, сумма в скобках после прописи
+    expect(wordsToAmount('Сорок три миллиона восемь тысяч сум 00 тийин')).toBe('43008000');
+    expect(wordsToAmount('Десять миллионов семьсот девяносто девять тысяч девятьсот девяносто девять сум 62 тийин')).toBe('10799999.62');
+    expect(wordsToAmount("ikki yuz ellik million so'm")).toBe('250000000');
+    expect(wordsToAmount('Ўн етти миллион сўм')).toBe('17000000');
+    expect(findAmount('ИТОГО: 38 400 000,00 4 608 000-00 43 008 000-00\nОбщая сумма договора : Сорок три миллиона восемь тысяч сум 00 тийин в т.ч. НДС: 4 608 000-00')?.amount).toBe('43008000');
+    expect(findAmount('Итого 9 642 856.80 1 157 142.82 10 799 999.62\nОбщая сумма договора составляет Десять миллионов семьсот девяносто девять тысяч девятьсот девяносто девять сум 62 тийин (сумма\nпрописью), (10 799 999.62)')?.amount).toBe('10799999.62');
+    expect(findAmount('Общая сумма договора составляет: 1 290 240.00 (Один миллион двести девяносто тысяч двести сорок сум )')?.amount).toBe('1290240.00');
+    expect(findAmount('ИТОГО: 43 008 000-00')?.amount).toBe('43008000.00');
+    // товар: «1» отдельной строкой, «№ Наименование» без слова «товара»
+    const g = parseContractText(`Договор №12/12\n12.12.2026\n"TEST SERVICES" MCHJ (именуемое в дальнейшем – Исполнитель)\n№ Наименование товаров\n(услуг)\nЕдиницы\n1\nЗамок\nраспределительного\nшкафа черный\n- штук 120.00000 80 357.14 9 642 856.80\nИтого 9 642 856.80 1 157 142.82 10 799 999.62`, '308824313');
+    expect(g).toMatchObject({ contractNumber: '12/12', amount: '10799999.62', goods: 'Замок распределительного шкафа черный' });
+    expect(parseContractText('Договор № 131 от 01.12.2026\nООО «TEST POWER»\n№ Наименование Ед.\nизм.\n1 Азот газообразный м3 64 20 160.00 1 290 240.00\nИТОГО: 1 290 240.00').goods).toBe('Азот газообразный');
+    // записка: дата из номера и ИНН из названия — по одному разу
+    expect(numberHasDate('871 от 12.12.2026')).toBe(true); expect(numberHasDate('834 от 24,11,2026')).toBe(true); expect(numberHasDate('230')).toBe(false);
+    expect(splitSupplierInn('ООО «Alfa-Test» ИНН 206 569 319')).toEqual({ name: 'ООО «Alfa-Test»', inn: '206569319' });
+    expect(splitSupplierInn('ООО «Alfa-Test»', '301000111')).toEqual({ name: 'ООО «Alfa-Test»', inn: '301000111' });
     // номер из названия файла, если в тексте его нет
     expect(parseFilename('Шартнома (СК)_ №54  27.11.2026 дан.pdf')).toEqual({ number: '54', date: '2026-11-27' });
     expect(parseFilename('Договор 1241Ш от 01.02.2026.docx')).toEqual({ number: '1241Ш', date: '2026-02-01' });
@@ -126,6 +145,22 @@ describe('служебная записка: расчёт суммы', () => {
     const t = 'Покупатель: СП ООО «NURA-HIGH-TECHNOLOGIES» ИНН: 308 824 313\nПоставщик: ООО "ALFA STEEL" ИНН 305 111 222';
     expect(parseContractText(t, '308824313')).toMatchObject({ supplierInn: '305111222', supplierInns: ['305111222'] });
     expect(DEFAULT_TEMPLATE.ownInn).toBe('308824313');
+  });
+});
+
+describe('спецификации к договору', () => {
+  it('номер и дата спецификации — в реестре, в шапке файла, в протоколе Didox, в имени файла', () => {
+    expect(specOf('Спецификация\n№10 от13.08.2026 по договору № 131\nот 09.06.2026')).toEqual({ no: '10', date: '2026-08-13' });
+    expect(specOf('Спецификация  16 от 22.09.2026г\nДоговор №131 от 09.06.26')).toEqual({ no: '16', date: '2026-09-22' });
+    expect(specOf('Cпецификация №25 от 16.11.2026 r')).toEqual({ no: '25', date: '2026-11-16' }); // C — латинская
+    expect(specOf('Спецификация №21 от 26.10.26 к договору №131 от 09.06.26')).toEqual({ no: '21', date: '2026-10-26' });
+    expect(specOf('Договор № 96 от 28.10.2026')).toBeNull();
+    expect(docSpec('Приложение № 30\nк Договору № 131\nот 09.06.2026 г.\nСПЕЦИФИКАЦИЯ № 30\n1 Азот')).toEqual({ no: '30', date: null });
+    expect(docSpec('Информация о документе\nНазвание документа Спецификация\nНомер и дата документа № 30 от 11.12.2026\nПо договору № 131 от 09.06.2026\nПриложение № 30')).toEqual({ no: '30', date: '2026-12-11' });
+    // Упоминание спецификации в тексте договора — не спецификация
+    expect(docSpec('ДОГОВОР ПОСТАВКИ № 5 от 01.12.2026\n1.1. Поставщик поставляет товар согласно Спецификации (Приложение №1).')).toBeNull();
+    expect(parseFilename('Произвольный_документ_30_от_11_12_2026_.pdf')).toEqual({ number: '30', date: '2026-12-11' });
+    expect(specContractNo({ specNo: '30', specDate: '2026-12-11', contractNumber: '131', contractDate: '2026-06-09' })).toBe('Спецификация №30 от 11.12.2026 к договору №131 от 09.06.2026');
   });
 });
 
@@ -678,6 +713,76 @@ describe('бот документов', () => {
     expect(c.amount.toFixed(2)).toBe('100000000.00');
     expect(texts().at(-1)).toMatch(/Сколько оплачиваем/);
   });
+  const asDocx = async (...lines: string[]) => {
+    const zip = new JSZip();
+    zip.file('word/document.xml', `<w:document><w:body>${lines.map((l) => `<w:p><w:r><w:t>${l}</w:t></w:r></w:p>`).join('')}</w:body></w:document>`);
+    return zip.generateAsync({ type: 'nodebuffer' });
+  };
+  const sendFile = async (buf: Buffer, name: string) => {
+    const keep = docx; docx = buf;
+    try { await (await bot()).handle(msg({ document: { file_id: `F-${uniq()}`, file_name: name, file_size: buf.length } })); } finally { docx = keep; }
+  };
+  const bot = async () => app.get((await import('../src/memos/doc-bot.service')).DocBotService);
+  const press = async (data: string) => (await bot()).handle({ update_id: Math.floor(Math.random() * 1e9), callback_query: { id: 'q', from: { id: chat }, data, message: { message_id: 9, chat: { id: chat, type: 'private' } } } });
+  const lastBody = () => calls.filter((c) => c.method === 'sendMessage').at(-1)!.body;
+
+  it('спецификация: существующая находится сразу; новой (№30 при №10–11) — предложение создать её; ИНН поставщика запоминается', async () => {
+    const tag = uniq().toUpperCase(), no = `S131-${tag}`, inn = `39${String(Math.floor(Math.random() * 1e7)).padStart(7, '0')}`;
+    const sup = await post(admin, '/api/suppliers').send({ name: `ООО "SPEC ${tag}"` });
+    const mk = async (n: string, amount: string) => (await post(admin, '/api/contracts').send({ supplierId: sup.body.id, number: n, amount, currency: 'UZS', openingPaid: '0' })).body.id as string;
+    const s10 = await mk(`Спецификация\n№10 от13.08.2026 по договору № ${no}\nот 09.06.2026`, '1290240');
+    await mk(`Спецификация  11 от 20.08.2026г\nДоговор №${no} от 09.06.26`, '6370560');
+    const spec = (n: string, date: string) => asDocx(`Приложение № ${n}`, `к Договору № ${no}`, 'от 09.06.2026 г.', `СПЕЦИФИКАЦИЯ № ${n}${date}`,
+      `Поставщик "SPEC ${tag}" MCHJ ИНН ${inn}`, '1 Азот газообразный м3 64 20 160.00 1 290 240.00', 'ИТОГО: 1 290 240.00',
+      '1. Общая сумма договора составляет: 1 290 240.00 (Один миллион двести девяносто тысяч двести сорок сум ) с НДС 12 %');
+    // №10 есть в реестре — сразу карточка, без списка из всех спецификаций
+    calls.length = 0;
+    await sendFile(await spec('10', ''), 'spec10.docx');
+    expect(lastBody().text).toMatch(/Сколько оплачиваем/);
+    expect(lastBody().text).toContain(`📄 Спецификация №10 от13.08.2026 по договору № ${no} от 09.06.2026\n`);
+    expect(lastBody().text).toMatch(new RegExp(`🧠 Запомнил: ИНН ${inn} — поставщику ООО "SPEC ${tag}"`));
+    expect((await prisma.supplier.findUniqueOrThrow({ where: { id: sup.body.id } })).taxId).toBe(inn);
+    expect(await prisma.contractDocument.count({ where: { contractId: s10 } })).toBe(1);
+    // №30 — новой спецификации нет: предложение создать (дата из имени файла)
+    await sendFile(await spec('30', ''), 'Произвольный_документ_30_от_11_12_2026_.docx');
+    expect(texts().join('\n')).toMatch(/Спецификация №30 от 11\.12\.2026/);
+    expect(lastBody().text).toMatch(new RegExp(`Спецификации №30 от 11\\.12\\.2026 к договору №${no} от 09\\.06\\.2026 ещё нет в реестре \\(есть спецификации №10, №11\\) — похоже, это новая спецификация`));
+    expect(lastBody().reply_markup.inline_keyboard[0][0]).toEqual({ text: '➕ Создать спецификацию из файла', callback_data: 'newc' });
+    await press('newc');
+    expect(texts().at(-1)).toMatch(new RegExp(`Какой «№ Заказа/Проект» указать для спецификации №30 к договору №${no}\\?`));
+    await press('nproj');
+    const c = await prisma.contract.findFirstOrThrow({ where: { number: `Спецификация №30 от 11.12.2026 к договору №${no} от 09.06.2026` } });
+    expect(c.supplierId).toBe(sup.body.id);
+    expect(c.contractDate?.toISOString().slice(0, 10)).toBe('2026-12-11');
+    expect(c.amount.toFixed(2)).toBe('1290240.00');
+    expect(texts().at(-1)).toMatch(/Сколько оплачиваем/);
+    // Тот же файл ещё раз — спецификация уже есть
+    await sendFile(await spec('30', ''), 'Произвольный_документ_30_от_11_12_2026_.docx');
+    expect(lastBody().text).toMatch(/Сколько оплачиваем/);
+    expect(await prisma.contract.count({ where: { number: { contains: no }, status: 'ACTIVE' } })).toBe(3);
+  });
+
+  it('тот же номер у другого поставщика и с другой датой — это новый договор: «Создать» и «Это он»; выбор вручную запоминается', async () => {
+    const tag = uniq().toUpperCase(), no = `96${tag}`;
+    const other = await contract(`Договор № ${no} от 28.10.2026`, '9200000', '0');
+    const file = await asDocx(`Договор-счет №${no}`, 'г. Ташкент 11 декабря 2026 г.', `"INTRAST ${tag}" MCHJ (именуемое в дальнейшем – ПОСТАВЩИК), и "NURA-HIGH-TECHNOLOGIES" MCHJ (ПОКУПАТЕЛЬ)`,
+      'Итого: 6 300 000 сум', 'Общая сумма договора составляет 6 300 000 сум.');
+    calls.length = 0;
+    await sendFile(file, 'Произвольный_документ.docx');
+    const b = lastBody();
+    expect(b.text).toMatch(new RegExp(`Договора №${no} от 11\\.12\\.2026 с "INTRAST ${tag}" MCHJ в реестре нет — похоже, это новый договор`));
+    expect(b.text).toMatch(/это не ошибка, у разных поставщиков номера совпадают/);
+    const kb = b.reply_markup.inline_keyboard.flat();
+    expect(kb[0]).toEqual({ text: '➕ Создать договор из файла', callback_data: 'newc' });
+    expect(kb[1].text).toMatch(/^Это он: /);
+    // Пользователь говорит «это он» — бот запоминает и в следующий раз узнаёт договор сам
+    await press('pick:0');
+    expect(lastBody().text).toMatch(new RegExp(`🧠 Запомнил: «"INTRAST ${tag}" MCHJ» — это ООО "MEMO`));
+    await sendFile(file, 'Произвольный_документ.docx');
+    expect(lastBody().text).toMatch(/🧠 Узнал договор по прошлому выбору\.[\s\S]*Сколько оплачиваем/);
+    expect(await prisma.contractDocument.count({ where: { contractId: other } })).toBe(1); // тот же файл не дублируется
+  });
+
   it('команды: /find, /debt, /week, /memos и кнопка «📝 Записка» из поиска; меню команд в Telegram', async () => {
     const { DocBotService, BOT_COMMANDS } = await import('../src/memos/doc-bot.service');
     const bot = app.get(DocBotService);

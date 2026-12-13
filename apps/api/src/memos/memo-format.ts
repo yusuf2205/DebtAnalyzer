@@ -168,9 +168,39 @@ export function contractNoRe(gap = 60) {
   return new RegExp(`(?:договор|контракт|шартнома|shartnoma)[а-яёa-z']*[^№\\n]{0,${gap}}(?:№\\s*)+([0-9A-Za-zА-Яа-яЁё][0-9A-Za-zА-Яа-яЁё\\-/_]*(?:\\s+[0-9A-Za-zА-Яа-яЁё]{1,4}(?=\\s+(?:от|dan)(?![а-яёa-z])))?)`, 'gi');
 }
 
+/**
+ * Спецификация (приложение) в номере реестра или в тексте файла: «Спецификация 16 от 22.09.2026г Договор №131»,
+ * «Cпецификация №25 от 16.11.2026» (C латинская), «Приложение № 30 к Договору № 131», «СПЕЦИФИКАЦИЯ № 1 от 03.12.2026 года».
+ * Дата — YYYY-MM-DD (год «26» → 2026), если указана сразу после номера.
+ */
+export function specOf(raw: string | null | undefined): { no: string; date: string | null } | null {
+  if (!raw) return null;
+  const m = /(?:[CС]пецификаци[яиюей]|приложени[еяюи]|ilova|илова)\s*(?:№\s*)*(\d{1,4}[А-Яа-яA-Za-z]?)(?![\d/-])(?:\s*(?:от|dan)?\s*(\d{1,2})[.,/](\d{1,2})[.,/](\d{2}(?:\d{2})?)(?!\d))?/i.exec(raw);
+  if (!m) return null;
+  const y = m[4] ? (m[4].length === 2 ? `20${m[4]}` : m[4]) : null;
+  return { no: m[1]!.toLowerCase(), date: y ? `${y}-${m[3]!.padStart(2, '0')}-${m[2]!.padStart(2, '0')}` : null };
+}
+
 /** Номер для показа: «Договор №170» → «170» (в тексте уже есть «Договор №»). */
 export function shownContractNo(raw: string | null | undefined): string {
   return (raw ?? '').replace(/^\s*(?:договор|контракт|шартнома)[а-яё]*\s*/i, '').replace(/^№\s*/, '').trim();
+}
+
+/** Заголовок договора для бота: «Договор №230 от 11.12.2026»; спецификация — как в реестре, в одну строку, без второй даты. */
+export function contractTitle(number: string | null | undefined, date?: Date | null): string {
+  const shown = shownContractNo(number).replace(/\s+/g, ' ');
+  const head = /^(?:[CС]пецификаци|приложени|сч[её]т|договор|контракт)/i.test(shown) ? shown : `Договор №${shown}`;
+  return `${head}${date && !numberHasDate(shown) ? ` от ${fmtDateRu(date.toISOString().slice(0, 10))}` : ''}`;
+}
+
+/** В номере уже есть дата («871 от 12.12.2026», «834 от 24,11,2026», «8695М от 25 Ноября 2026 г.») — вторую не добавляем. */
+export const numberHasDate = (shown: string) => /(?:^|\s)(?:от|dan)\s*[«"]?\s*\d/i.test(shown) || /\d{1,2}[./,]\d{1,2}[./,]\d{2,4}/.test(shown);
+const INN_IN_NAME = /[\s,;]*(?:ИНН|СТИР|INN|STIR)(?:\s*\/\s*(?:СТИР|STIR))?[:\s№]*(\d{3}\s?\d{3}\s?\d{3})(?!\d)/gi;
+/** «ООО «Alfa-Metiz» ИНН 206569319» → название без ИНН и сам ИНН (чтобы в записке он был один раз, отдельной строкой). */
+export function splitSupplierInn(name: string, inn?: string | null): { name: string; inn: string | null } {
+  const found = [...name.matchAll(INN_IN_NAME)].map((m) => m[1]!.replace(/\s/g, ''));
+  const clean = name.replace(INN_IN_NAME, '').replace(/\s{2,}/g, ' ').trim() || name;
+  return { name: clean, inn: inn || found[0] || null };
 }
 
 export interface MemoProfile { name: string | null; phone: string | null; prefix: string; next: number | null; nextNumber: string | null; complete: boolean; suggestName: string }

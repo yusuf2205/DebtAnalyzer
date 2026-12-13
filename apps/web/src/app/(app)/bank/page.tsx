@@ -5,6 +5,7 @@ import { useLiveRefresh } from '@/lib/live';
 import { api, money } from '@/lib/api';
 import { useSession } from '@/lib/session';
 import { ContractPicker, CURRENCIES, type PickedContract } from '@/lib/ui';
+import { confirmDialog, promptDialog } from '@/lib/dialogs';
 
 type St = { id: string; filename: string; accountNo: string | null; currency: string; createdAt: string; periodFrom: string | null; periodTo: string | null; counts: Record<string, number> };
 type Line = {
@@ -48,9 +49,9 @@ function LineRow({ l, onDone }: { l: Line; onDone: () => void }) {
         <div className="flex gap-2 flex-wrap mt-1 items-center">
           {l.status === 'UNMATCHED' && <>
             <button className="btn" style={{ padding: '2px 10px' }} disabled={busy} onClick={() => setPick((x) => !x)}>{l.contract ? 'Другой договор' : 'Выбрать договор'}</button>
-            {l.contract && can('payments.create') && <button className="btn btn-primary" style={{ padding: '2px 10px' }} disabled={busy} onClick={() => window.confirm(`Создать платёж ${money(l.amount, l.currency)} от ${d(l.date)} по договору ${l.contract!.number ?? ''} и передать на подтверждение?`) && act('payment')}>Создать платёж</button>}
-            {l.contract && <button className="btn" style={{ padding: '2px 10px' }} disabled={busy} onClick={() => { const note = window.prompt('Почему учтено (например, «внесено в таблицу до подключения синхронизации»):', 'учтено в таблице'); if (note) act('accept', { note }); }}>Учтено</button>}
-            <button className="btn" style={{ padding: '2px 10px' }} disabled={busy} onClick={() => { const note = window.prompt('Что это (налог, зарплата, комиссия банка…):', 'не относится к договорам'); if (note) act('ignore', { note }); }}>Не про договоры</button>
+            {l.contract && can('payments.create') && <button className="btn btn-primary" style={{ padding: '2px 10px' }} disabled={busy} onClick={async () => await confirmDialog(`Создать платёж ${money(l.amount, l.currency)} от ${d(l.date)} по договору ${l.contract!.number ?? ''} и передать на подтверждение?`) && act('payment')}>Создать платёж</button>}
+            {l.contract && <button className="btn" style={{ padding: '2px 10px' }} disabled={busy} onClick={async () => { const note = await promptDialog('Почему учтено (например, «внесено в таблицу до подключения синхронизации»):', 'учтено в таблице'); if (note) act('accept', { note }); }}>Учтено</button>}
+            <button className="btn" style={{ padding: '2px 10px' }} disabled={busy} onClick={async () => { const note = await promptDialog('Что это (налог, зарплата, комиссия банка…):', 'не относится к договорам'); if (note) act('ignore', { note }); }}>Не про договоры</button>
           </>}
           {['MATCHED', 'IGNORED'].includes(l.status) && <button className="btn" style={{ padding: '2px 10px' }} disabled={busy} onClick={() => act('reopen')}>Пересверить</button>}
           {error && <span role="alert" className="b-err text-xs">{error}</span>}
@@ -118,7 +119,7 @@ export default function BankPage() {
     } catch (e) { setError((e as Error).message); } finally { setBusy(false); if (fileRef.current) fileRef.current.value = ''; }
   };
   const remove = async (id: string) => {
-    if (!window.confirm('Удалить выписку из сверки? Платежи, созданные по её строкам, останутся.')) return;
+    if (!await confirmDialog('Удалить выписку из сверки? Платежи, созданные по её строкам, останутся.')) return;
     await api('DELETE', `/bank/statements/${id}`); setOpen(null); load();
   };
   if (!can('reconciliation.view')) return <p role="alert" className="b-err">Недостаточно прав.</p>;

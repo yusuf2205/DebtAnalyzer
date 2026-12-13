@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { api } from './api';
 import { useLiveRefresh } from './live';
 import { useSession } from './session';
+import { confirmDialog } from '@/lib/dialogs';
 
 export type SheetChange = { id: string; at: string; contractId: string | null; rowNumber: number | null; supplierName: string | null; contractNo: string | null; kind: string; field: string | null; fromValue: string | null; toValue: string | null; note: string | null; seenAt: string | null; revertedAt?: string | null; resolution?: string | null };
 
@@ -22,7 +23,7 @@ function ChangeActions({ c, onDone }: { c: SheetChange; onDone?: () => void }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const run = async (path: string, confirmText: string) => {
-    if (!window.confirm(confirmText)) return;
+    if (!await confirmDialog(confirmText)) return;
     setBusy(true); setError('');
     try { await api('POST', `/sheet-sync/changes/${c.id}/${path}`); onDone?.(); } catch (e) { setError((e as Error).message); } finally { setBusy(false); }
   };

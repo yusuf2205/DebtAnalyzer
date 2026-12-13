@@ -3,6 +3,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { api, money } from '@/lib/api';
 import { useSession } from '@/lib/session';
 import { CURRENCIES, Modal } from '@/lib/ui';
+import { confirmDialog } from '@/lib/dialogs';
 
 const MONTHS = ['Январь', 'Февраль', 'Март', 'Апрель', 'Май', 'Июнь', 'Июль', 'Август', 'Сентябрь', 'Октябрь', 'Ноябрь', 'Декабрь'];
 const AMOUNT = /^\d+(\.\d{1,2})?$/;
@@ -124,7 +125,7 @@ export function ContractEditor({ id, preset, onClose, onSaved }: { id?: string |
   }
 
   async function remove() {
-    if (!confirm('Удалить договор? Он уйдёт в архив: исчезнет из списков и итогов, но сохранится в системе, и его можно восстановить.')) return;
+    if (!await confirmDialog('Удалить договор? Он уйдёт в архив: исчезнет из списков и итогов, но сохранится в системе, и его можно восстановить.')) return;
     setBusy(true); setError('');
     try { await api('POST', `/contracts/${id}/archive`); onSaved(id!); } catch (e) { setError((e as Error).message); } finally { setBusy(false); }
   }

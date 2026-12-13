@@ -3,7 +3,7 @@ import { zodOutputFormat } from '@anthropic-ai/sdk/helpers/zod';
 import JSZip from 'jszip';
 import { z } from 'zod';
 import type { Config } from '../config';
-import { contractNoRe } from './memo-format';
+import { contractNoRe, specOf } from './memo-format';
 
 /** Что удалось прочитать из файла договора. Все поля необязательны: пользователь подтверждает их в боте. */
 export const ExtractedSchema = z.object({
@@ -15,6 +15,8 @@ export const ExtractedSchema = z.object({
   currency: z.enum(['UZS', 'USD', 'EUR', 'RUB']).nullable().describe('Валюта суммы договора; сум = UZS'),
   orderNo: z.string().nullable().describe('Номер заказа или проекта, если указан в договоре'),
   goods: z.string().nullable().describe('Кратко: что поставляется (до 100 символов)'),
+  specNo: z.string().nullable().describe('Если документ — спецификация или приложение к договору: номер спецификации/приложения (например «30»), иначе null'),
+  specDate: z.string().nullable().describe('Дата спецификации/приложения в формате YYYY-MM-DD, если указана; иначе null'),
   paymentTerms: z.array(z.object({
     percent: z.number().describe('Процент от суммы договора для этого этапа'),
     label: z.string().nullable().describe('Кратко: когда платится этап, например «предоплата», «после поставки»'),
@@ -24,7 +26,7 @@ export type Extracted = z.infer<typeof ExtractedSchema> & { supplierInns?: strin
 export interface ExtractResult { data: Extracted; method: 'ai' | 'text' | 'none'; warning?: string; /** номер взят из имени файла */ fromFilename?: boolean }
 
 export type FileKind = 'pdf' | 'docx' | 'image';
-export const EMPTY: Extracted = { contractNumber: null, contractDate: null, supplierName: null, supplierInn: null, amount: null, currency: null, orderNo: null, goods: null, paymentTerms: [] };
+export const EMPTY: Extracted = { contractNumber: null, contractDate: null, supplierName: null, supplierInn: null, amount: null, currency: null, orderNo: null, goods: null, specNo: null, specDate: null, paymentTerms: [] };
 
 // unpdf распространяется только как ES-модуль; tsc (commonjs) превратил бы import() в require — вызываем нативный import.
 const esmImport = new Function('s', 'return import(s)') as <T>(s: string) => Promise<T>;
@@ -72,25 +74,9 @@ export function parseContractText(raw: string, ownInn?: string | null): Extracte
   const inns = [...new Set([...text.matchAll(/(?<![A-Za-zА-Яа-яЁё])(?:ИНН|СТИР|STIR|INN)[:\s№]*(\d{3} ?\d{3} ?\d{3})(?!\d)/gi)].map((m) => m[1]!.replace(/ /g, '')))].filter((x) => x !== ownInn);
   out.supplierInns = inns;
   if (inns.length === 1) out.supplierInn = inns[0]!;
-  const MONEY = /\d{1,3}(?: \d{3})+(?:[.,]\d{1,2})?|\d{4,}(?:[.,]\d{1,2})?/;
-  // Узбекский: «Шартноманинг умумий миқдори Ўн етти миллион сўм 00 тийин (…), (17 000 000.00)» — после слов бывает сумма прописью
-  // с «00 тийин», поэтому берём первое число, похожее на деньги (с разрядами или от 4 цифр)
-  const uzSum = (): { 1: string; index: number } | null => {
-    const m = /(?:шартнома(?:нинг)?\s+(?:умумий\s+)?(?:суммаси|миқдори|қиймати)|shartnoma(?:ning)?\s+(?:umumiy\s+)?(?:summasi|miqdori|qiymati))([^\n]{0,300})/i.exec(text);
-    const n = m ? MONEY.exec(m[1]!) : null;
-    return m && n ? { 1: n[0], index: m.index } : null;
-  };
-  const sum = /(?:общая\s+)?сумма\s+(?:настоящего\s+)?(?:договора|контракта)[^0-9]{0,120}?(\d[\d ]{2,}(?:[.,]\d{1,2})?)/i.exec(text) ?? uzSum();
-  if (sum) out.amount = sum[1]!.trim().replace(/ /g, '').replace(',', '.');
-  // Сумма договора не указана («определяется счетами-фактурами») — берём из спецификации: «Общая сумма спецификации …» или строка «ИТОГО»
-  let sumAt = sum?.index ?? -1;
-  if (!out.amount) {
-    const spec = /общая\s+сумма\s+(?:спецификации|поставки|заказа)[^0-9\n]{0,80}(\d{1,3}(?: \d{3})+(?:[.,]\d{1,2})?|\d{4,}(?:[.,]\d{1,2})?)/i.exec(text);
-    const itogo = /(?:итого|жами|jami)\s*:?([^\n]*)/i.exec(text);
-    const last = itogo ? [...itogo[1]!.matchAll(/\d{1,3}(?: \d{3})+(?:[.,]\d{1,2})?|\d{4,}(?:[.,]\d{1,2})?/g)].pop() : undefined;
-    if (spec) { out.amount = spec[1]!.replace(/ /g, '').replace(',', '.'); sumAt = spec.index; }
-    else if (last) { out.amount = last[0].replace(/ /g, '').replace(',', '.'); sumAt = Math.max(0, itogo!.index - 1500); }
-  }
+  const found = findAmount(text);
+  if (found) out.amount = found.amount;
+  const sumAt = found?.at ?? -1;
   const SUM = /(?:^|[^а-яё])(?:сум|сўм)(?![а-яё])|uzs/;
   const tail = sumAt >= 0 ? text.slice(sumAt, sumAt + 1800).toLowerCase() : text.toLowerCase();
   out.currency = /долл|usd|\$/.test(tail) ? 'USD' : /евро|eur|€/.test(tail) ? 'EUR' : /рос[а-яё]*\s+руб|rub|₽/.test(tail) ? 'RUB' : SUM.test(tail) ? 'UZS' : null;
@@ -111,7 +97,89 @@ export function parseContractText(raw: string, ownInn?: string | null): Extracte
   const total = terms.reduce((a, t) => a + t.percent, 0);
   if (terms.length && Math.abs(total - 100) < 0.01) out.paymentTerms = terms;
   out.goods = parseGoods(text);
+  const sp = docSpec(text);
+  if (sp) { out.specNo = sp.no; out.specDate = sp.date; }
   return out;
+}
+
+// ───────── Сумма договора ─────────
+/** Деньги цифрами: «43 008 000-00», «10 799 999.62», «38 400 000,00», «17000000». Не «00» и не «62» (это тийины). */
+const MONEY_RE = /\d{1,3}(?:[ \u00a0]\d{3})+(?:[.,-]\d{2}(?!\d))?|\d{4,}(?:[.,-]\d{2}(?!\d))?/g;
+const moneyNorm = (s: string) => s.replace(/[ \u00a0]/g, '').replace(/[,-](\d{2})$/, '.$1');
+
+const NUM_WORDS: Record<string, number> = {
+  ноль: 0, один: 1, одна: 1, одно: 1, два: 2, две: 2, три: 3, четыре: 4, пять: 5, шесть: 6, семь: 7, восемь: 8, девять: 9, десять: 10,
+  одиннадцать: 11, двенадцать: 12, тринадцать: 13, четырнадцать: 14, пятнадцать: 15, шестнадцать: 16, семнадцать: 17, восемнадцать: 18, девятнадцать: 19,
+  двадцать: 20, тридцать: 30, сорок: 40, пятьдесят: 50, шестьдесят: 60, семьдесят: 70, восемьдесят: 80, девяносто: 90,
+  сто: 100, двести: 200, триста: 300, четыреста: 400, пятьсот: 500, шестьсот: 600, семьсот: 700, восемьсот: 800, девятьсот: 900,
+  // узбекский (кириллица и латиница)
+  бир: 1, икки: 2, уч: 3, тўрт: 4, турт: 4, беш: 5, олти: 6, етти: 7, саккиз: 8, тўққиз: 9, туккиз: 9, ўн: 10, ун: 10, йигирма: 20, ўттиз: 30, уттиз: 30,
+  қирқ: 40, кирк: 40, эллик: 50, олтмиш: 60, етмиш: 70, саксон: 80, тўқсон: 90, туксон: 90,
+  bir: 1, ikki: 2, uch: 3, "to'rt": 4, tort: 4, besh: 5, olti: 6, yetti: 7, sakkiz: 8, "to'qqiz": 9, "o'n": 10, on: 10, yigirma: 20, "o'ttiz": 30,
+  qirq: 40, ellik: 50, oltmish: 60, yetmish: 70, sakson: 80, "to'qson": 90,
+};
+const HUNDRED = new Set(['юз', 'yuz']);
+const SCALES: [RegExp, number][] = [[/^(?:тысяч[аиь]?|минг|ming)$/, 1e3], [/^(?:миллион(?:а|ов)?|million|milliondan)$/, 1e6], [/^(?:миллиард(?:а|ов)?|milliard)$/, 1e9]];
+
+/**
+ * Сумма прописью: «Сорок три миллиона восемь тысяч сум 00 тийин» → 43008000; «…девяносто девять сум 62 тийин» → 10799999.62;
+ * «Ўн етти миллион сўм» → 17000000. Читается с начала строки до первого слова, которое не число. null — если прописи нет.
+ */
+export function wordsToAmount(text: string): string | null {
+  const words = text.toLowerCase().replace(/[ʻʼ’‘`]/g, "'").split(/[\s,]+/).filter(Boolean);
+  let total = 0, cur = 0, n = 0, i = 0;
+  for (; i < words.length; i++) {
+    const w = words[i]!.replace(/^[(«"]+|[).»":;]+$/g, '');
+    if (w in NUM_WORDS) { cur += NUM_WORDS[w]!; n++; continue; }
+    if (HUNDRED.has(w)) { cur = (cur || 1) * 100; n++; continue; }
+    const sc = SCALES.find(([re]) => re.test(w));
+    if (sc) { total += (cur || 1) * sc[1]; cur = 0; n++; continue; }
+    break;
+  }
+  if (!n) return null;
+  total += cur;
+  // «… сум 62 тийин» / «so'm 00 tiyin»
+  const rest = words.slice(i, i + 4).join(' ');
+  const t = /^(?:сум|сўм|сумов|суммы|so'm|som|uzs)?\s*(\d{1,2})\s*(?:тийин|тиын|tiyin)/.exec(rest);
+  const cents = t ? Number(t[1]) : 0;
+  return cents ? `${total}.${String(cents).padStart(2, '0')}` : String(total);
+}
+
+/**
+ * Сумма договора. По надёжности:
+ * 1) после «Общая сумма договора / Сумма договора / Шартноманинг умумий суммаси (миқдори, қиймати)»: число в скобках «(10 799 999.62)»,
+ *    затем сумма прописью, затем первое число, похожее на деньги (не тийины «00»/«62» и не НДС после «в т.ч.»);
+ * 2) «Общая сумма спецификации/поставки»; 3) последнее число строки «ИТОГО / Всего / Жами / Jami».
+ * Если сумма у слов «сумма договора» явно меньше «Итого» (взялась часть), берётся «Итого».
+ */
+export function findAmount(text: string): { amount: string; at: number } | null {
+  const lineTotal = (): { amount: string; at: number } | null => {
+    for (const m of text.matchAll(/(?:^|\n)\s*(?:итого|всего|жами|jami)(?:\s+(?:к\s+оплате|по\s+договору|с\s+ндс))?\s*:?([^\n]*)/gi)) {
+      const last = [...m[1]!.matchAll(MONEY_RE)].pop();
+      if (last) return { amount: moneyNorm(last[0]), at: Math.max(0, m.index! - 1500) };
+    }
+    return null;
+  };
+  const kw = /(?:общая\s+)?(?:сумма|стоимость)\s+(?:настоящего\s+)?(?:договора|контракта)|(?:шартнома(?:нинг)?|shartnoma(?:ning)?)\s+(?:умумий\s+|umumiy\s+)?(?:суммаси|миқдори|микдори|қиймати|киймати|summasi|miqdori|qiymati)/gi;
+  const total = lineTotal();
+  for (const m of text.matchAll(kw)) {
+    // окно до конца предложения/абзаца (сумма прописью бывает в две строки)
+    let win = text.slice(m.index! + m[0].length, m.index! + m[0].length + 400);
+    win = win.split(/\n\s*\d+(?:\.\d+)*\.?\s|\n\s*\n/)[0]!;
+    const vat = win.search(/в\s+т\.\s*ч\.?|в\s+том\s+числе|включая\s+ндс|шу\s+жумладан|ққс\s+билан|ндс\s*[:\-]/i);
+    const main = vat > 0 ? win.slice(0, vat) : win;
+    const paren = /\(\s*(\d{1,3}(?:[ \u00a0]\d{3})+(?:[.,-]\d{2})?|\d{4,}(?:[.,-]\d{2})?)\s*\)/.exec(win);
+    const lead = main.replace(/^[\s:–—-]*(?:составляет|составит|равна|равняется|определяется\s+в\s+размере|в\s+размере|ташкил\s+этади|tashkil\s+etadi)?[\s:–—-]*/i, '');
+    const words = wordsToAmount(lead);
+    const digits = [...main.matchAll(MONEY_RE)][0];
+    const v = paren ? moneyNorm(paren[1]!) : words && Number(words) > 0 ? words : digits ? moneyNorm(digits[0]) : null;
+    if (!v || !(Number(v) > 0)) continue;
+    if (total && Number(v) < Number(total.amount) / 50) return total;   // взялось что-то мелкое — верим «Итого»
+    return { amount: v, at: m.index! };
+  }
+  const spec = /общая\s+сумма\s+(?:спецификации|поставки|заказа)[^0-9\n]{0,80}(\d{1,3}(?:[ \u00a0]\d{3})+(?:[.,-]\d{2})?|\d{4,}(?:[.,-]\d{2})?)/i.exec(text);
+  if (spec) return { amount: moneyNorm(spec[1]!), at: spec.index };
+  return total;
 }
 
 const FORMS = 'ООО|ОАО|АО|ЧП|ИП|МЧЖ|ХК|OOO|LLC|JV|MChJ|MCHJ|XK|QK|AJ|АЖ|ЧФ|XF|YaTT|ЯТТ';
@@ -158,17 +226,43 @@ export function parseSupplier(text: string): string | null {
   return first ? tidy(first[0]) : null;
 }
 
+/**
+ * Документ — спецификация/приложение к договору: заголовок «СПЕЦИФИКАЦИЯ № 30», «Приложение № 30 к Договору № 131» —
+ * в начале текста или отдельной строкой. Упоминание в тексте договора («согласно Спецификации (Приложение №1)») не считается.
+ */
+export function docSpec(text: string): { no: string; date: string | null } | null {
+  // Протокол подписания Didox/Faktura: «Название документа Спецификация» + «Номер и дата документа № 30 от 11.12.2026»
+  const dx = /Название\s+документа[ \t]+(?:[CС]пецификаци[яи]|приложени[ея])[^\n]*\n[ \t]*Номер\s+и\s+дата\s+документа[ \t]*№?[ \t]*([0-9]{1,4}[А-Яа-яA-Za-z]?)[ \t]+от[ \t]+(\d{1,2})[./](\d{1,2})[./](\d{4})/i.exec(text);
+  if (dx) return { no: dx[1]!.toLowerCase(), date: `${dx[4]}-${dx[3]!.padStart(2, '0')}-${dx[2]!.padStart(2, '0')}` };
+  // Шапка — до номера договора («Приложение № 30 к Договору № 131»), иначе в «Предмете договора» найдётся «(Приложение №1)»
+  const at = contractNoRe(60).exec(text)?.index ?? 0;
+  const head = specOf(text.slice(0, Math.min(at, 500)));
+  const line = /(?:^|\n)[ \t]*((?:[CС]пецификаци[яи]|приложени[ея])[ \t]*№[^\n]*(?:\n[^\n]*)?)/i.exec(text);
+  const a = head ?? (line ? specOf(line[1]!) : null);
+  if (!a) return null;
+  // Дата может быть в другой строке заголовка: «СПЕЦИФИКАЦИЯ № 30» … «от 11.12.2026» — берём из повторного упоминания с датой
+  if (!a.date) {
+    for (const m of text.matchAll(/(?:[CС]пецификаци[яи]|приложени[ея])[^\n]{0,40}/gi)) {
+      const s = specOf(m[0]);
+      if (s?.no === a.no && s.date) return s;
+    }
+  }
+  return a;
+}
+
 /** Номер и дата из имени файла: «Шартнома (СК)_ №54 27.11.2026 дан.pdf», «Договор 1241Ш от 01.02.2026.docx». */
 export function parseFilename(name: string): { number: string | null; date: string | null } {
   const base = name.replace(/\.[a-z0-9]{2,5}$/i, '').replace(/_/g, ' ');
   const n = /№+\s*([0-9A-Za-zА-Яа-яЁё][0-9A-Za-zА-Яа-яЁё\-/]*)/.exec(base) ?? /(?:договор|контракт|шартнома|shartnoma)[а-яё]*\s+(?:поставки\s+)?(\d[0-9A-Za-zА-Яа-яЁё\-/]*)/i.exec(base);
-  const d = /(\d{2})[./](\d{2})[./](\d{4})/.exec(base);
-  return { number: n ? n[1]!.replace(/[-/]+$/, '') : null, date: d ? `${d[3]}-${d[2]}-${d[1]}` : null };
+  // «Произвольный_документ_30_от_11_12_2026» — дата через подчёркивания
+  const d = /(\d{2})[./](\d{2})[./](\d{4})/.exec(base) ?? /(?:от|dan)\s+(\d{2})\s+(\d{2})\s+(\d{4})(?!\d)/i.exec(base);
+  const n2 = n ? null : /(?:^|\s)(\d[0-9A-Za-zА-Яа-яЁё\-/]*)\s+(?:от|dan)\s+\d/i.exec(base);
+  return { number: n ? n[1]!.replace(/[-/]+$/, '') : n2 ? n2[1]! : null, date: d ? `${d[3]}-${d[2]}-${d[1]}` : null };
 }
 
 /** Первая строка таблицы спецификации («№ | Наименование изделия | Ед. изм | Кол-во…»): название, без единиц и чисел. */
 export function parseSpecRow(text: string): string | null {
-  for (const head of text.matchAll(/наименование\s+(?:изделия|изделий|товара|товаров|продукции|материала|оборудования)|маҳсулот\s+номи|mahsulot\s+nomi|товар\s+номи/gi)) {
+  for (const head of text.matchAll(/наименование\s+(?:изделия|изделий|товара|товаров|продукции|материала|оборудования)|маҳсулот\s+номи|mahsulot\s+nomi|товар\s+номи|№\s*наименование(?=\s)/gi)) {
     const r = specRowAt(text, head.index!);
     if (r) return r;
   }
@@ -177,13 +271,16 @@ export function parseSpecRow(text: string): string | null {
 
 function specRowAt(text: string, at: number): string | null {
   const lines = text.slice(at, at + 3000).split('\n').slice(1);
-  const i = lines.findIndex((l) => /^\s*1[.)]?\s+\p{L}/u.test(l));
+  // «1 Азот газообразный …» или «1» отдельной строкой, а название — со следующей
+  const i = lines.findIndex((l, k) => /^\s*1[.)]?\s+\p{L}/u.test(l) || (/^\s*1[.)]?\s*$/.test(l) && /^\s*\p{L}/u.test(lines[k + 1] ?? '')));
   if (i < 0 || i > 15) return null;
+  if (/^\s*1[.)]?\s*$/.test(lines[i]!)) { lines.splice(i, 2, `1 ${lines[i + 1]!.trim()}`); }
   const UNIT = /^(?:пог|шт|кг|тн?|м[23²³]?|компл|комп|л|упак|рул|пар|лист|набор|кв)\.?(?:\s|$)|^\d[\d.,]*(?:\s+\d[\d.,]*)*$/i;   // единица или чистые числа — конец названия («8732-78» из ГОСТа — продолжение)
   const parts = [lines[i]!.replace(/^\s*1[.)]?\s+/, '')];
   // Код каталога («02710003001000000 - Дизел») — уже не название
-  for (const l of lines.slice(i + 1, i + 3)) { if (UNIT.test(l.trim()) || /^\s*2[.)]?\s/.test(l) || /^\s*\d{8,}/.test(l)) break; parts.push(l.trim()); }
-  let name = parts.join(' ').split(/\s+(?:пог\.?\s*м|шт|кг|тн?|м[23²³]?|компл|қоп|дона|литр|тонна|tonna|dona)\.?\s+\d/i)[0]!.replace(/\s+\d[\d\s.,]*$/, '').replace(/\s+/g, ' ').trim();
+  // продолжение названия — до единицы, чисел, кода каталога или «-» (пустая графа)
+  for (const l of lines.slice(i + 1, i + 5)) { if (UNIT.test(l.trim()) || /^\s*2[.)]?\s/.test(l) || /^\s*\d{8,}/.test(l) || /^\s*[-–—]\s/.test(l)) break; parts.push(l.trim()); }
+  let name = parts.join(' ').split(/\s+[-–—]\s+(?:штук|шт|кг|м|л)|\s+(?:пог\.?\s*м|шт|штук|кг|тн?|м[23²³]?|компл|қоп|дона|литр|тонна|tonna|dona)\.?\s+\d/i)[0]!.replace(/\s+\d[\d\s.,]*$/, '').replace(/\s+/g, ' ').trim();
   if (name.length < 3) return null;
   const rest = lines.slice(i + 1, i + 60);
   const end = rest.findIndex((l) => /итого|всего|жами|jami/i.test(l));
@@ -234,10 +331,11 @@ const PROMPT = `Это договор поставки, спецификация
 Извлеки данные ПОСТАВЩИКА (продавца/исполнителя) и договора. Если поля нет в документе — верни null, ничего не придумывай.
 Правила:
 - Номер договора переписывай полностью, как в документе, включая буквы и части через пробел или дефис: «к Договору № 266 М4 от 10.07.2026» → «266 М4»; «№№54» → «54».
-- Если это спецификация или приложение «к договору № X» — нужен номер и дата ДОГОВОРА (X), а не номер спецификации/приложения.
+- Если это спецификация или приложение «к договору № X» — в contractNumber/contractDate номер и дата ДОГОВОРА (X), а номер и дата самой спецификации/приложения — в specNo/specDate. Для обычного договора specNo и specDate = null.
 - Узбекские слова: «шартнома/shartnoma» = договор, «сотувчи/sotuvchi», «етказиб берувчи», «бажарувчи/bajaruvchi», «ижрочи» = поставщик, «харидор/xaridor», «буюртмачи», «мижоз» = покупатель, «жами/jami» = итого, «шартноманинг умумий миқдори/суммаси/қиймати» = общая сумма договора, «сўм/so'm» = UZS, «шартнома тузиш санаси» = дата договора, «маҳсулот номи» = наименование товара, «СТИР/STIR» = ИНН, «МЧЖ/MChJ» = ООО.
 - Слова-роли («ПОСТАВЩИК», «Покупатель», «Сотувчи») — не название организации. Название — то, что в кавычках рядом с формой (ООО/МЧЖ/MChJ…).
 - ИНН (СТИР) поставщика — 9 цифр из реквизитов поставщика, не покупателя.
+- Сумма договора — полная (с НДС): «Общая сумма договора», «Шартноманинг умумий суммаси/миқдори», иначе последнее число строки «ИТОГО/Жами». Если сумма написана прописью («Сорок три миллиона восемь тысяч сум 00 тийин») — переведи в число (43008000); «62 тийин» — это копейки (.62), а не сумма. «43 008 000-00» = 43008000.00. Не путай с суммой НДС («в т.ч. НДС»).
 График оплаты — проценты от общей суммы договора по порядку (например предоплата 30 %, затем 70 % после поставки).
 Если график задан суммами, переведи их в проценты от общей суммы.`;
 
@@ -252,6 +350,12 @@ export async function extractContract(cfg: Config, buf: Buffer, kind: FileKind, 
     const f = parseFilename(filename);
     if (!r.data.contractNumber && f.number) { r.data.contractNumber = f.number; r.data.contractDate ??= f.date; r.fromFilename = true; }
     else if (!r.data.contractDate && f.date && r.data.contractNumber && f.number && f.number === r.data.contractNumber) r.data.contractDate = f.date;
+  }
+  // Спецификация без даты в тексте: «Произвольный_документ_30_от_11_12_2026.pdf» — дата спецификации №30 из имени файла
+  r.data.specNo ??= null; r.data.specDate ??= null;
+  if (filename && r.data.specNo && !r.data.specDate) {
+    const f = parseFilename(filename);
+    if (f.date && f.number && f.number.toLowerCase() === r.data.specNo.toLowerCase()) r.data.specDate = f.date;
   }
   return r;
 }

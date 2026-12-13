@@ -5,6 +5,7 @@ import { api, money } from '@/lib/api';
 import { useLiveRefresh } from '@/lib/live';
 import { useSession } from '@/lib/session';
 import { ContractPicker, Modal, type PickedContract } from '@/lib/ui';
+import { confirmDialog } from '@/lib/dialogs';
 
 type Memo = {
   id: string; number: string; memoDate: string; contract: { id: string; number: string | null }; supplier: { id: string; name: string };
@@ -199,7 +200,7 @@ function TelegramPanel() {
   useEffect(() => { load(); }, [load]);
   if (!tg) return null;
   const link = async () => { try { setCode(await api('POST', '/memos/telegram/link')); } catch (e) { setError((e as Error).message); } };
-  const unlink = async (id: string) => { if (!window.confirm('Отвязать этот Telegram?')) return; try { await api('DELETE', `/memos/telegram/${id}`); load(); } catch (e) { setError((e as Error).message); } };
+  const unlink = async (id: string) => { if (!await confirmDialog('Отвязать этот Telegram?')) return; try { await api('DELETE', `/memos/telegram/${id}`); load(); } catch (e) { setError((e as Error).message); } };
   return (
     <section className="panel p-4 space-y-2 text-sm">
       <h2 className="font-semibold">Telegram-бот документов</h2>
@@ -269,7 +270,7 @@ export default function MemosPage() {
   }, []);
   if (!can('payments.view')) return <p role="alert" className="b-err">Недостаточно прав.</p>;
   const cancel = async (m: Memo) => {
-    if (!window.confirm(`Отменить записку ${m.number}? Заявка на оплату по ней тоже будет отменена.`)) return;
+    if (!await confirmDialog(`Отменить записку ${m.number}? Заявка на оплату по ней тоже будет отменена.`)) return;
     try { await api('POST', `/memos/${m.id}/cancel`); load(); } catch (e) { setError((e as Error).message); }
   };
   return (

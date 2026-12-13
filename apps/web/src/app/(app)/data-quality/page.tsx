@@ -5,6 +5,7 @@ import { api, money } from '@/lib/api';
 import { useLiveRefresh } from '@/lib/live';
 import { useSession } from '@/lib/session';
 import { CURRENCIES } from '@/lib/ui';
+import { confirmDialog, promptDialog } from '@/lib/dialogs';
 
 type Blocked = { batchId: string; identityKey: string; rowNumber: number; supplier: string | null; contractNo: string | null; goods: string | null; amount: string | null; currencyRaw: string | null; reasons: string[]; currencyFixable: boolean; fix: string | null };
 type Issue = { identityKey: string; code: string; label: string; rowNumber: number; cell: string | null; message: string; original: string | null; supplier: string | null; contractNo: string | null; amount: string | null; currency: string | null; contractId: string | null; ack: { at: string; note: string | null } | null };
@@ -25,7 +26,7 @@ function BlockedRow({ b, spreadsheetId, onDone }: { b: Blocked; spreadsheetId: s
   const [error, setError] = useState('');
   const save = async () => {
     if (!cur) return;
-    if (!window.confirm(`Загрузить договор ${b.contractNo ?? ''} (${b.supplier ?? ''}) на ${b.amount} ${cur}? Валюта запомнится для этой строки и при включённой записи появится в таблице.`)) return;
+    if (!await confirmDialog(`Загрузить договор ${b.contractNo ?? ''} (${b.supplier ?? ''}) на ${b.amount} ${cur}? Валюта запомнится для этой строки и при включённой записи появится в таблице.`)) return;
     setBusy(true); setError('');
     try { await api('POST', '/data-quality/currency', { batchId: b.batchId, rowNumber: b.rowNumber, currency: cur }); onDone(); }
     catch (e) { setError((e as Error).message); } finally { setBusy(false); }
@@ -60,7 +61,7 @@ function IssueRow({ i, spreadsheetId, onDone }: { i: Issue; spreadsheetId: strin
   const [busy, setBusy] = useState(false);
   const toggle = async () => {
     let note: string | null = null;
-    if (!i.ack) { note = window.prompt('Отметить как разобранное. Комментарий (необязательно):', ''); if (note === null) return; }
+    if (!i.ack) { note = await promptDialog('Отметить как разобранное. Комментарий (необязательно):', ''); if (note === null) return; }
     setBusy(true);
     try { await api('POST', i.ack ? '/data-quality/unack' : '/data-quality/ack', { identityKey: i.identityKey, code: i.code, ...(note ? { note } : {}) }); onDone(); } finally { setBusy(false); }
   };

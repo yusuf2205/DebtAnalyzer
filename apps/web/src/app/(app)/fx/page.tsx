@@ -3,6 +3,7 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useLiveRefresh } from '@/lib/live';
 import { api, money } from '@/lib/api';
 import { useSession } from '@/lib/session';
+import { confirmDialog, promptDialog } from '@/lib/dialogs';
 
 const ST: Record<string, [string, string]> = { PENDING_CONFIRMATION: ['Ожидает подтверждения', 'b-warn'], CONFIRMED: ['Подтверждён', 'b-ok'], REJECTED: ['Отклонён', 'b-mute'] };
 const CURS = ['USD', 'EUR', 'RUB'];
@@ -19,7 +20,7 @@ export default function FxPage() {
   useEffect(() => { load(); }, []);
   useLiveRefresh(load);
   const act = async (fn: () => Promise<any>, ok?: string) => { setError(''); setNotice(''); try { await fn(); await load(); if (ok) setNotice(ok); } catch (e) { setError((e as Error).message); } };
-  const askDate = (r: any) => (r.effectiveDate ? undefined : (prompt('У курса нет даты. Укажите дату действия (ГГГГ-ММ-ДД):') ?? null));
+  const askDate = async (r: any) => (r.effectiveDate ? undefined : (await promptDialog('У курса нет даты. Укажите дату действия (ГГГГ-ММ-ДД):') ?? null));
   const manage = can('fx.manage');
   const pendingAll = (rates ?? []).filter((r) => r.status === 'PENDING_CONFIRMATION');
   const pendingDated = pendingAll.filter((r) => r.effectiveDate);
@@ -33,7 +34,7 @@ export default function FxPage() {
   }
   async function confirmAll() {
     const list = pendingDated.map((r) => `${r.currency} ${money(r.uzsPerUnit)} UZS на ${r.effectiveDate.slice(0, 10)}`).join(String.fromCharCode(10));
-    if (!confirm(`Подтвердить ${pendingDated.length} курсов? После этого они начнут применяться в расчётах (итоги в UZS).${String.fromCharCode(10, 10)}${list}`)) return;
+    if (!await confirmDialog(`Подтвердить ${pendingDated.length} курсов? После этого они начнут применяться в расчётах (итоги в UZS).${String.fromCharCode(10, 10)}${list}`)) return;
     setError(''); setNotice('');
     let ok = 0;
     try { for (const r of pendingDated) { await api('POST', `/fx/rates/${r.id}/confirm`, {}); ok++; } setNotice(`Подтверждено курсов: ${ok}.`); }
@@ -88,7 +89,7 @@ export default function FxPage() {
             <td><span className={`badge ${st[1]}`}>{st[0]}</span></td>
             <td className="whitespace-nowrap">{manage && (<>
               {r.status === 'PENDING_CONFIRMATION' && (<>
-                <button className="btn" onClick={() => { const d = askDate(r); if (d !== null) act(() => api('POST', `/fx/rates/${r.id}/confirm`, d ? { effectiveDate: d } : {}), 'Курс подтверждён и применяется в расчётах.'); }}>Подтвердить</button>{' '}
+                <button className="btn" onClick={async () => { const d = await askDate(r); if (d !== null) act(() => api('POST', `/fx/rates/${r.id}/confirm`, d ? { effectiveDate: d } : {}), 'Курс подтверждён и применяется в расчётах.'); }}>Подтвердить</button>{' '}
                 <button className="btn" onClick={() => act(() => api('POST', `/fx/rates/${r.id}/reject`), 'Курс отклонён.')}>Отклонить</button>{' '}</>)}
               {r.status !== 'REJECTED' && <button className="btn" onClick={() => edit(r)}>Изменить</button>}</>)}</td></tr>); })}
           {rates?.length === 0 && <tr><td colSpan={6} className="muted">Курсов пока нет</td></tr>}</tbody></table></div>

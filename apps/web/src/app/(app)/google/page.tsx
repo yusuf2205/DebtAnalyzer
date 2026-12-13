@@ -4,6 +4,7 @@ import { useSearchParams } from 'next/navigation';
 import { Suspense, useCallback, useEffect, useState } from 'react';
 import { api, ApiError } from '@/lib/api';
 import { useSession } from '@/lib/session';
+import { confirmDialog } from '@/lib/dialogs';
 
 export default function Page() { return <Suspense fallback={<p className="muted">Загрузка…</p>}><GooglePage /></Suspense>; }
 
@@ -88,7 +89,7 @@ function GooglePage() {
           : conn
             ? <div className="flex gap-3 items-center flex-wrap"><span>Подключён: <b>{conn.email ?? 'аккаунт Google'}</b> <span className="muted text-xs">({conn.canWrite ? 'чтение и запись таблиц' : 'только чтение таблиц'}{conn.canDrive ? ', копии в Google Drive' : ''})</span></span>
                 {(!conn.canWrite || !conn.canDrive) && <button className="btn btn-primary" onClick={() => connect(true)}>Разрешить запись в таблицы и копии в Drive</button>}
-                <button className="btn" onClick={() => confirm('Отключить Google-аккаунт?') && run('disc', async () => { await api('POST', '/google/oauth/disconnect'); load(); })}>Отключить</button></div>
+                <button className="btn" onClick={async () => await confirmDialog('Отключить Google-аккаунт?') && run('disc', async () => { await api('POST', '/google/oauth/disconnect'); load(); })}>Отключить</button></div>
             : <div className="space-y-1"><button className="btn btn-primary" onClick={() => connect(true)}>Подключить Google</button>
                 <p className="muted text-xs">Войдите аккаунтом, у которого есть доступ к таблицам. Приложение получит право читать и записывать таблицы и хранить свои файлы в своей папке на Google Drive (к остальному Диску доступа нет).</p></div>}
       </section>
@@ -146,7 +147,7 @@ function GooglePage() {
                   {can('import.run') && <button className="btn" disabled={!!busy || s.syncing} onClick={() => syncNow(s.id)}>{busy === `sync-${s.id}` ? '…' : 'Синхронизировать'}</button>}{' '}
                   {manage && <>
                     <button className="btn" onClick={() => run('auto', async () => { await api('PATCH', `/google/sources/${s.id}`, { autoSync: !s.autoSync }); load(); })}>{s.autoSync ? 'Выкл. авто' : 'Вкл. авто'}</button>{' '}
-                    <button className="btn" onClick={() => confirm('Удалить источник? Уже сохранённые договоры останутся.') && run('del', async () => { await api('DELETE', `/google/sources/${s.id}`); load(); })}>Удалить</button></>}</td>
+                    <button className="btn" onClick={async () => await confirmDialog('Удалить источник? Уже сохранённые договоры останутся.') && run('del', async () => { await api('DELETE', `/google/sources/${s.id}`); load(); })}>Удалить</button></>}</td>
               </tr>); })}
               {sources?.length === 0 && <tr><td colSpan={7} className="muted">Таблицы ещё не подключены</td></tr>}</tbody></table>
         </div>
@@ -179,7 +180,7 @@ function GooglePage() {
                   <div className="panel p-3 space-y-1" style={{ borderColor: 'var(--pending)' }}>
                     <b className="b-warn">Запись приостановлена: к записи {lp.blocked.planned} ячеек (предел без подтверждения — {lp.blocked.limit}).</b>
                     <p className="text-sm muted">Так бывает при первом включении, если данные приложения и таблицы заметно расходятся. Проверьте и подтвердите — тогда всё будет записано в таблицу.</p>
-                    <button className="btn btn-primary" disabled={!!busy} onClick={() => confirm(`Записать в таблицу ${lp.blocked.planned} ячеек?`) && runLive(s.id, true)}>Записать всё ({lp.blocked.planned})</button>
+                    <button className="btn btn-primary" disabled={!!busy} onClick={async () => await confirmDialog(`Записать в таблицу ${lp.blocked.planned} ячеек?`) && runLive(s.id, true)}>Записать всё ({lp.blocked.planned})</button>
                   </div>)}
                 {s.liveSync && <HookBlock source={s} onChange={load} />}
                 {lp?.skipped?.length > 0 && <details><summary className="text-sm cursor-pointer">Что пропущено ({lp.skipped.length})</summary><ul className="text-xs list-disc pl-5">{lp.skipped.slice(0, 20).map((x: any, i: number) => <li key={i}>{x.contract ?? '—'}: {x.field} — {x.reason}</li>)}</ul></details>}
@@ -239,12 +240,12 @@ function pfInstall() {
 }
 ` : '';
   const create = async () => {
-    if (source.hasHook && !window.confirm('Выдать новый ключ? Старый скрипт в таблице перестанет работать — его нужно будет заменить новым.')) return;
+    if (source.hasHook && !await confirmDialog('Выдать новый ключ? Старый скрипт в таблице перестанет работать — его нужно будет заменить новым.')) return;
     setError('');
     try { const r = await api<{ token: string }>('POST', `/sheet-sync/sources/${source.id}/hook`); setToken(r.token); onChange(); } catch (e) { setError((e as Error).message); }
   };
   const drop = async () => {
-    if (!window.confirm('Отключить сигнал из таблицы? Изменения будут приходить при опросе раз в минуту.')) return;
+    if (!await confirmDialog('Отключить сигнал из таблицы? Изменения будут приходить при опросе раз в минуту.')) return;
     await api('DELETE', `/sheet-sync/sources/${source.id}/hook`).catch((e) => setError((e as Error).message)); setToken(null); onChange();
   };
   const copy = async () => { try { await navigator.clipboard.writeText(script); setCopied(true); setTimeout(() => setCopied(false), 2000); } catch { /* выделите текст вручную */ } };

@@ -6,6 +6,7 @@ import { api, money } from '@/lib/api';
 import { useSession } from '@/lib/session';
 import { useLiveRefresh } from '@/lib/live';
 import { CURRENCIES, ContractPicker, Modal, compact, qs, type PickedContract } from '@/lib/ui';
+import { confirmDialog } from '@/lib/dialogs';
 
 const MONTHS = ['Январь', 'Февраль', 'Март', 'Апрель', 'Май', 'Июнь', 'Июль', 'Август', 'Сентябрь', 'Октябрь', 'Ноябрь', 'Декабрь'];
 const num = (v: any) => Number(v ?? 0);
@@ -267,7 +268,7 @@ function CellModal({ row, cell, year, month, manage, onClose, onDone }: any) {
             <label className="block space-y-1"><span className="muted text-xs">Комментарий</span><input className="input w-full" value={note} onChange={(e) => setNote(e.target.value)} /></label>
             {cell.source === 'IMPORT' && <p className="text-xs muted">Запись пришла из таблицы. После правки она станет ручной и не будет перезаписана повторным импортом.</p>}
             <div className="flex gap-2"><button className="btn btn-primary" disabled={busy}>Сохранить</button>
-              <button type="button" className="btn" disabled={busy} onClick={() => confirm('Удалить плановую запись?') && run(() => api('DELETE', `/calendar/plans/${cell.planId}`))}>Удалить</button></div>
+              <button type="button" className="btn" disabled={busy} onClick={async () => await confirmDialog('Удалить плановую запись?') && run(() => api('DELETE', `/calendar/plans/${cell.planId}`))}>Удалить</button></div>
           </form>)}
         {mode === 'move' && (
           <div className="space-y-2"><p className="text-sm">Перенести {money(cell.planned, row.currency)} на:</p>{cellSel(to, setTo)}

@@ -2,6 +2,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api } from './api';
 import { useSession } from './session';
+import { confirmDialog, promptDialog } from '@/lib/dialogs';
 
 type Period = { closedThrough: string | null; history: { at: string; byEmail: string; action: 'close' | 'reopen'; from: string | null; to: string | null; reason?: string | null }[]; months: { month: string; lastDay: string; closed: boolean; payments: number; unfinished: number }[] };
 const ruMonth = (m: string) => new Date(`${m}-01T00:00:00Z`).toLocaleDateString('ru-RU', { month: 'long', year: 'numeric', timeZone: 'UTC' });
@@ -26,8 +27,8 @@ export function PeriodPanel() {
     setBusy(true); setError('');
     try { await api('POST', `/period/${path}`, body); await load(); } catch (e) { setError((e as Error).message); } finally { setBusy(false); }
   };
-  const close = (m: string) => window.confirm(`Закрыть период по ${ruMonth(m)} включительно? Платежи с датой в закрытом периоде нельзя будет создать, изменить или подтвердить.`) && act('close', { month: m });
-  const reopen = (m: string) => { const reason = window.prompt(`Открыть ${ruMonth(m)} (и всё после него) обратно? Укажите причину:`); if (reason) act('reopen', { month: m, reason }); };
+  const close = async (m: string) => await confirmDialog(`Закрыть период по ${ruMonth(m)} включительно? Платежи с датой в закрытом периоде нельзя будет создать, изменить или подтвердить.`) && act('close', { month: m });
+  const reopen = async (m: string) => { const reason = await promptDialog(`Открыть ${ruMonth(m)} (и всё после него) обратно? Укажите причину:`); if (reason) act('reopen', { month: m, reason }); };
   return (
     <section className="panel p-3 text-sm space-y-2">
       <div className="flex justify-between gap-2 flex-wrap items-center">

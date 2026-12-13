@@ -4,6 +4,7 @@ import type { ReactNode } from 'react';
 import { RegisterSW } from '@/lib/register-sw';
 import { SPLASH_BOOT_SCRIPT, Splash } from '@/lib/splash';
 import { SessionProvider } from '@/lib/session';
+import { DialogHost } from '@/lib/dialogs';
 import './globals.css';
 
 export const metadata: Metadata = {
@@ -24,7 +25,7 @@ export default async function RootLayout({ children }: { children: ReactNode }) 
         {/* До первой отрисовки: тема и решение о заставке (см. lib/splash.tsx) */}
         <script nonce={nonce} dangerouslySetInnerHTML={{ __html: SPLASH_BOOT_SCRIPT }} />
       </head>
-      <body><Splash /><SessionProvider>{children}</SessionProvider><RegisterSW /></body>
+      <body><Splash /><SessionProvider>{children}</SessionProvider><DialogHost /><RegisterSW /></body>
     </html>
   );
 }

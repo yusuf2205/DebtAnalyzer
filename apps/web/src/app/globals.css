@@ -313,3 +313,55 @@ tr[aria-selected='true'] td { background: var(--accent-soft); }
 .plan-month > b { font-size: 11px; letter-spacing: .06em; color: var(--muted); }
 .btn-danger-text { color: var(--debt); font-weight: 600; background: none; border: 0; padding: 6px 4px; }
 .btn-danger-text:hover { text-decoration: underline; }
+
+/* ── Окна подтверждения, сообщения и ввода (lib/dialogs.tsx) и модальные окна ── */
+.btn-danger { background: var(--debt); color: #fff; border-color: var(--debt); }
+.btn-danger:hover:not(:disabled) { background: color-mix(in srgb, var(--debt) 86%, #000); border-color: color-mix(in srgb, var(--debt) 86%, #000); }
+.dlg-backdrop, .modal-backdrop {
+  position: fixed; inset: 0; z-index: 60; display: grid; place-items: center; padding: 16px;
+  background: color-mix(in srgb, #10150f 42%, transparent); backdrop-filter: blur(4px); -webkit-backdrop-filter: blur(4px);
+  animation: dlg-fade .18s ease-out both;
+}
+.modal-backdrop { z-index: 50; }
+.dlg-backdrop.out { animation: dlg-fade-out .14s ease-in both; }
+.dlg-backdrop.out .dlg { animation: dlg-pop-out .14s ease-in both; }
+.dlg {
+  width: 100%; max-width: 460px; background: var(--panel); border: 1px solid var(--border); border-radius: 22px;
+  box-shadow: 0 24px 60px rgba(20, 24, 16, .22), 0 2px 6px rgba(20, 24, 16, .08); padding: 22px 22px 18px;
+  animation: dlg-pop .22s cubic-bezier(.2, .9, .3, 1.2) both; position: relative; overflow: hidden;
+}
+.dlg::before { content: ''; position: absolute; inset: 0 0 auto 0; height: 4px; background: var(--dlg-c); opacity: .85; }
+.dlg-danger { --dlg-c: var(--debt); } .dlg-warn { --dlg-c: var(--pending); } .dlg-info { --dlg-c: var(--accent); }
+.dlg-head { display: flex; align-items: center; gap: 14px; }
+.dlg-icon {
+  flex: none; display: grid; place-items: center; width: 46px; height: 46px; border-radius: 14px; color: var(--dlg-c);
+  background: color-mix(in srgb, var(--dlg-c) 13%, var(--panel)); animation: dlg-icon .42s .06s cubic-bezier(.2, .9, .3, 1.4) both;
+}
+.dlg-title { font-size: 1.05rem; font-weight: 650; line-height: 1.35; letter-spacing: -.01em; }
+.dlg-body { margin-top: 14px; display: grid; gap: 10px; color: var(--muted); font-size: .92rem; line-height: 1.5; }
+.dlg-body > * { animation: dlg-rise .26s ease-out both; }
+.dlg-body > *:nth-child(2) { animation-delay: .04s; } .dlg-body > *:nth-child(3) { animation-delay: .08s; } .dlg-body > *:nth-child(n+4) { animation-delay: .12s; }
+.dlg-list { display: grid; gap: 6px; margin-top: 6px; }
+.dlg-list li { display: flex; gap: 10px; align-items: baseline; padding: 8px 12px; border-radius: 12px; background: var(--panel-2); color: var(--text); }
+.dlg-list li::before { content: ''; flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--dlg-c); transform: translateY(-1px); }
+.dlg-note { padding: 10px 12px 10px 14px; border-radius: 12px; color: var(--text); border-left: 3px solid var(--pending);
+  background: color-mix(in srgb, var(--pending) 10%, var(--panel)); }
+.dlg-input { margin-top: 14px; }
+.dlg-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 20px; }
+.dlg-actions .btn { min-width: 96px; justify-content: center; padding: 9px 16px; }
+.modal-card { animation: dlg-pop .22s cubic-bezier(.2, .9, .3, 1.15) both; box-shadow: 0 24px 60px rgba(20, 24, 16, .2); }
+@keyframes dlg-fade { from { opacity: 0; } to { opacity: 1; } }
+@keyframes dlg-fade-out { to { opacity: 0; } }
+@keyframes dlg-pop { from { opacity: 0; transform: translateY(10px) scale(.96); } to { opacity: 1; transform: none; } }
+@keyframes dlg-pop-out { to { opacity: 0; transform: translateY(6px) scale(.98); } }
+@keyframes dlg-icon { from { transform: scale(.4) rotate(-12deg); opacity: 0; } to { transform: none; opacity: 1; } }
+@keyframes dlg-rise { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+@media (max-width: 520px) {
+  .dlg-backdrop { place-items: end center; padding: 0; }
+  .dlg { max-width: none; border-radius: 22px 22px 0 0; padding-bottom: calc(18px + env(safe-area-inset-bottom)); animation-name: dlg-sheet; }
+  .dlg-actions { flex-direction: column-reverse; } .dlg-actions .btn { width: 100%; padding: 12px 16px; }
+}
+@keyframes dlg-sheet { from { transform: translateY(100%); } to { transform: none; } }
+@media (prefers-reduced-motion: reduce) {
+  .dlg-backdrop, .dlg, .dlg-icon, .dlg-body > *, .modal-backdrop, .modal-card { animation: none !important; }
+}

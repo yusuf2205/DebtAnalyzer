@@ -7,6 +7,7 @@ import { SupplierPeek } from '@/lib/peeks';
 import { api } from '@/lib/api';
 import { useSession } from '@/lib/session';
 import { CURRENCIES, ExportLink, MobileFilters, PagerBar, PerCurrency, qs, usePageSize, Th, TotalsStrip } from '@/lib/ui';
+import { confirmDialog } from '@/lib/dialogs';
 
 export default function SuppliersPage() {
   const { can } = useSession();
@@ -102,7 +103,7 @@ function Duplicates({ groups, canMerge, onDone, setError }: { groups: any[] | nu
     const t = target[i] ?? g.suppliers[0].id;
     const sources = g.suppliers.filter((s: any) => s.id !== t);
     const tName = g.suppliers.find((s: any) => s.id === t).name;
-    if (!confirm(`Объединить в «${tName}»:\n${sources.map((s: any) => '• ' + s.name).join('\n')}\n\nДоговоры и написания будут перенесены, исходные карточки уйдут в архив. Действие записывается в журнал аудита.`)) return;
+    if (!await confirmDialog(`Объединить в «${tName}»:\n${sources.map((s: any) => '• ' + s.name).join('\n')}\n\nДоговоры и написания будут перенесены, исходные карточки уйдут в архив. Действие записывается в журнал аудита.`)) return;
     try { await api('POST', '/suppliers/merge', { targetId: t, sourceIds: sources.map((s: any) => s.id), confirm: true }); onDone(); } catch (e) { setError((e as Error).message); }
   }
   return (

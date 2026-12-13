@@ -1,10 +1,10 @@
 import { expect, test } from '@playwright/test';
-import { api, loginAs, registryXlsx } from '../helpers';
+import { api, loginAs, registryXlsx, answerDialogs } from '../helpers';
 
 test.describe('Качество данных, установка приложения, настройки', () => {
   test('строка без валюты: плашка на Dashboard → «Качество данных» → выбрать валюту → договор загружен', async ({ browser }) => {
     const { ctx, page } = await loginAs(browser, 'admin');
-    page.on('dialog', (d) => d.accept());
+    await answerDialogs(page);
     const me = await (await page.request.get('/api/auth/me')).json();
     const headers = { 'x-csrf-token': me.user.csrfToken };
     const buf = await registryXlsx([

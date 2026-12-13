@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { api, loginAs } from '../helpers';
+import { api, loginAs, answerDialogs } from '../helpers';
 
 test.describe('Автоматизация, отчёты, тип договора, документы, PWA', () => {
   test('PWA: манифест, служебный скрипт, иконки и запасная страница доступны', async ({ browser }) => {
@@ -57,7 +57,7 @@ test.describe('Автоматизация, отчёты, тип договора
     await expect(page.getByRole('row', { name: /E2E-002/ })).toContainText('местный?'); // UZS и MCHJ → предложение «местный»
     await expect(page.getByRole('row', { name: /E2E-003/ })).toContainText('зарубежный?');
     await page.getByRole('checkbox', { name: 'Выбрать все договоры на странице' }).check();
-    page.once('dialog', (d) => d.accept());
+    await answerDialogs(page, undefined, { once: true });
     await page.getByRole('button', { name: 'Принять предложения' }).click();
     await expect(page.getByRole('status')).toContainText('Изменено: 3');
     await expect(page.getByRole('row', { name: /E2E-002/ })).toContainText('Местный');

@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { api, loginAs } from '../helpers';
+import { api, loginAs, answerDialogs } from '../helpers';
 
 test.describe('Смена пароля из интерфейса', () => {
   test('ссылка «Сменить пароль» в меню; пароль от 8 символов принимается, короткий и простой — нет; вход с новым паролем', async ({ browser }) => {
@@ -64,7 +64,7 @@ test.describe('Смена пароля из интерфейса', () => {
     const email = `e2e-reset-${Date.now()}@example.test`;
     expect((await a.post('/users', { email, name: 'Reset User', role: 'VIEWER', password: 'First-Pass-01' })).status()).toBe(201);
     let answer = 'short';
-    admin.page.on('dialog', (d) => d.accept(answer));
+    await answerDialogs(admin.page, () => answer);
     await admin.page.goto('/users');
     const row = admin.page.getByRole('row').filter({ hasText: email });
     await row.getByRole('button', { name: 'Сбросить пароль' }).click();

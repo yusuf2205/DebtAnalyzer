@@ -54,3 +54,19 @@ export async function registryXlsx(rows: RegistryRow[]): Promise<Buffer> {
 }
 
 export const money = (v: string | number) => Number(v).toLocaleString('ru-RU', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+/**
+ * Окна подтверждения/ввода приложения (lib/dialogs.tsx; браузерные confirm/prompt больше не используются):
+ * при появлении окна вписывает ответ (если есть поле ввода) и нажимает кнопку подтверждения.
+ * once — только первое окно (как page.once('dialog')).
+ */
+export async function answerDialogs(page: Page, answer?: string | (() => string), opts: { once?: boolean } = {}) {
+  const dlg = page.locator('.dlg');
+  await page.removeLocatorHandler(dlg);   // новый ответ заменяет прежний
+  await page.addLocatorHandler(dlg, async () => {
+    const input = dlg.locator('input');
+    if (await input.count()) await input.fill(typeof answer === 'function' ? answer() : answer ?? '');
+    await dlg.locator('.dlg-actions button').last().click();
+    await dlg.waitFor({ state: 'detached' });
+  }, opts.once ? { times: 1 } : undefined);
+}

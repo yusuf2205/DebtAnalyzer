@@ -10,6 +10,7 @@ import { ColumnChooser, SavedViews, useColumns, type Col } from '@/lib/list-tool
 import { api, money } from '@/lib/api';
 import { useSession } from '@/lib/session';
 import { CURRENCIES, ExportLink, MobileFilters, OriginBadge, PagerBar, qs, usePageSize, StateBadge, Th, TotalsStrip } from '@/lib/ui';
+import { confirmDialog } from '@/lib/dialogs';
 
 const COLS: Col[] = [
   { key: 'number', label: 'Договор', fixed: true }, { key: 'supplier', label: 'Контрагент' }, { key: 'project', label: 'Проект' }, { key: 'currency', label: 'Валюта' },
@@ -50,7 +51,7 @@ function Contracts() {
   useEffect(() => { setSel(new Set()); }, [query]); // другая страница или фильтр — выбор сбрасывается
 
   async function runBulk(action: 'archive' | 'restore' | 'executor' | 'origin' | 'origin-accept', ask?: string, extra?: Record<string, unknown>) {
-    if (ask && !confirm(ask)) return;
+    if (ask && !await confirmDialog(ask)) return;
     setBusy(true); setError(''); setNotice('');
     try {
       const r = await api<{ updated: number; skipped: number }>('POST', '/contracts/bulk', { action, ids: [...sel], ...(extra ?? {}) });
