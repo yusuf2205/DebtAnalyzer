@@ -77,7 +77,7 @@ export function SupplierPeek({ id, onClose }: { id: string; onClose: () => void 
             <Link href={`/suppliers/${id}`} className="btn btn-primary">Открыть полностью</Link>
             {can('contracts.manage') && s.status === 'ACTIVE' && <Link href={`/contracts/new?supplierId=${id}`} className="btn">Новый договор</Link>}
             <Link href={`/contracts?supplierId=${id}`} className="btn">Все договоры</Link>
-            {can('reports.view') && <Link href={`/reports?report=supplier-statement&supplierId=${id}&supplierName=${encodeURIComponent(s.name)}`} className="btn">Акт сверки</Link>}
+            <Link className="btn" href={`/suppliers/${id}/statement`}>Акт сверки</Link>
           </div>
         </div>)}
     </PeekShell>

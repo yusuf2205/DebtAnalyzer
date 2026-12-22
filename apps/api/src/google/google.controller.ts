@@ -138,6 +138,19 @@ export class GoogleController {
     return { source: sourceView(await this.prisma.googleSource.findUniqueOrThrow({ where: { id: src.id } })), sync, syncError };
   }
 
+  /**
+   * Ссылки на подключённые Google Таблицы — всем, кто видит договоры (менеджер на сайте видит только свои договоры,
+   * а полный реестр смотрит в таблице). Доступ к самой таблице выдаётся в Google («Настройки доступа»).
+   */
+  @Get('sheet-links')
+  @RequirePermission('contracts.view')
+  async sheetLinks() {
+    const items = await this.prisma.googleSource.findMany({ orderBy: { createdAt: 'asc' }, select: { name: true, spreadsheetId: true, sheetGid: true } });
+    const seen = new Set<string>();
+    return items.filter((s) => !seen.has(s.spreadsheetId) && seen.add(s.spreadsheetId))
+      .map((s) => ({ name: s.name, url: `https://docs.google.com/spreadsheets/d/${s.spreadsheetId}/edit${s.sheetGid ? `#gid=${s.sheetGid}` : ''}` }));
+  }
+
   @Get('sources')
   @RequirePermission('import.view')
   async list() {

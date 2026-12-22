@@ -180,4 +180,34 @@ describe('видимость договоров', () => {
     expect((await get(n, '/api/reconciliation')).status).toBe(403);
     expect(await ids(w)).toEqual([C.a, C.b, C.other, C.free].sort());
   });
+
+  it('ссылка на Google Таблицу (полный реестр) доступна менеджеру; настройки Google — нет', async () => {
+    const sid = `SCOPE${uniq()}TEST`.replace(/[^A-Za-z0-9]/g, '');
+    const src = await prisma.googleSource.create({ data: { name: 'Реестр (тест)', url: `https://docs.google.com/spreadsheets/d/${sid}`, spreadsheetId: sid, mode: 'PUBLIC', sheetName: 'Лист1', planYear: 2026, createdById: (await prisma.user.findUniqueOrThrow({ where: { email: 'root@example.test' } })).id } });
+    try {
+      const r = await get(mgrA, '/api/google/sheet-links');
+      expect(r.status).toBe(200);
+      expect(r.body).toContainEqual({ name: 'Реестр (тест)', url: `https://docs.google.com/spreadsheets/d/${sid}/edit` });
+      expect((await get(mgrA, '/api/google/sources')).status).toBe(403);
+    } finally { await prisma.googleSource.delete({ where: { id: src.id } }); }
+  });
+
+  it('акт сверки: менеджер смотрит и скачивает по видимому контрагенту — в акте все договоры с ним; чужой контрагент — «не найден»', async () => {
+    const r = await get(mgrA, `/api/reports/statement/${sup}?status=ALL`);
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
+    const full = await get(viewer, `/api/reports/statement/${sup}?status=ALL`);
+    expect(r.body.rows.length).toBe(full.body.rows.length);   // и договоры других сотрудников: акт — документ для контрагента
+    expect(r.body.rows.length).toBeGreaterThan((await ids(mgrA)).length);
+    const pdf = await get(mgrA, `/api/reports/statement/${sup}/export?format=pdf&status=ALL`);
+    expect(pdf.status).toBe(200);
+    expect(String(pdf.headers['content-type'])).toContain('pdf');
+    expect((await get(mgrA, `/api/reports/statement/${sup}/export?format=xlsx`)).status).toBe(200);
+    expect((await get(mgrA, `/api/reports/supplier-statement?supplierId=${sup}`)).status).toBe(403);   // раздел «Отчёты» по-прежнему закрыт
+    // контрагент только с чужими договорами — менеджеру не виден
+    const sup2 = (await post(root, '/api/suppliers').send({ name: `TESTOV HIDDEN ${uniq()} MChJ` })).body.id;
+    expect((await post(root, '/api/contracts').send({ supplierId: sup2, number: `SC-H-${uniq()}`, amount: '10', currency: 'USD', executor: 'Иванов' })).status).toBe(201);
+    expect((await get(mgrA, `/api/reports/statement/${sup2}`)).status).toBe(404);
+    expect((await get(mgrA, `/api/reports/statement/${sup2}/export?format=pdf`)).status).toBe(404);
+    expect((await get(viewer, `/api/reports/statement/${sup2}`)).status).toBe(200);
+  });
 });

@@ -11,6 +11,7 @@ import { api, money } from '@/lib/api';
 import { useSession } from '@/lib/session';
 import { CURRENCIES, ExportLink, MobileFilters, OriginBadge, PagerBar, qs, usePageSize, StateBadge, Th, TotalsStrip } from '@/lib/ui';
 import { confirmDialog } from '@/lib/dialogs';
+import { SheetLinks } from '@/lib/sheet-links';
 
 const COLS: Col[] = [
   { key: 'number', label: 'Договор', fixed: true }, { key: 'supplier', label: 'Контрагент' }, { key: 'project', label: 'Проект' }, { key: 'currency', label: 'Валюта' },
@@ -65,8 +66,9 @@ function Contracts() {
   return (
     <div className="space-y-4 max-w-7xl">
       <div className="flex items-center justify-between gap-3 flex-wrap">
-        <div><h1 className="text-xl font-semibold">Договоры</h1><p className="muted">{can('contracts.all') ? 'Реестр договоров снабжения.' : 'Ваши договоры (заведённые вами на сайте или через Telegram) и договоры без исполнителя.'} Суммы по валютам не складываются.</p></div>
-        <div className="flex gap-2">
+        <div><h1 className="text-xl font-semibold">Договоры</h1><p className="muted">{can('contracts.all') ? 'Реестр договоров снабжения.' : 'Ваши договоры (заведённые вами на сайте или через Telegram) и договоры без исполнителя. Полный реестр — в Google Таблице.'} Суммы по валютам не складываются.</p></div>
+        <div className="flex gap-2 flex-wrap">
+          <SheetLinks />
           {can('reports.export') && <ExportLink href={`/contracts/export?${qs({ ...f, page: undefined })}`}>Экспорт в Excel</ExportLink>}
         </div>
       </div>

@@ -2,14 +2,19 @@ import { expect, test } from '@playwright/test';
 import { api, loginAs, registryXlsx } from '../helpers';
 
 test.describe('Импорт реестра (мастер)', () => {
-  test('менеджер загружает файл, видит проблемы, выбирает валюту; сохраняет только финансист', async ({ browser }) => {
+  test('финансист загружает файл, видит проблемы, выбирает валюту и сохраняет; менеджеру импорт недоступен', async ({ browser }) => {
     const file = await registryXlsx([
       { supplier: 'E2E-ALPHA LLC', number: 'E2E-001 от 01.02.2026', amount: 10000, paid: 2000, currency: 'USD' },
       { supplier: 'E2E-BETA MCHJ', number: 'E2E-002', amount: 12085000, paid: 0, currency: 'UZS' },
       { supplier: 'E2E-GAMMA LLC', number: 'E2E-003', amount: 500, paid: 0, currency: null }, // нет валюты -> блокируется
     ]);
+    // Менеджер видит только свои договоры — раздела «Импорт» (таблица со всеми договорами) у него нет
     const mgr = await loginAs(browser, 'manager');
-    const page = mgr.page;
+    await expect(mgr.page.getByRole('link', { name: 'Импорт' })).toHaveCount(0);
+    expect(await (await api(mgr.page)).status('/imports')).toBe(403);
+
+    const fin = await loginAs(browser, 'finance');
+    const page = fin.page;
     await page.goto('/imports');
     await page.locator('input[type=file]').setInputFiles({ name: 'registry-e2e.xlsx', mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', buffer: file });
     await expect(page).toHaveURL(/\/imports\/[0-9a-f-]{36}/);
@@ -29,14 +34,7 @@ test.describe('Импорт реестра (мастер)', () => {
     await page.getByRole('button', { name: 'Сводка' }).click();
     await expect(page.getByText('Строки без валюты')).toHaveCount(0);
 
-    // менеджер сохранить не может — кнопка недоступна, причина названа
-    await expect(page.getByRole('button', { name: 'Сохранить в систему' })).toBeDisabled();
-    await expect(page.getByText(/Сохранение доступно ролям FINANCE/)).toBeVisible();
-
-    // финансист открывает тот же импорт и подтверждает
-    const importUrl = page.url();
-    const fin = await loginAs(browser, 'finance');
-    await fin.page.goto(importUrl);
+    // финансист подтверждает и сохраняет
     await expect(fin.page.getByRole('heading', { name: 'Подтверждение и сохранение' })).toBeVisible();
     await expect(fin.page.getByRole('button', { name: 'Сохранить в систему' })).toBeDisabled(); // без явного подтверждения нельзя
     await fin.page.getByLabel('Я проверил предпросмотр и проблемы').check();

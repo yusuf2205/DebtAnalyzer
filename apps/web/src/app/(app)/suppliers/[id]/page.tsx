@@ -33,7 +33,7 @@ export default function SupplierPage() {
           {(s.products || s.goods?.length > 0) && <p className="text-sm mt-1" aria-label="Что продаёт"><span className="muted">Продаёт: </span>{[s.products, ...(s.goods ?? [])].filter(Boolean).join(' · ')}</p>}
         </div>
         <div className="flex gap-2 flex-wrap">
-        {can('reports.view') && <Link className="btn" href={`/reports?report=supplier-statement&supplierId=${id}&supplierName=${encodeURIComponent(s.name)}`}>Акт сверки</Link>}
+        <Link className="btn" href={`/suppliers/${id}/statement`}>Акт сверки</Link>
         {manage && !edit && <button className="btn" onClick={() => setEdit({ name: s.name, taxId: s.taxId ?? '', products: s.products ?? '' })}>Изменить</button>}
         </div>
       </div>

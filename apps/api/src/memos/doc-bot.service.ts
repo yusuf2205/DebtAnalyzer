@@ -691,7 +691,7 @@ export class DocBotService {
     if (!ms.length) return this.send(chatId, 'У вас ещё нет служебных записок. Пришлите договор — подготовлю первую.');
     const lines = ['🗂 Ваши последние записки:'];
     for (const m of ms) {
-      lines.push('', `${m.status === 'CANCELLED' ? '✖' : m.requestStatus === 'PAID' ? '✅' : '🕓'} ${m.number} от ${fmtDateRu(m.memoDate.toISOString().slice(0, 10))} — ${m.totals.map((t) => `${fmtAmount(t.amount)} ${t.currency}`).join(' + ')}`);
+      lines.push('', `${m.status === 'CANCELLED' ? '✖' : m.requestStatus === 'PAID' ? '✅' : m.requestStatus === 'APPROVED' ? '☑️' : m.requestStatus === 'REJECTED' ? '❌' : '🕓'} ${m.number} от ${fmtDateRu(m.memoDate.toISOString().slice(0, 10))} — ${m.totals.map((t) => `${fmtAmount(t.amount)} ${t.currency}`).join(' + ')}`);
       lines.push(`   ${m.supplier} · №${shownContractNo(m.contractNo) || '—'}${m.lines > 1 ? ` и ещё договоров: ${m.lines - 1}` : ''}`);
       lines.push(`   ${m.status === 'ACTIVE' ? `заявка: ${REQ_STATUS[m.requestStatus ?? ''] ?? '—'}` : MEMO_STATUS[m.status] ?? m.status} · 🖨 ${m.url}`);
     }

@@ -9,16 +9,12 @@ test.describe('Сверка с источником без двойного уч
       { supplier: 'E2E-BETA MCHJ', number: 'E2E-002', amount: 12085000, paid: 0, currency: 'UZS' },
       { supplier: 'E2E-GAMMA LLC', number: 'E2E-003', amount: 500, paid: 0, currency: 'USD' },
     ]);
-    const mgr = await loginAs(browser, 'manager');
-    await mgr.page.goto('/imports');
-    await mgr.page.locator('input[type=file]').setInputFiles({ name: 'registry-e2e-v2.xlsx', mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', buffer: file });
-    await mgr.page.getByRole('button', { name: 'Проверить данные' }).click();
-    await expect(mgr.page.getByText('Остаток по ним')).toHaveCount(0);
-    const importUrl = mgr.page.url();
-
     const fin = await loginAs(browser, 'finance');
     const fa = await api(fin.page);
-    await fin.page.goto(importUrl);
+    await fin.page.goto('/imports');
+    await fin.page.locator('input[type=file]').setInputFiles({ name: 'registry-e2e-v2.xlsx', mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', buffer: file });
+    await fin.page.getByRole('button', { name: 'Проверить данные' }).click();
+    await expect(fin.page.getByText('Остаток по ним')).toHaveCount(0);
     await fin.page.getByLabel('Я проверил предпросмотр и проблемы').check();
     await fin.page.getByRole('button', { name: 'Сохранить в систему' }).click();
     await expect(fin.page.getByRole('heading', { name: /Импорт сохранён/ })).toBeVisible();
@@ -47,18 +43,26 @@ test.describe('Сверка с источником без двойного уч
     await expect(fin.page.getByText(/Применено/).first()).toBeVisible();
     const audit = await fa.get('/audit?take=200').catch(() => null);
     expect(audit === null || audit.items.some((x: any) => x.action === 'reconciliation.confirm')).toBe(true);
-    await mgr.ctx.close(); await fin.ctx.close();
+    await fin.ctx.close();
   });
 
-  test('менеджер видит сверку, но принимать решения не может', async ({ browser }) => {
-    const mgr = await loginAs(browser, 'manager');
-    await mgr.page.goto('/reconciliation');
-    await expect(mgr.page.getByRole('heading', { name: 'Сверка' })).toBeVisible();
-    await expect(mgr.page.getByRole('button', { name: 'Подтвердить и применить' })).toHaveCount(0);
-    const a = await api(mgr.page);
+  test('просмотр видит сверку, но принимать решения не может; менеджеру сверка недоступна', async ({ browser }) => {
+    const v = await loginAs(browser, 'viewer');
+    await v.page.goto('/reconciliation');
+    await expect(v.page.getByRole('heading', { name: 'Сверка' })).toBeVisible();
+    await expect(v.page.getByRole('button', { name: 'Подтвердить и применить' })).toHaveCount(0);
+    const a = await api(v.page);
     const tasks = await a.get('/reconciliation?pageSize=5');
     const any = tasks.items[0];
     expect((await a.post(`/reconciliation/${any.id}/confirm`, {})).status()).toBe(403);
+    await v.ctx.close();
+
+    // Менеджер видит только свои договоры — сверки (все договоры из таблицы) в меню нет, по адресу — нет доступа
+    const mgr = await loginAs(browser, 'manager');
+    await expect(mgr.page.getByRole('link', { name: 'Сверка', exact: true })).toHaveCount(0);
+    const m = await api(mgr.page);
+    expect(await m.status('/reconciliation')).toBe(403);
+    expect((await m.post(`/reconciliation/${any.id}/confirm`, {})).status()).toBe(403);
     await mgr.ctx.close();
   });
 });

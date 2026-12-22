@@ -31,6 +31,16 @@ type Tg = { botConfigured: boolean; aiConfigured: boolean; botUsername: string |
 type Template = { prefix: string; startNumber: number; addressee: string[]; intro: string; signers: { title: string; name: string }[]; copiesPerPage: 1 | 2 | 3; ownInn: string };
 
 const REQ: Record<string, [string, string]> = { REQUESTED: ['на согласовании', 'b-warn'], APPROVED: ['согласована', 'b-ok'], REJECTED: ['отклонена', 'b-err'], PAID: ['оплачена', 'b-ok'], CANCELLED: ['отменена', 'b-mute'] };
+/** Итог по записке: все заявки согласованы/оплачены — «согласована» (зелёная), есть отклонённые — красная, часть согласована — жёлтая полоса. */
+const memoState = (m: Memo): { cls: string; badge: [string, string] | null } => {
+  if (m.status === 'CANCELLED') return { cls: '', badge: null };
+  const st = [m.requestStatus, ...m.lines.map((l) => l.requestStatus)];
+  if (st.every((x) => x === 'PAID')) return { cls: 'memo-ok', badge: ['✓ Оплачена', 'ok'] };
+  if (st.every((x) => x === 'APPROVED' || x === 'PAID')) return { cls: 'memo-ok', badge: ['✓ Согласована', 'ok'] };
+  if (st.some((x) => x === 'REJECTED')) return { cls: 'memo-bad', badge: ['✕ Отклонена', 'bad'] };
+  if (st.some((x) => x === 'APPROVED' || x === 'PAID')) return { cls: 'memo-part', badge: ['Согласована частично', 'part'] };
+  return { cls: '', badge: null };
+};
 const ruDate = (iso: string) => new Date(`${iso}T00:00:00Z`).toLocaleDateString('ru-RU', { timeZone: 'UTC' });
 const pct = (p: string | number) => String(Number(p));
 
@@ -296,14 +306,15 @@ export default function MemosPage() {
       {can('payments.create') && <TelegramPanel />}
       <section className="panel p-4">
         {!items ? <p className="muted">Загрузка…</p> : !items.length ? <p className="muted">Записок пока нет.</p> : (
-          <table className="w-full text-sm">
+          <table className="tbl text-sm">
             <thead><tr className="text-left muted text-xs"><th className="py-1">№</th><th>Дата</th><th>Договор</th><th>Поставщик</th><th className="text-right">Сумма</th><th>Примечание</th><th>Заявка</th><th /></tr></thead>
             <tbody>{items.map((m) => {
               const [rl, rt] = m.requestStatus ? REQ[m.requestStatus] ?? [m.requestStatus, ''] : ['—', ''];
+              const ms = memoState(m);
               return (
                 <Fragment key={m.id}>
-                <tr className="border-t" style={{ borderColor: 'var(--border)', opacity: m.status === 'CANCELLED' ? 0.55 : 1 }}>
-                  <td className="py-1.5 font-semibold whitespace-nowrap">{m.number}{m.source === 'BOT' && <span className="muted text-xs" title="Создана в Telegram"> · бот</span>}</td>
+                <tr className={`border-t memo-row ${ms.cls}`} style={{ borderColor: 'var(--border)', opacity: m.status === 'CANCELLED' ? 0.55 : 1 }}>
+                  <td className="py-1.5 font-semibold whitespace-nowrap">{m.number}{m.source === 'BOT' && <span className="muted text-xs" title="Создана в Telegram"> · бот</span>}{ms.badge && <> <span className={`memo-state ${ms.badge[1]}`}>{ms.badge[0]}</span></>}</td>
                   <td className="whitespace-nowrap">{ruDate(m.memoDate)}</td>
                   <td><Link className="underline" href={`/contracts/${m.contract.id}`}>{m.contract.number ?? 'договор'}</Link></td>
                   <td>{m.supplier.name}</td>
@@ -318,7 +329,7 @@ export default function MemosPage() {
                 </tr>
                 {m.lines.map((l) => { const [ll, lt] = l.requestStatus ? REQ[l.requestStatus] ?? [l.requestStatus, ''] : ['—', ''];
                   return (
-                  <tr key={`${m.id}-${l.position}`} style={{ opacity: m.status === 'CANCELLED' ? 0.55 : 1 }}>
+                  <tr key={`${m.id}-${l.position}`} className={`memo-row ${ms.cls}`} style={{ opacity: m.status === 'CANCELLED' ? 0.55 : 1 }}>
                     <td className="py-1 muted text-xs text-right pr-2">{l.position}.</td><td />
                     <td><Link className="underline" href={`/contracts/${l.contract.id}`}>{l.contract.number ?? 'договор'}</Link></td>
                     <td>{l.supplier.name}</td>

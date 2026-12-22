@@ -87,16 +87,23 @@ test.describe('Автоматизация, отчёты, тип договора
     await f.ctx.close();
   });
 
-  test('отчёты и Dashboard: акт сверки со страницы контрагента; прогноз и разрезы в «Подробном анализе»', async ({ browser }) => {
+  test('отчёты и Dashboard: акт сверки со страницы контрагента (и у менеджера, со скачиванием); прогноз и разрезы в «Подробном анализе»', async ({ browser }) => {
+    // акт сверки смотрит и скачивает любой сотрудник — даже менеджер, у которого нет раздела «Отчёты»
     const u = await loginAs(browser, 'manager');
     const page = u.page;
     await page.goto('/suppliers');
     await page.getByRole('link', { name: 'E2E-ALPHA LLC' }).click();
     await page.getByRole('dialog', { name: 'Краткая карточка контрагента' }).getByRole('link', { name: 'Акт сверки' }).click();
-    await expect(page).toHaveURL(/\/reports\?report=supplier-statement/);
+    await expect(page).toHaveURL(/\/suppliers\/[0-9a-f-]+\/statement/);
+    await expect(page.getByRole('heading', { name: /Акт сверки — E2E-ALPHA LLC/ })).toBeVisible();
     await expect(page.getByText('Оплачено по таблице').first()).toBeVisible();
     await expect(page.getByText(/Подпись организации/)).toBeVisible();
     await expect(page.getByRole('row', { name: /E2E-001/ })).toBeVisible();
+    for (const [btn, ext] of [['Скачать PDF', '.pdf'], ['Скачать Excel', '.xlsx']] as const) {
+      const dl = page.waitForEvent('download');
+      await page.getByRole('link', { name: btn }).click();
+      expect((await dl).suggestedFilename()).toMatch(new RegExp(`\\${ext}$`));
+    }
     await u.ctx.close();
 
     const a = await loginAs(browser, 'admin');

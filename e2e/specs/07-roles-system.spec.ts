@@ -41,6 +41,18 @@ test.describe('Роли и права (интерфейс и сервер)', () 
     await m.ctx.close();
   });
 
+  test('менеджер видит только свои договоры: в меню нет Сверки, Сверки с банком, Отчётов, Качества данных, Импорта и Курсов валют', async ({ browser }) => {
+    const m = await loginAs(browser, 'manager');
+    const nav = m.page.getByRole('complementary');
+    await expect(nav.getByRole('link', { name: 'Договоры' })).toBeVisible();
+    for (const name of ['Сверка', 'Сверка с банком', 'Отчёты', 'Качество данных', 'Импорт', 'Курсы валют']) await expect(nav.getByRole('link', { name, exact: true }), name).toHaveCount(0);
+    const a = await api(m.page);
+    for (const u of ['/reconciliation', '/bank/statements', '/reports', '/data-quality', '/imports', '/fx/rates']) expect(await a.status(u), u).toBe(403);
+    await m.page.goto('/contracts');
+    await expect(m.page.getByText(/Ваши договоры \(заведённые вами на сайте или через Telegram\) и договоры без исполнителя/)).toBeVisible();
+    await m.ctx.close();
+  });
+
   test('администратор видит состояние системы; сквозной журнал аудита содержит все ключевые действия сценария', async ({ browser }) => {
     const admin = await loginAs(browser, 'admin');
     await admin.page.goto('/system');

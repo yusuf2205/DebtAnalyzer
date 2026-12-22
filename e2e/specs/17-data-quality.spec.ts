@@ -44,9 +44,12 @@ test.describe('Качество данных, установка приложе�
     const install = page.getByRole('complementary').getByRole('button', { name: 'Установить приложение' });
     await expect(install).toBeVisible();
     // Windows: сама выбирает установщик для Windows, скачивает его в новой вкладке и показывает шаги; система остаётся открытой
+    // вкладка с noopener сначала пустая — ждём сам запрос установщика, а не адрес вкладки
     const tab = ctx.waitForEvent('page');
+    const req = ctx.waitForEvent('request', (r) => r.url().includes('ProcurementFinance-Setup.exe'));
     await install.click();
-    expect((await tab).url()).toContain('ProcurementFinance-Setup.exe');
+    await tab;
+    expect((await req).url()).toContain('ProcurementFinance-Setup.exe');
     await expect(page.getByRole('dialog', { name: 'Установить приложение' })).toContainText(/Скачивание приложения для Windows началось/);
     await expect(page).toHaveURL(/\/data-quality/);
     await ctx.close();

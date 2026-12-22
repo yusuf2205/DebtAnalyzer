@@ -11,6 +11,7 @@ import { useLiveRefresh } from '@/lib/live';
 import { useSession } from '@/lib/session';
 import type { PlantMood, PlantStage } from '@pf/shared';
 import { CURRENCIES, SupplierPicker, compact, qs } from '@/lib/ui';
+import { SheetLinks } from '@/lib/sheet-links';
 
 const MONTHS = ['янв', 'фев', 'мар', 'апр', 'май', 'июн', 'июл', 'авг', 'сен', 'окт', 'ноя', 'дек'];
 const C = { paid: 'var(--paid)', debt: 'var(--debt)', plan: 'var(--plan)', pending: 'var(--pending)', muted: 'var(--muted)' };
@@ -75,6 +76,7 @@ export default function DashboardPage() {
         <h1>{greeting(me?.name || 'коллега')}</h1>
         <p className="muted mt-1 max-w-xl hidden sm:block">Главное по задолженности перед поставщиками: сколько должны, сколько уже оплачено и что требует внимания.</p>
         {d && <p className="text-sm mt-2 sm:mt-3"><b>{d.kpi.contracts}</b> <span className="muted">договоров</span> · <b>{d.kpi.suppliers}</b> <span className="muted">контрагентов</span>{!can('contracts.all') && <span className="muted"> · ваши договоры и договоры без исполнителя</span>}</p>}
+        {d && !can('contracts.all') && <p className="text-sm mt-1"><SheetLinks className="underline" title="Все договоры — в Google Таблице (откроется в новой вкладке)" /></p>}
         {d?.plant && (
           <div className="mt-2 sm:mt-3 flex items-start gap-2 text-xs sm:text-sm max-w-xl" title={PLANT_RULE_TEXT}>
             <span className={`badge ${d.plant.mood === 'healthy' ? 'b-ok' : d.plant.mood === 'thirsty' ? 'b-warn' : 'b-err'}`}>{STAGE_NAME[d.plant.stage as PlantStage]} · {MOOD_NAME[d.plant.mood as PlantMood]}</span>
@@ -230,7 +232,7 @@ function Money({ title, tone, usd, rows, hint, empty, complete }: { title: strin
 }
 
 function Panel({ title, note, children }: { title: string; note?: string; children: React.ReactNode }) {
-  return <section className="panel p-4 space-y-2"><div><h2 className="font-semibold">{title}</h2>{note && <p className="muted text-xs">{note}</p>}</div>{children}</section>;
+  return <section className="panel p-4 space-y-2 min-w-0"><div><h2 className="font-semibold">{title}</h2>{note && <p className="muted text-xs">{note}</p>}</div>{children}</section>;
 }
 const tt = (unit: string) => ({ formatter: (v: any) => `${money(v)} ${unit}`, contentStyle: { background: 'var(--panel)', border: '1px solid var(--border)', borderRadius: 8, color: 'var(--text)' }, labelStyle: { color: 'var(--text)' } });
 const axis = { tick: { fill: 'var(--muted)', fontSize: 11 }, stroke: 'var(--border)' };
