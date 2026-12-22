@@ -51,6 +51,7 @@ function GooglePage() {
     const r = await api('POST', '/google/sources', { url, sheetName: sheet, planYear: Number(year), autoSync: auto || live, intervalMinutes: live ? 1 : Number(interval), liveSync: live, syncNow: true });
     setUrl(''); setInsp(null); load();
     if (r.syncError) setError(`Источник сохранён, но первая загрузка не удалась: ${r.syncError}`);
+    else if (r.sync?.applied) setNotice('Таблица подключена: это та же таблица, что уже загружена, — изменения из неё применены автоматически');
     else if (r.sync?.batchId) location.href = `/imports/${r.sync.batchId}`;
     else setNotice('Источник подключён');
   });

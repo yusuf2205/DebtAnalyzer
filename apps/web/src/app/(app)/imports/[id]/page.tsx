@@ -248,6 +248,17 @@ function Suppliers({ x, s }: { x: any; s: any }) {
 }
 
 function Report({ r, at }: { r: any; at: string }) {
+  // Импорт, применённый мгновенной синхронизацией с Google Таблицей: у него свой отчёт (что изменилось), а не отчёт первого импорта
+  if (r.live) return (
+    <section className="panel p-4 space-y-3" style={{ borderColor: 'var(--paid)' }}>
+      <h2 className="font-semibold b-ok">Изменения из Google Таблицы применены автоматически {at ? new Date(at).toLocaleString('ru-RU') : ''}</h2>
+      <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+        <Stat label="Новых договоров" value={r.rowsAdded ?? 0} tone="b-ok" /><Stat label="Исчезло из таблицы" value={r.rowsRemoved ?? 0} />
+        <Stat label="Изменено полей" value={r.fieldChanges ?? 0} /><Stat label="Изменено планов" value={r.planChanges ?? 0} tone="b-info" />
+        <Stat label="Изменений «Оплачено»" value={r.paidChanges ?? 0} tone={r.paidChanges ? 'b-warn' : ''} /><Stat label="Конфликтов" value={r.conflicts ?? 0} tone={r.conflicts ? 'b-warn' : ''} />
+      </div>
+      <p className="text-sm muted">Подробности — в разделе «Изменения из Google» и в журнале договоров.</p>
+    </section>);
   return (
     <section className="panel p-4 space-y-3" style={{ borderColor: 'var(--paid)' }}>
       <h2 className="font-semibold b-ok">Импорт сохранён {at ? new Date(at).toLocaleString('ru-RU') : ''}</h2>
@@ -255,7 +266,7 @@ function Report({ r, at }: { r: any; at: string }) {
         <Stat label="Создано поставщиков" value={r.suppliersCreated} /><Stat label="Создано договоров" value={r.contractsCreated} tone="b-ok" />
         <Stat label="Без изменений" value={r.contractsUnchanged} /><Stat label="Изменились в источнике" value={r.contractsChangedInSource} tone={r.contractsChangedInSource ? 'b-warn' : ''} />
         <Stat label="Задач сверки создано" value={r.reconciliationTasks} tone={r.reconciliationTasks ? 'b-warn' : ''} /><Stat label="Плановых записей" value={r.planEntriesWritten} tone="b-info" />
-        <Stat label="Курсов на подтверждение" value={r.ratesPending} tone={r.ratesPending ? 'b-warn' : ''} /><Stat label="Пропущено (блок/дубли)" value={`${r.skipped.blocked}/${r.skipped.duplicates}`} />
+        <Stat label="Курсов на подтверждение" value={r.ratesPending} tone={r.ratesPending ? 'b-warn' : ''} /><Stat label="Пропущено (блок/дубли)" value={`${r.skipped?.blocked ?? 0}/${r.skipped?.duplicates ?? 0}`} />
       </div>
       {r.blockedRows?.length > 0 && <details><summary className="cursor-pointer">Не импортированные строки ({r.blockedRows.length})</summary><ul className="text-sm list-disc pl-5">{r.blockedRows.map((b: any) => <li key={b.row}>Строка {b.row}: {b.reasons.join('; ')}</li>)}</ul></details>}
       {r.contractsChangedInSource > 0 && <p className="b-warn text-sm">Существующие договоры не перезаписаны: расхождения ждут решения в разделе «Сверка» (этап M4).</p>}
