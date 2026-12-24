@@ -4,9 +4,9 @@ import { useCallback, useEffect, useState } from 'react';
 import { useLiveRefresh } from '@/lib/live';
 import { SavedViews } from '@/lib/list-tools';
 import { SupplierPeek } from '@/lib/peeks';
-import { api } from '@/lib/api';
+import { api, money } from '@/lib/api';
 import { useSession } from '@/lib/session';
-import { CURRENCIES, ExportLink, MobileFilters, PagerBar, PerCurrency, qs, SearchField, usePageSize, Th, TotalsStrip } from '@/lib/ui';
+import { CURRENCIES, ExportLink, MobileFilters, PagerBar, qs, SearchField, usePageSize, Th, TotalsStrip } from '@/lib/ui';
 import { confirmDialog } from '@/lib/dialogs';
 
 export default function SuppliersPage() {
@@ -41,7 +41,7 @@ export default function SuppliersPage() {
   }
 
   return (
-    <div className="space-y-4 max-w-7xl">
+    <div className="space-y-4">
       <div className="flex items-center justify-between gap-3 flex-wrap">
         <div><h1 className="text-xl font-semibold">Контрагенты</h1><p className="muted">Суммы показаны отдельно по каждой валюте. Долг = сумма − оплачено.</p></div>
         <div className="flex gap-2 flex-wrap">
@@ -69,19 +69,21 @@ export default function SuppliersPage() {
         </MobileFilters>
         {data && <PagerBar page={f.page} pageSize={pageSize} total={data.total} noun="контрагентов" onPage={(p) => setF({ ...f, page: p })} onPageSize={(n) => { setPageSize(n); setF({ ...f, page: 1 }); }} />}
         <div className="panel overflow-auto" style={{ maxHeight: '62vh' }}>
-          <table className="tbl"><thead><tr>
+          <table className="tbl tbl-fit"><thead><tr>
             <Th label="Контрагент" field="name" sort={f.sort} dir={f.dir} onSort={onSort} /><Th label="Договоров" field="contracts" sort={f.sort} dir={f.dir} onSort={onSort} className="num" />
-            <Th label="Сумма" field="amount" sort={f.sort} dir={f.dir} onSort={onSort} className="num" /><Th label="Оплачено" field="paid" sort={f.sort} dir={f.dir} onSort={onSort} className="num" />
-            <Th label="Долг" field="debt" sort={f.sort} dir={f.dir} onSort={onSort} className="num" /><Th label="План" field="planned" sort={f.sort} dir={f.dir} onSort={onSort} className="num" /><th>Исполнители</th></tr></thead>
+            <Th label="Сумма / оплачено" field="amount" sort={f.sort} dir={f.dir} onSort={onSort} className="num" />
+            <Th label="Долг" field="debt" sort={f.sort} dir={f.dir} onSort={onSort} className="num" /><Th label="План" field="planned" sort={f.sort} dir={f.dir} onSort={onSort} className="num" /></tr></thead>
             <tbody>{data?.items.map((s: any) => (
               <tr key={s.id} className="row-link" aria-selected={peek === s.id} onClick={(e) => { if (!(e.target as HTMLElement).closest('a,button,input,select')) setPeek(s.id); }}>
-                <td className="max-w-80"><Link className="underline" href={`/suppliers/${s.id}`} onClick={(e) => { if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return; e.preventDefault(); setPeek(s.id); }}>{s.name}</Link>{s.status === 'ARCHIVED' && <span className="badge b-mute ml-2">объединён</span>}{s.aliasCount > 1 && <span className="muted text-xs ml-2">{s.aliasCount} написаний</span>}
-                  {s.goods?.length > 0 && <div className="muted text-xs mt-0.5 line-clamp-2" title={s.goods.join(' · ')}>{s.goods.join(' · ')}</div>}</td>
+                <td className="max-w-72"><Link className="underline" href={`/suppliers/${s.id}`} onClick={(e) => { if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return; e.preventDefault(); setPeek(s.id); }}>{s.name}</Link>{s.status === 'ARCHIVED' && <span className="badge b-mute ml-2">объединён</span>}{s.aliasCount > 1 && <span className="muted text-xs ml-2">{s.aliasCount} написаний</span>}
+                  {s.goods?.length > 0 && <div className="muted text-xs mt-0.5 line-clamp-2" title={s.goods.join(' · ')}>{s.goods.join(' · ')}</div>}
+                  {/* исполнители — под названием, а не отдельной колонкой: таблица помещается без прокрутки вбок */}
+                  {s.executors.length > 0 && <div className="cell-sub m-hide-sub" title="Исполнители">👤 {s.executors.join(', ')}</div>}</td>
                 <td className="num">{s.contracts}</td>
-                <td><PerCurrency items={s.byCurrency} field="amount" /></td><td><PerCurrency items={s.byCurrency} field="paid" tone="b-ok" /></td>
-                <td><PerCurrency items={s.byCurrency} field="debt" tone="b-err" /></td><td><PerCurrency items={s.byCurrency} field="planned" tone="b-info" /></td>
-                <td className="text-xs max-w-48">{s.executors.join(', ')}</td></tr>))}
-              {data?.items.length === 0 && <tr><td colSpan={7} className="muted">Ничего не найдено</td></tr>}</tbody></table>
+                <td className="nowrap">{s.byCurrency?.length ? <div className="space-y-1">{s.byCurrency.map((c: any) => (
+                  <div key={c.currency} className="num"><div>{money(c.amount)} <span className="cur">{c.currency}</span></div><div className="cell-sub b-ok" style={{ marginTop: 0 }} title="Оплачено">опл. {money(c.paid)}</div></div>))}</div> : <span className="muted">—</span>}</td>
+                <td className="nowrap"><Paired items={s.byCurrency} field="debt" tone="b-err" /></td><td className="nowrap"><Paired items={s.byCurrency} field="planned" tone="b-info" /></td></tr>))}
+              {data?.items.length === 0 && <tr><td colSpan={5} className="muted">Ничего не найдено</td></tr>}</tbody></table>
         </div>
         {data && <PagerBar page={f.page} pageSize={pageSize} total={data.total} noun="контрагентов" onPage={(p) => setF({ ...f, page: p })} onPageSize={(n) => { setPageSize(n); setF({ ...f, page: 1 }); }} />}
         {can('suppliers.manage') && (
@@ -121,4 +123,11 @@ function Duplicates({ groups, canMerge, onDone, setError }: { groups: any[] | nu
         </section>))}
     </div>
   );
+}
+
+/** Значения по валютам в той же раскладке, что «Сумма / оплачено» (вторая строка пустая) — строки валют совпадают по высоте. */
+function Paired({ items, field, tone }: { items: any[]; field: string; tone: string }) {
+  if (!items?.length) return <span className="muted">—</span>;
+  return <div className="space-y-1">{items.map((c) => (
+    <div key={c.currency} className="num"><div className={Number(c[field]) ? tone : 'muted'}>{money(c[field])} <span className="cur">{c.currency}</span></div><div className="cell-sub" style={{ marginTop: 0 }} aria-hidden>&nbsp;</div></div>))}</div>;
 }

@@ -40,8 +40,6 @@ export function PerCurrency({ items, field, tone }: { items: any[]; field: strin
   return <div className="space-y-0.5">{items.map((c) => <div key={c.currency} className={`num ${Number(c[field]) ? tone ?? '' : 'muted'}`}>{money(c[field])} <span className="muted text-xs">{c.currency}</span></div>)}</div>;
 }
 
-/** «Итого по валюте» можно скрыть; выбор запоминается в браузере и общий для списков. */
-/** Поиск, фильтры, представления и итоги списка. На телефоне свёрнуты под кнопкой (на компьютере — всегда видны). active — число заданных фильтров. */
 /** Копирование в буфер обмена; запасной путь — для старых браузеров и встроенных окон без Clipboard API. */
 export async function copyText(text: string): Promise<boolean> {
   try { await navigator.clipboard.writeText(text); return true; } catch { /* ниже — запасной путь */ }
@@ -88,6 +86,7 @@ export function SearchField({ value, onChange, placeholder, label, autoFocus, cl
   );
 }
 
+/** Поиск, фильтры, представления и итоги списка. На телефоне свёрнуты под кнопкой (на компьютере — всегда видны). active — число заданных фильтров. */
 export function MobileFilters({ active = 0, children }: { active?: number; children: ReactNode }) {
   const [open, setOpen] = useState(false);
   return (
@@ -100,6 +99,7 @@ export function MobileFilters({ active = 0, children }: { active?: number; child
   );
 }
 
+/** «Итого по валюте» можно скрыть; выбор запоминается в браузере и общий для списков. */
 export function TotalsStrip({ totals }: { totals: any[] }) {
   const [hidden, setHidden] = useState(false);
   useEffect(() => { try { setHidden(localStorage.getItem('pf-totals-hidden') === '1'); } catch {} }, []);
