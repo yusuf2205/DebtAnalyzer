@@ -124,6 +124,10 @@ describe('заявки на оплату и платёжный календар�
     const day = cal.days.find((d: any) => d.date === due);
     expect(day.items.map((x: any) => x.id)).toContain(r.body.id);
     expect(cal.awaiting).toBeGreaterThanOrEqual(1);
+    // в заявке — состояние договора: сумма, оплачено, долг (что останется после оплаты считает экран)
+    const item = day.items.find((x: any) => x.id === r.body.id);
+    expect(Number(item.contract.amount)).toBe(Number(item.contract.paid) + Number(item.contract.debt));
+    expect(item.contract.amount).toMatch(/^\d+\.\d{2}$/);
 
     expect((await post(fin, `/api/payment-requests/${r.body.id}/paid`).send({ note: 'оплачено' })).status).toBe(400);  // ещё не согласована
     expect((await post(fin, `/api/payment-requests/${r.body.id}/approve`)).status).toBe(201);

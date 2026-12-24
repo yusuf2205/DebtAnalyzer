@@ -6,6 +6,7 @@ import { AnalyticsService, todayIso } from '../analytics/analytics.service';
 import { AuditService } from '../audit/audit.service';
 import { ClientIp, CurrentUser, RequirePermission } from '../auth/decorators';
 import { scoped } from '../common/contract-scope';
+import { contractDebt, netPaidMap } from '../common/metrics';
 import type { AuthUser } from '../common/types';
 import { parse } from '../common/zod';
 import { PrismaService } from '../prisma/prisma.service';
@@ -14,7 +15,7 @@ const money2 = z.string().regex(/^\d{1,20}(\.\d{1,2})?$/, 'Сумма: числ�
 const dateStr = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine((s) => !Number.isNaN(Date.parse(s)), 'Некорректная дата');
 const STATUSES = ['REQUESTED', 'APPROVED', 'REJECTED', 'PAID', 'CANCELLED'] as const;
 const addDays = (iso: string, n: number) => new Date(new Date(`${iso}T00:00:00Z`).getTime() + n * 86400_000).toISOString().slice(0, 10);
-const include = { contract: { select: { id: true, number: true, currency: true, amount: true, status: true, supplier: { select: { id: true, name: true } } } } } satisfies Prisma.PaymentRequestInclude;
+const include = { contract: { select: { id: true, number: true, currency: true, amount: true, openingPaid: true, status: true, supplier: { select: { id: true, name: true } } } } } satisfies Prisma.PaymentRequestInclude;
 type Full = Prisma.PaymentRequestGetPayload<{ include: typeof include }>;
 
 /**
@@ -29,13 +30,18 @@ export class RequestsController {
   private async view(items: Full[]) {
     const ids = [...new Set(items.flatMap((r) => [r.createdById, r.decidedById, r.paidById]).filter(Boolean) as string[])];
     const name = new Map((await this.prisma.user.findMany({ where: { id: { in: ids } }, select: { id: true, name: true } })).map((u) => [u.id, u.name]));
-    return items.map((r) => ({
-      id: r.id, contract: { id: r.contract.id, number: r.contract.number, status: r.contract.status }, supplier: r.contract.supplier,
+    const net = await netPaidMap(this.prisma, [...new Set(items.map((r) => r.contractId))]);
+    return items.map((r) => {
+      // Состояние договора — чтобы по заявке было видно, сколько всего, сколько уже оплачено и что останется после оплаты
+      const d = contractDebt({ amount: r.contract.amount, openingPaid: r.contract.openingPaid, currency: r.contract.currency, newPaid: net.get(r.contractId) });
+      return {
+      id: r.id, contract: { id: r.contract.id, number: r.contract.number, status: r.contract.status, amount: r.contract.amount.toFixed(2), paid: d.totalPaid.toFixed(2), debt: d.debt.toFixed(2) }, supplier: r.contract.supplier,
       amount: r.amount.toFixed(2), currency: r.currency, dueDate: r.dueDate.toISOString().slice(0, 10), comment: r.comment, status: r.status,
       createdBy: { id: r.createdById, name: name.get(r.createdById) ?? null }, createdAt: r.createdAt,
       decidedBy: r.decidedById ? { id: r.decidedById, name: name.get(r.decidedById) ?? null } : null, decidedAt: r.decidedAt, rejectReason: r.rejectReason,
       paidAt: r.paidAt, paidBy: r.paidById ? { id: r.paidById, name: name.get(r.paidById) ?? null } : null, paymentId: r.paymentId, paidNote: r.paidNote,
-    }));
+      };
+    });
   }
   private async one(id: string, u: AuthUser) {
     const r = await this.prisma.paymentRequest.findFirst({ where: { id, contract: scoped(u) }, include });
