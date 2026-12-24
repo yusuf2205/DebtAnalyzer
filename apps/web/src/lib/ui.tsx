@@ -42,6 +42,41 @@ export function PerCurrency({ items, field, tone }: { items: any[]; field: strin
 
 /** «Итого по валюте» можно скрыть; выбор запоминается в браузере и общий для списков. */
 /** Поиск, фильтры, представления и итоги списка. На телефоне свёрнуты под кнопкой (на компьютере — всегда видны). active — число заданных фильтров. */
+/** Копирование в буфер обмена; запасной путь — для старых браузеров и встроенных окон без Clipboard API. */
+export async function copyText(text: string): Promise<boolean> {
+  try { await navigator.clipboard.writeText(text); return true; } catch { /* ниже — запасной путь */ }
+  try {
+    const t = document.createElement('textarea'); t.value = text; t.setAttribute('readonly', ''); t.style.position = 'fixed'; t.style.opacity = '0';
+    document.body.appendChild(t); t.select(); const ok = document.execCommand('copy'); t.remove(); return ok;
+  } catch { return false; }
+}
+
+export function CopyButton({ text, label = 'Скопировать', title }: { text: string; label?: string; title?: string }) {
+  const [state, setState] = useState<'' | 'ok' | 'fail'>('');
+  return (
+    <button type="button" className="btn btn-sm copy-btn" title={title ?? `Скопировать: ${text}`} aria-label={title ?? `Скопировать: ${text}`}
+      onClick={async (e) => { e.stopPropagation(); const ok = await copyText(text); setState(ok ? 'ok' : 'fail'); setTimeout(() => setState(''), 1800); }}>
+      {state === 'ok' ? '✓ Скопировано' : state === 'fail' ? 'Не удалось' : label}
+    </button>
+  );
+}
+
+/** Название без приписки «ИНН 123…», которая иногда попадает в название из таблицы. */
+export const cleanSupplierName = (name: string) => name.replace(/[\s,;]*ИНН[:\s№]*\d{9,14}\s*$/i, '').trim();
+
+/** Реквизиты контрагента: название и ИНН — каждое и вместе можно скопировать одной кнопкой. */
+export function Requisites({ name, taxId }: { name: string; taxId: string | null }) {
+  const n = cleanSupplierName(name);
+  const all = taxId ? `${n}\nИНН ${taxId}` : n;
+  return (
+    <section className="requisites" aria-label="Реквизиты контрагента">
+      <div className="req-row"><span className="muted text-xs">Название</span><b className="req-val">{n}</b><CopyButton text={n} title="Скопировать название" /></div>
+      <div className="req-row"><span className="muted text-xs">ИНН</span>{taxId ? <><b className="req-val tabular-nums">{taxId}</b><CopyButton text={taxId} title="Скопировать ИНН" /></> : <span className="muted req-val">не указан</span>}</div>
+      {taxId && <div className="flex justify-end"><CopyButton text={all} label="Скопировать название и ИНН" title="Скопировать название и ИНН" /></div>}
+    </section>
+  );
+}
+
 /** Строка поиска: во всю ширину, с лупой и кнопкой очистки. Ищет «как угодно» — Спартак = Spartak = Cgfhnfr = Ызфкефл. */
 export function SearchField({ value, onChange, placeholder, label, autoFocus, className = '' }: { value: string; onChange: (v: string) => void; placeholder: string; label?: string; autoFocus?: boolean; className?: string }) {
   return (

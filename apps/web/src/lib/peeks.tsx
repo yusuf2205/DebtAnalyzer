@@ -5,7 +5,7 @@ import { api, ApiError, money } from './api';
 import { useLiveRefresh } from './live';
 import { PeekShell, Row, Tile } from './peek-shell';
 import { useSession } from './session';
-import { PAY_KIND, PayBadge, StateBadge } from './ui';
+import { PAY_KIND, PayBadge, Requisites, StateBadge } from './ui';
 import { confirmDialog, promptDialog } from '@/lib/dialogs';
 
 const num = (v: any) => Number(v ?? 0);
@@ -39,6 +39,7 @@ export function SupplierPeek({ id, onClose }: { id: string; onClose: () => void 
       {error && <p role="alert" className="b-err px-4">{error}</p>}
       {s && (
         <div className="px-4 pb-4 space-y-4 overflow-y-auto">
+          <Requisites name={s.name} taxId={s.taxId} />
           <section className="space-y-2">
             <h3 className="text-sm font-semibold">Итоги по валютам</h3>
             {s.totals.length === 0 ? <p className="muted text-sm">Активных договоров нет.</p> : s.totals.map((t: any) => (

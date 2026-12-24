@@ -7,7 +7,7 @@ import { HistoryList } from '@/lib/history';
 import { useLiveRefresh } from '@/lib/live';
 import { confirmDialog } from '@/lib/dialogs';
 import { useSession } from '@/lib/session';
-import { PAY_KIND, PayBadge, StateBadge, TotalsStrip } from '@/lib/ui';
+import { PAY_KIND, PayBadge, Requisites, StateBadge, TotalsStrip } from '@/lib/ui';
 
 export default function SupplierPage() {
   const { id } = useParams<{ id: string }>();
@@ -46,6 +46,7 @@ export default function SupplierPage() {
         {manage && !edit && <button className="btn" onClick={() => setEdit({ name: s.name, taxId: s.taxId ?? '', products: s.products ?? '' })}>Изменить</button>}
         </div>
       </div>
+      <Requisites name={s.name} taxId={s.taxId} />
       {error && <p role="alert" className="b-err">{error}</p>}
       {notice && <p role="status" className="b-ok">{notice}</p>}
       {s.status === 'ACTIVE' && s.mergedFrom?.length > 0 && (

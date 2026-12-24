@@ -53,7 +53,7 @@ test.describe('Автоматизация, отчёты, тип договора
     const u = await loginAs(browser, 'manager');
     const page = u.page;
     await page.goto('/contracts');
-    await expect(page.getByRole('columnheader', { name: 'Тип' })).toBeVisible();
+    await expect(page.getByRole('columnheader', { name: 'Договор' })).toBeVisible(); // тип — под номером договора, без отдельной колонки
     await expect(page.getByRole('row', { name: /E2E-002/ })).toContainText('местный?'); // UZS и MCHJ → предложение «местный»
     await expect(page.getByRole('row', { name: /E2E-003/ })).toContainText('зарубежный?');
     await page.getByRole('checkbox', { name: 'Выбрать все договоры на странице' }).check();

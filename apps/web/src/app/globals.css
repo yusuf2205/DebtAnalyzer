@@ -110,6 +110,16 @@ select.input { padding-right: 28px; }
 .tbl tbody tr { transition: background .12s; }
 .tbl tbody tr:hover td { background: color-mix(in srgb, var(--accent) 5%, transparent); }
 .tbl tbody tr:last-child td { border-bottom: 0; }
+/* Плотная таблица, которая помещается по ширине (договоры): меньше отступы, второстепенное — второй строкой */
+.tbl-fit { font-size: 13.5px; }
+.tbl-fit th { padding: 8px 9px; letter-spacing: .02em; }
+.tbl-fit td { padding: 7px 9px; overflow-wrap: anywhere; }
+.tbl-fit td.num { overflow-wrap: normal; }
+.nowrap { white-space: nowrap; }
+.cell-sub { display: flex; flex-wrap: wrap; gap: 4px 10px; margin-top: 3px; font-size: 12px; color: var(--muted); }
+.cell-sub.b-ok { color: var(--paid); display: block; }
+.cur { font-size: 11px; color: var(--muted); font-weight: 400; }
+.cell-clamp { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .panel > .tbl:first-child th:first-child, .panel > div > .tbl th:first-child { border-top-left-radius: var(--radius); }
 .panel > .tbl:first-child th:last-child, .panel > div > .tbl th:last-child { border-top-right-radius: var(--radius); }
 .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
@@ -323,6 +333,7 @@ tr[aria-selected='true'] td { background: var(--accent-soft); }
 .m-only { display: none; }
 @media (max-width: 767px) {
   .tbl:not(.tbl-keep) td.m-hide { display: none; }
+  .m-hide-sub { display: none !important; }
   /* m-stack: длинное поле из нескольких частей — подпись сверху, значения во всю ширину карточки, друг под другом */
   .tbl:not(.tbl-keep) td.m-stack { display: block; text-align: left; }
   .tbl:not(.tbl-keep) td.m-stack::before { display: block; max-width: none; margin-bottom: 2px; }
@@ -464,4 +475,10 @@ tr[aria-selected='true'] td { background: var(--accent-soft); }
   .req-foot > div { width: 100%; }
   .req-foot > div .btn { flex: 1; justify-content: center; }
 }
+
+/* Реквизиты контрагента с копированием */
+.requisites { display: grid; gap: 6px; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--panel); max-width: 640px; }
+.req-row { display: grid; grid-template-columns: 72px minmax(0, 1fr) auto; align-items: center; gap: 10px; }
+.req-val { overflow-wrap: anywhere; font-weight: 600; }
+.copy-btn { white-space: nowrap; }
 

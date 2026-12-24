@@ -64,7 +64,7 @@ function Contracts() {
   const onSort = (field: string) => set({ sort: field, dir: f.sort === field && f.dir === 'asc' ? 'desc' : 'asc' });
 
   return (
-    <div className="space-y-4 max-w-7xl">
+    <div className="space-y-4">
       <div className="flex items-center justify-between gap-3 flex-wrap">
         <div><h1 className="text-xl font-semibold">Договоры</h1><p className="muted">{can('contracts.all') ? 'Реестр договоров снабжения.' : 'Ваши договоры (заведённые вами на сайте или через Telegram) и договоры без исполнителя. Полный реестр — в Google Таблице.'} Суммы по валютам не складываются.</p></div>
         <div className="flex gap-2 flex-wrap">
@@ -126,19 +126,23 @@ function Contracts() {
           {notice && <span role="status" className="b-ok">{notice}</span>}
         </div>)}
       <div className="panel overflow-auto" style={{ maxHeight: '62vh' }}>
-        <table className="tbl"><thead><tr>
+        <table className="tbl tbl-fit"><thead><tr>
           <Th label="Договор" field="number" sort={f.sort} dir={f.dir} onSort={onSort} />{cols.show('supplier') && <Th label="Контрагент" field="supplier" sort={f.sort} dir={f.dir} onSort={onSort} />}{cols.show('project') && <Th label="Проект" field="project" sort={f.sort} dir={f.dir} onSort={onSort} />}
-          {cols.show('currency') && <th>Вал.</th>}{cols.show('origin') && <th>Тип</th>}{cols.show('amount') && <Th label="Сумма" field="amount" sort={f.sort} dir={f.dir} onSort={onSort} className="num" />}{cols.show('paid') && <th className="num">Оплачено</th>}{cols.show('debt') && <Th label="Долг" field="debt" sort={f.sort} dir={f.dir} onSort={onSort} className="num" />}{cols.show('state') && <th>Состояние</th>}{cols.show('executor') && <th>Исполнитель</th>}</tr></thead>
+          {(cols.show('amount') || cols.show('paid')) && (cols.show('amount') ? <Th label={cols.show('paid') ? 'Сумма / оплачено' : 'Сумма'} field="amount" sort={f.sort} dir={f.dir} onSort={onSort} className="num" /> : <th className="num">Оплачено</th>)}{cols.show('debt') && <Th label="Долг" field="debt" sort={f.sort} dir={f.dir} onSort={onSort} className="num" />}{cols.show('state') && <th>Состояние</th>}</tr></thead>
           <tbody>{data?.items.map((c: any) => (
             <tr key={c.id} className={`row-link ${sheet.byContract[c.id] ? 'row-sheet' : ''}`} aria-selected={peek === c.id} style={c.status === 'ARCHIVED' ? { opacity: .55 } : undefined}
               onClick={(e) => { if (!(e.target as HTMLElement).closest('a,button,input,select')) setPeek(c.id); }}>
-              <td className="max-w-72"><div className="flex items-start gap-2.5">
+              <td className="max-w-60"><div className="flex items-start gap-2.5">
                 {bulkAllowed && <input type="checkbox" className="mt-1 shrink-0" style={{ accentColor: 'var(--accent)', width: 16, height: 16 }} aria-label={`Выбрать договор ${c.number ?? ''}`} checked={sel.has(c.id)}
                   onChange={(e) => setSel((p) => { const n = new Set(p); if (e.target.checked) n.add(c.id); else n.delete(c.id); return n; })} />}
-                <div className="min-w-0"><Link className="underline" href={`/contracts/${c.id}`} onClick={(e) => { if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return; e.preventDefault(); setPeek(c.id); }}>{c.number ?? '—'}</Link>{c.status === 'ARCHIVED' && <span className="badge b-mute ml-2">архив</span>}{sheet.byContract[c.id] && <span className="badge b-warn ml-2" title={`Изменено в таблице: ${sheet.byContract[c.id]!.fields.join(', ')}`}>из таблицы</span>}</div></div></td>
-              {cols.show('supplier') && <td className="max-w-56"><Link href={`/suppliers/${c.supplier.id}`}>{c.supplier.name}</Link></td>}{cols.show('project') && <td className="max-w-40 truncate m-hide" title={c.project ?? ''}>{c.project}</td>}
-              {cols.show('currency') && <td className="m-hide">{c.currency}</td>}{cols.show('origin') && <td className="m-hide"><OriginBadge c={c} /></td>}{cols.show('amount') && <td className="num m-hide">{money(c.amount)}</td>}{cols.show('paid') && <td className="num b-ok m-hide">{money(c.openingPaid)}</td>}{cols.show('debt') && <td className="num b-err">{Number(c.debt) ? <>{money(c.debt)}<span className="m-only"> {c.currency}</span></> : '—'}</td>}
-              {cols.show('state') && <td><StateBadge state={c.state} /></td>}{cols.show('executor') && <td className="m-hide">{c.executor}</td>}</tr>))}
+                <div className="min-w-0"><Link className="underline" href={`/contracts/${c.id}`} onClick={(e) => { if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return; e.preventDefault(); setPeek(c.id); }}>{c.number ?? '—'}</Link>{c.status === 'ARCHIVED' && <span className="badge b-mute ml-2">архив</span>}{sheet.byContract[c.id] && <span className="badge b-warn ml-2" title={`Изменено в таблице: ${sheet.byContract[c.id]!.fields.join(', ')}`}>из таблицы</span>}
+                  {/* тип и исполнитель — под номером, а не отдельными колонками: таблица помещается без прокрутки вбок */}
+                  {((cols.show('origin') && (c.origin || c.originSuggested)) || (cols.show('executor') && c.executor)) && <div className="cell-sub m-hide-sub">
+                    {cols.show('origin') && <OriginBadge c={c} />}{cols.show('executor') && c.executor && <span title="Исполнитель">👤 {c.executor}</span>}</div>}</div></div></td>
+              {cols.show('supplier') && <td className="max-w-52"><Link href={`/suppliers/${c.supplier.id}`}>{c.supplier.name}</Link></td>}{cols.show('project') && <td className="max-w-36 m-hide" title={c.project ?? ''}><div className="cell-clamp">{c.project}</div></td>}
+              {(cols.show('amount') || cols.show('paid')) && <td className="num m-hide">{cols.show('amount') && <div className="nowrap">{money(c.amount)}{cols.show('currency') && <span className="cur"> {c.currency}</span>}</div>}{cols.show('paid') && <div className={`nowrap b-ok ${cols.show('amount') ? 'cell-sub' : ''}`} title="Оплачено">{cols.show('amount') ? 'опл. ' : ''}{money(c.openingPaid)}</div>}</td>}
+              {cols.show('debt') && <td className="num b-err nowrap">{Number(c.debt) ? <>{money(c.debt)}<span className="cur"> {c.currency}</span></> : '—'}</td>}
+              {cols.show('state') && <td><StateBadge state={c.state} /></td>}</tr>))}
             {data?.items.length === 0 && <tr><td colSpan={COLS.length} className="muted">Ничего не найдено</td></tr>}</tbody></table>
       </div>
       {data && <PagerBar page={f.page} pageSize={pageSize} total={data.total} noun="договоров" onPage={(p) => setF({ ...f, page: p })} onPageSize={(n) => { setPageSize(n); setF({ ...f, page: 1 }); }} />}
