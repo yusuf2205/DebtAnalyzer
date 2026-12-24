@@ -8,7 +8,7 @@ import { SavedViews } from '@/lib/list-tools';
 import { useLiveRefresh } from '@/lib/live';
 import { PeriodPanel } from '@/lib/period';
 import { PaymentPeek } from '@/lib/peeks';
-import { CURRENCIES, ExportLink, MobileFilters, PAY_KIND, PAY_STATUS, PayBadge, PagerBar, qs, usePageSize } from '@/lib/ui';
+import { CURRENCIES, ExportLink, MobileFilters, PAY_KIND, PAY_STATUS, PayBadge, PagerBar, qs, SearchField, usePageSize } from '@/lib/ui';
 
 export default function Page() { return <Suspense fallback={<p className="muted">Загрузка…</p>}><Payments /></Suspense>; }
 
@@ -46,9 +46,9 @@ function Payments() {
         <button className="btn" style={!f.status ? { background: 'var(--border)', fontWeight: 600 } : undefined} onClick={() => set({ status: '' })}>Все</button>
         <button className="btn" style={f.status === 'PENDING' ? { background: 'var(--border)', fontWeight: 600 } : undefined} onClick={() => set({ status: 'PENDING' })}>Ожидают подтверждения{pending ? <span className="badge b-warn ml-2">{pending}</span> : null}</button>
       </nav>
-      <MobileFilters active={[f.q, f.status, f.kind, f.currency, f.from, f.to, f.contractId || f.supplierId].filter(Boolean).length}>
+      <SearchField placeholder="Поиск: договор, поставщик, документ, транзакция…" label="Поиск платежей" value={f.q} onChange={(v) => set({ q: v })} />
+      <MobileFilters active={[f.status, f.kind, f.currency, f.from, f.to, f.contractId || f.supplierId].filter(Boolean).length}>
       <div className="flex gap-2 flex-wrap">
-        <input className="input" placeholder="Поиск: договор, поставщик, документ, транзакция…" value={f.q} onChange={(e) => set({ q: e.target.value })} />
         <select className="input" value={f.status} onChange={(e) => set({ status: e.target.value })}><option value="">Все статусы</option>{Object.entries(PAY_STATUS).map(([k, v]) => <option key={k} value={k}>{v[0]}</option>)}</select>
         <select className="input" value={f.kind} onChange={(e) => set({ kind: e.target.value })}><option value="">Все типы</option>{Object.entries(PAY_KIND).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select>
         <select className="input" value={f.currency} onChange={(e) => set({ currency: e.target.value })}><option value="">Все валюты</option>{CURRENCIES.map((c) => <option key={c}>{c}</option>)}</select>

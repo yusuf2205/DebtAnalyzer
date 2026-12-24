@@ -2,6 +2,7 @@
 import { useParams } from 'next/navigation';
 import { useCallback, useEffect, useState } from 'react';
 import { api, money } from '@/lib/api';
+import { SearchField } from '@/lib/ui';
 import { useSession } from '@/lib/session';
 
 const FIELD_LABELS: Record<string, string> = {
@@ -182,9 +183,9 @@ function Rows({ id, editable, version, onChange, setError }: { id: string; edita
   const override = async (row: number, patch: object) => { try { onChange(await api('PATCH', `/imports/${id}/overrides`, { [row]: patch })); } catch (e) { setError((e as Error).message); } };
   return (
     <section className="space-y-2">
+      <SearchField placeholder="Поиск: поставщик, договор, проект…" label="Поиск строк импорта" value={search} onChange={setSearch} />
       <div className="flex gap-2 flex-wrap">
         <select className="input" value={status} onChange={(e) => setStatus(e.target.value)}><option value="">Все статусы</option>{Object.entries(ROW_STATUS).map(([k, v]) => <option key={k} value={k}>{v[0]}</option>)}</select>
-        <input className="input" placeholder="Поиск: поставщик, договор, проект…" value={search} onChange={(e) => setSearch(e.target.value)} />
         <span className="muted self-center">{data ? `${data.total} строк` : ''}</span>
       </div>
       <div className="panel overflow-auto" style={{ maxHeight: '60vh' }}>

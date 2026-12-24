@@ -6,7 +6,7 @@ import { SavedViews } from '@/lib/list-tools';
 import { SupplierPeek } from '@/lib/peeks';
 import { api } from '@/lib/api';
 import { useSession } from '@/lib/session';
-import { CURRENCIES, ExportLink, MobileFilters, PagerBar, PerCurrency, qs, usePageSize, Th, TotalsStrip } from '@/lib/ui';
+import { CURRENCIES, ExportLink, MobileFilters, PagerBar, PerCurrency, qs, SearchField, usePageSize, Th, TotalsStrip } from '@/lib/ui';
 import { confirmDialog } from '@/lib/dialogs';
 
 export default function SuppliersPage() {
@@ -55,9 +55,9 @@ export default function SuppliersPage() {
       </nav>
 
       {tab === 'list' && (<>
-        <MobileFilters active={[f.q, f.currency, f.executor, f.hasDebt, f.status !== 'ACTIVE' ? 1 : ''].filter(Boolean).length}>
+        <SearchField placeholder="Поиск: название, ИНН или товар (например, краска)…" label="Поиск контрагентов" value={f.q} onChange={(v) => set({ q: v })} />
+        <MobileFilters active={[f.currency, f.executor, f.hasDebt, f.status !== 'ACTIVE' ? 1 : ''].filter(Boolean).length}>
         <div className="flex gap-2 flex-wrap">
-          <input className="input" placeholder="Поиск: название, ИНН или товар (например, краска)…" value={f.q} onChange={(e) => set({ q: e.target.value })} />
           <select className="input" value={f.status} onChange={(e) => set({ status: e.target.value })}><option value="ACTIVE">Активные</option><option value="ARCHIVED">Объединённые (архив)</option><option value="ALL">Все</option></select>
           <select className="input" value={f.currency} onChange={(e) => set({ currency: e.target.value })}><option value="">Все валюты</option>{CURRENCIES.map((c) => <option key={c}>{c}</option>)}</select>
           <input className="input" placeholder="Исполнитель" value={f.executor} onChange={(e) => set({ executor: e.target.value })} />

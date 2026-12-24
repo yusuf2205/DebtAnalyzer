@@ -1,6 +1,7 @@
 'use client';
 import { useEffect, useState, type ReactNode } from 'react';
 import { api, money } from './api';
+import { Icon } from './icons';
 
 export const STATE: Record<string, [string, string]> = {
   UNPAID: ['Не оплачен', 'b-err'], PARTIAL: ['Частично', 'b-mute'], PAID: ['Оплачен', 'b-ok'], OVERPAID: ['Переплата', 'b-info'],
@@ -41,12 +42,23 @@ export function PerCurrency({ items, field, tone }: { items: any[]; field: strin
 
 /** «Итого по валюте» можно скрыть; выбор запоминается в браузере и общий для списков. */
 /** Поиск, фильтры, представления и итоги списка. На телефоне свёрнуты под кнопкой (на компьютере — всегда видны). active — число заданных фильтров. */
+/** Строка поиска: во всю ширину, с лупой и кнопкой очистки. Ищет «как угодно» — Спартак = Spartak = Cgfhnfr = Ызфкефл. */
+export function SearchField({ value, onChange, placeholder, label, autoFocus, className = '' }: { value: string; onChange: (v: string) => void; placeholder: string; label?: string; autoFocus?: boolean; className?: string }) {
+  return (
+    <label className={`search-field ${className}`}>
+      <Icon name="search" size={18} />
+      <input type="search" enterKeyHint="search" autoFocus={autoFocus} placeholder={placeholder} aria-label={label ?? placeholder} value={value} onChange={(e) => onChange(e.target.value)} />
+      {value && <button type="button" className="search-clear" aria-label="Очистить поиск" onClick={() => onChange('')}><Icon name="close" size={16} /></button>}
+    </label>
+  );
+}
+
 export function MobileFilters({ active = 0, children }: { active?: number; children: ReactNode }) {
   const [open, setOpen] = useState(false);
   return (
     <div className={`mf${open ? ' mf-open' : ''}`}>
       <button type="button" className="chip mf-toggle" aria-expanded={open} onClick={() => setOpen(!open)}>
-        {open ? '▾ Скрыть поиск и фильтры' : `▸ Поиск и фильтры${active ? ` · ${active}` : ''}`}
+        {open ? '▾ Скрыть фильтры' : `▸ Фильтры${active ? ` · ${active}` : ''}`}
       </button>
       <div className="mf-body space-y-4">{children}</div>
     </div>
@@ -142,9 +154,9 @@ export function SupplierPicker({ value, onChange }: { value: { id: string; name:
   }, [q]);
   if (value) return <span className="flex items-center gap-1 input">{value.name.slice(0, 30)}<button className="underline text-xs" onClick={() => onChange(null)} aria-label="Сбросить контрагента">✕</button></span>;
   return (
-    <span className="relative">
-      <input className="input" placeholder="Контрагент…" value={q} onChange={(e) => setQ(e.target.value)} />
-      {found.length > 0 && <ul className="panel absolute z-20 mt-1 p-1 w-72 max-h-60 overflow-auto">{found.map((s) => <li key={s.id}><button className="w-full text-left px-2 py-1 hover:underline" onClick={() => { onChange({ id: s.id, name: s.name }); setQ(''); setFound([]); }}>{s.name}</button></li>)}</ul>}
+    <span className="relative block w-full sm:w-96 max-w-full">
+      <SearchField placeholder="Контрагент…" label="Поиск контрагента" value={q} onChange={setQ} />
+      {found.length > 0 && <ul className="panel absolute z-20 mt-1 p-1 w-full max-h-72 overflow-auto">{found.map((s) => <li key={s.id}><button className="w-full text-left px-2 py-1 hover:underline" onClick={() => { onChange({ id: s.id, name: s.name }); setQ(''); setFound([]); }}>{s.name}</button></li>)}</ul>}
     </span>
   );
 }
@@ -163,7 +175,7 @@ export function ContractPicker({ value, onChange, currency, autoFocus }: { value
   if (value) return <span className="flex items-center gap-2 input min-w-0"><span className="truncate">{value.number ?? 'без номера'} · {value.supplier} · {value.currency}</span><button type="button" className="underline text-xs" onClick={() => onChange(null)} aria-label="Сбросить договор">✕</button></span>;
   return (
     <span className="relative block">
-      <input className="input w-full" placeholder="Договор: номер или контрагент…" aria-label="Поиск договора" value={q} autoFocus={autoFocus} onChange={(e) => setQ(e.target.value)} />
+      <SearchField placeholder="Договор: номер или контрагент…" label="Поиск договора" value={q} autoFocus={autoFocus} onChange={setQ} />
       {found.length > 0 && <ul className="panel absolute z-30 mt-1 p-1 w-full max-h-64 overflow-auto">{found.map((c) => <li key={c.id}><button type="button" className="w-full text-left px-2 py-1 hover:underline text-sm" onClick={() => { onChange(c); setQ(''); setFound([]); }}><b>{c.number ?? 'без номера'}</b> · {c.supplier} · {c.currency}{c.debt ? <span className="muted"> · долг {money(c.debt)}</span> : null}</button></li>)}</ul>}
     </span>
   );

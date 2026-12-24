@@ -166,6 +166,8 @@ describe('M6: дашборд', () => {
   });
 
   it('снимки: один на дату и валюту, неизменяемы; эквивалент фиксируется по курсам на дату снимка', async () => {
+    // Снимок делается раз в день; другие файлы тестов (общая база) могли снять его раньше, без договоров USD — начинаем с чистого дня
+    await prisma.debtSnapshot.deleteMany({ where: { date: new Date(today) } });
     await dash(`supplierId=${S}`); await dash(`supplierId=${S}`);
     const snaps = await prisma.debtSnapshot.findMany({ where: { date: new Date(today) } });
     const curs = snaps.map((s) => s.currency);

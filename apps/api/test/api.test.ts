@@ -247,11 +247,11 @@ describe('M2: импорт Excel (end-to-end)', () => {
   });
 
   it('плановые строки импортируются отдельно и не влияют на оплаты', async () => {
-    const buf = await workbook([['', 1, 'P', 'Д-77 от 01.03.2026', 'PLAN CO', 'x', 1000, 0, 1000, 'USD']], (ws) => { ws.getCell('K6').value = 300; ws.getCell('L6').value = 200; });
+    const buf = await workbook([['', 1, 'P', 'ПЛ-77 от 01.03.2026', 'PLAN CO', 'x', 1000, 0, 1000, 'USD']], (ws) => { ws.getCell('K6').value = 300; ws.getCell('L6').value = 200; });
     const up = await post(finance, '/api/imports').attach('file', buf, 'plan.xlsx');
     await post(finance, `/api/imports/${up.body.id}/analyze`).send({ sheetName: 'Реестр договоров' });
     await post(finance, `/api/imports/${up.body.id}/commit`).send({ confirm: true, planYear: 2027 });
-    const c = await prisma.contract.findFirstOrThrow({ where: { number: { contains: 'Д-77' } }, include: { plans: true } });
+    const c = await prisma.contract.findFirstOrThrow({ where: { number: { contains: 'ПЛ-77' } }, include: { plans: true } });
     expect(c.openingPaid.toFixed(2)).toBe('0.00');
     expect(c.plans.map((p) => [p.year, p.month, p.week, p.amount.toFixed(2), p.source]).sort()).toEqual([[2027, 6, 1, '300.00', 'IMPORT'], [2027, 6, 2, '200.00', 'IMPORT']]);
   });

@@ -6,7 +6,7 @@ import { ContractEditor } from '@/lib/contract-form';
 import { Icon } from '@/lib/icons';
 import { useLiveRefresh } from '@/lib/live';
 import { useSession } from '@/lib/session';
-import { compact } from '@/lib/ui';
+import { compact, SearchField } from '@/lib/ui';
 
 const CUR_COLOR: Record<string, string> = { USD: '#8a3550', RUB: '#e07b39', UZS: '#d4901f', EUR: '#d9534f' };
 const usd = (v: string | number | null | undefined) => (v === null || v === undefined ? '—' : `$${Number(v).toLocaleString('ru-RU', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`);
@@ -71,8 +71,8 @@ export function DebtOverview({ d }: { d: any }) {
         </div>
       </div>
 
+      <SearchField placeholder="Поиск: договор, контрагент, товар…" label="Поиск договоров с долгом" value={q} onChange={setQ} />
       <div className="flex gap-2 items-center flex-wrap">
-        <input className="input" style={{ minWidth: 240 }} placeholder="Поиск: договор, контрагент, товар…" aria-label="Поиск договоров с долгом" value={q} onChange={(e) => setQ(e.target.value)} />
         <button type="button" className={`chip ${cur === '' ? 'chip-on' : ''}`} onClick={() => setCur('')}>Все валюты</button>
         {byCur.map((c) => <button key={c.currency} type="button" className={`chip ${cur === c.currency ? 'chip-on' : ''}`} onClick={() => setCur(c.currency)}><i className="inline-block w-2 h-2 rounded-full" style={{ background: CUR_COLOR[c.currency] }} />{c.currency}</button>)}
         <span className="flex-1" />

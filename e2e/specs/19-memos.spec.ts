@@ -69,21 +69,28 @@ test.describe('Меню по разделам и служебные записк
     await m.ctx.close();
   });
 
-  test('на телефоне поиск и фильтры договоров свёрнуты под кнопкой, на компьютере видны', async ({ browser }) => {
+  test('на телефоне строка поиска договоров видна сразу, фильтры свёрнуты под кнопкой; на компьютере видно всё', async ({ browser }) => {
     const m = await loginAs(browser, 'manager');
     await m.page.goto('/contracts');
     const search = m.page.getByPlaceholder(/Поиск: номер/);
+    const project = m.page.getByPlaceholder('Проект', { exact: true });
     await expect(search).toBeVisible();
+    await expect(project).toBeVisible();
     await m.page.setViewportSize({ width: 390, height: 844 });
-    await expect(search).toBeHidden();
+    await expect(search).toBeVisible();                              // поиск — всегда на виду и во всю ширину
+    const box = (await search.locator('xpath=ancestor::label[1]').boundingBox())!;
+    expect(box.width).toBeGreaterThan(300);
+    await expect(project).toBeHidden();
     // Карточка договора — коротко: без проекта, суммы, оплачено и исполнителя (подробности по нажатию)
     await expect(m.page.locator('tr.row-link td[data-label="Проект"]').first()).toBeHidden();
     await expect(m.page.locator('tr.row-link td[data-label="Долг"]').first()).toBeVisible();
-    await m.page.getByRole('button', { name: /Поиск и фильтры/ }).click();
     await search.fill('MEMO');
-    await m.page.getByRole('button', { name: /Скрыть поиск и фильтры/ }).click();
-    await expect(search).toBeHidden();
-    await expect(m.page.getByRole('button', { name: 'Поиск и фильтры · 1' })).toBeVisible();
+    await expect(m.page.getByRole('button', { name: 'Очистить поиск' })).toBeVisible();
+    await m.page.getByRole('button', { name: /^▸ Фильтры/ }).click();
+    await project.fill('X');
+    await m.page.getByRole('button', { name: /Скрыть фильтры/ }).click();
+    await expect(project).toBeHidden();
+    await expect(m.page.getByRole('button', { name: '▸ Фильтры · 1' })).toBeVisible();
 
     // Меню телефона: категории свёрнуты, раскрыта только категория текущей страницы
     await m.page.getByRole('button', { name: 'Ещё: полное меню' }).click();

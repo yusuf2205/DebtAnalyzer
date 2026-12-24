@@ -109,7 +109,8 @@ beforeAll(async () => {
     });
   });
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
-  await prisma.googleSource.deleteMany({}); await prisma.googleCredential.deleteMany({});
+  // лента изменений общая для всей базы: записи других файлов (Google, импорт) не должны попадать в проверки этого
+  await prisma.sheetChange.deleteMany({}); await prisma.googleSource.deleteMany({}); await prisma.googleCredential.deleteMany({});
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   for (const [k, v] of Object.entries({ GOOGLE_DOCS_BASE: base, GOOGLE_API_BASE: base, GOOGLE_TOKEN_URL: `${base}/token`, GOOGLE_AUTH_URL: `${base}/auth`, GOOGLE_CLIENT_ID: 'client-id.apps.test', GOOGLE_CLIENT_SECRET: 'client-secret', GOOGLE_REDIRECT_URI: 'http://localhost:3000/api/google/oauth/callback', TOKEN_ENCRYPTION_KEY: 'unit-test-encryption-key-0123456789abcdef' })) { saved[k] = process.env[k]; process.env[k] = v; }
 });

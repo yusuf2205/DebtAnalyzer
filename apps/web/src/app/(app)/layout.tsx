@@ -167,7 +167,7 @@ export default function AppLayout({ children }: { children: ReactNode }) {
       {/* Компьютер: постоянная боковая панель */}
       <aside className="rail hidden md:flex md:w-[76px] lg:w-64 md:h-screen md:sticky md:top-0 md:shrink-0 md:border-r p-4 flex-col gap-1 items-stretch overflow-y-auto" style={{ borderColor: 'var(--border)', background: 'var(--panel)' }}>
         <div className="mb-3"><Brand /></div>
-        <button className="btn mb-3 justify-start muted font-normal" onClick={() => setSearching(true)} aria-label="Открыть поиск (Ctrl+K)"><Icon name="search" size={16} /><span className="flex-1 text-left nl-label">Поиск</span><kbd className="text-xs nl-label">Ctrl K</kbd></button>
+        <button type="button" className="search-field mb-3 text-left" style={{ cursor: 'text' }} onClick={() => setSearching(true)} aria-label="Открыть поиск (Ctrl+K)"><Icon name="search" size={18} /><span className="flex-1 nl-label">Поиск…</span><kbd className="text-xs nl-label">Ctrl K</kbd></button>
         <nav className="flex flex-col gap-0.5 flex-1" aria-label="Разделы">{navLinks}</nav>
         <div className="mt-3 pt-3 border-t flex flex-col gap-2 items-stretch shrink-0" style={{ borderColor: 'var(--border)' }}>{account}</div>
       </aside>

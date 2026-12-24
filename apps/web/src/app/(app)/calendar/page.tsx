@@ -5,7 +5,7 @@ import { Suspense, useCallback, useEffect, useState } from 'react';
 import { api, money } from '@/lib/api';
 import { useSession } from '@/lib/session';
 import { useLiveRefresh } from '@/lib/live';
-import { CURRENCIES, ContractPicker, Modal, compact, qs, type PickedContract } from '@/lib/ui';
+import { CURRENCIES, ContractPicker, Modal, SearchField, compact, qs, type PickedContract } from '@/lib/ui';
 import { confirmDialog } from '@/lib/dialogs';
 
 const MONTHS = ['Январь', 'Февраль', 'Март', 'Апрель', 'Май', 'Июнь', 'Июль', 'Август', 'Сентябрь', 'Октябрь', 'Ноябрь', 'Декабрь'];
@@ -53,6 +53,7 @@ function Calendar() {
       </div>
       {error && <p role="alert" className="b-err">{error}</p>}
 
+      <SearchField placeholder="Поиск: договор, поставщик, проект…" label="Поиск в календаре" value={f.q} onChange={(v) => setF({ ...f, q: v })} />
       <div className="flex gap-2 flex-wrap items-center">
         <div className="flex gap-1"><button className={`btn ${view === 'cal' ? 'btn-primary' : ''}`} onClick={() => changeView('cal')}>Календарь</button><button className={`btn ${view === 'month' ? 'btn-primary' : ''}`} onClick={() => changeView('month')}>Таблица</button><button className={`btn ${view === 'year' ? 'btn-primary' : ''}`} onClick={() => changeView('year')}>Год</button></div>
         <button className="btn" onClick={() => shift(-1)} aria-label="Назад">←</button>
@@ -60,7 +61,6 @@ function Calendar() {
         <button className="btn" onClick={() => shift(1)} aria-label="Вперёд">→</button>
         <button className="btn" onClick={() => { setYear(now.getFullYear()); setMonth(now.getMonth() + 1); }}>Сегодня</button>
         <select className="input" value={f.currency} onChange={(e) => setF({ ...f, currency: e.target.value })}><option value="">Все валюты</option>{CURRENCIES.map((c) => <option key={c}>{c}</option>)}</select>
-        <input className="input" placeholder="Поиск: договор, поставщик, проект…" value={f.q} onChange={(e) => setF({ ...f, q: e.target.value })} />
         <input className="input w-40" placeholder="Исполнитель" value={f.executor} onChange={(e) => setF({ ...f, executor: e.target.value })} />
         {f.contractId && <button className="btn" onClick={() => setF({ ...f, contractId: '' })}>Сбросить фильтр по договору ✕</button>}
       </div>

@@ -4,6 +4,7 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import { Suspense, useEffect, useRef, useState, type FormEvent } from 'react';
 import { api, ApiError, money } from '@/lib/api';
 import { confirmDialog } from '@/lib/dialogs';
+import { SearchField } from '@/lib/ui';
 
 export default function Page() { return <Suspense fallback={<p className="muted">Загрузка…</p>}><NewPayment /></Suspense>; }
 
@@ -49,7 +50,7 @@ function NewPayment() {
             <div className="flex gap-2 items-center flex-wrap"><b>{contract.number}</b><span className="muted">{contract.supplier.name}</span><button type="button" className="btn" onClick={() => setContract(null)}>Изменить</button></div>
             <p className="text-sm">Сумма {money(contract.amount, contract.currency)} · оплачено {money(contract.paid, contract.currency)} · <b className="b-err">долг {money(contract.debt, contract.currency)}</b></p>
           </div>) : (<>
-          <input className="input w-full" placeholder="Номер договора, поставщик, товар…" value={search} onChange={(e) => setSearch(e.target.value)} />
+          <SearchField placeholder="Номер договора, поставщик, товар…" label="Поиск договора" value={search} onChange={setSearch} />
           <ul>{found.map((c) => <li key={c.id}><button type="button" className="underline py-1 text-left" onClick={() => api('GET', `/contracts/${c.id}`).then(setContract)}>{c.number} — {c.supplier.name} ({c.currency}, долг {money(c.debt)})</button></li>)}</ul></>)}
       </section>
       <section className="panel p-4 grid sm:grid-cols-2 gap-3">

@@ -85,6 +85,21 @@ main a:not(.btn):not([class*='nav']):hover { text-decoration: underline; }
 .input:disabled { opacity: .6; background: var(--panel-2); }
 select.input { padding-right: 28px; }
 
+/* Строка поиска — во всю ширину и заметная: лупа, выделенная рамка, кнопка очистки */
+.search-field {
+  display: flex; align-items: center; gap: 10px; width: 100%; min-width: 0;
+  border: 1.5px solid color-mix(in srgb, var(--accent) 40%, var(--border)); background: var(--panel); color: var(--muted);
+  border-radius: var(--radius-sm); padding: 10px 14px; transition: border-color .15s, box-shadow .15s;
+}
+.search-field:hover { border-color: color-mix(in srgb, var(--accent) 65%, var(--border)); }
+.search-field:focus-within { border-color: var(--accent); box-shadow: 0 0 0 4px var(--ring); color: var(--accent); }
+.search-field input { flex: 1; min-width: 0; background: transparent; border: 0; outline: none; color: var(--text); font: inherit; font-size: 15px; }
+.search-field input::placeholder { color: color-mix(in srgb, var(--muted) 80%, transparent); }
+.search-field input::-webkit-search-cancel-button { display: none; }
+.search-clear { display: inline-flex; color: var(--muted); padding: 2px; border-radius: 6px; }
+.search-clear:hover { color: var(--text); background: var(--panel-2); }
+@media (max-width: 640px) { .search-field input { font-size: 16px; } } /* iOS не увеличивает страницу при фокусе */
+
 /* ───────── Таблицы ───────── */
 .tbl { width: 100%; border-collapse: separate; border-spacing: 0; font-variant-numeric: tabular-nums; }
 .tbl th {

@@ -9,7 +9,7 @@ import { useSheetSummary } from '@/lib/sheet-changes';
 import { ColumnChooser, SavedViews, useColumns, type Col } from '@/lib/list-tools';
 import { api, money } from '@/lib/api';
 import { useSession } from '@/lib/session';
-import { CURRENCIES, ExportLink, MobileFilters, OriginBadge, PagerBar, qs, usePageSize, StateBadge, Th, TotalsStrip } from '@/lib/ui';
+import { CURRENCIES, ExportLink, MobileFilters, OriginBadge, PagerBar, qs, SearchField, usePageSize, StateBadge, Th, TotalsStrip } from '@/lib/ui';
 import { confirmDialog } from '@/lib/dialogs';
 import { SheetLinks } from '@/lib/sheet-links';
 
@@ -80,9 +80,9 @@ function Contracts() {
         {can('contracts.manage') && <button className="btn btn-primary" onClick={() => setAdding(true)}>＋ Добавить договор</button>}
       </div>
       {error && <p role="alert" className="b-err">{error}</p>}
-      <MobileFilters active={[f.q, f.project, f.executor, f.currency, f.origin, f.state, f.supplierId, f.status !== 'ACTIVE' ? 1 : ''].filter(Boolean).length}>
+      <SearchField placeholder="Поиск: номер, поставщик, товар, проект…" label="Поиск договоров" value={f.q} onChange={(v) => set({ q: v })} />
+      <MobileFilters active={[f.project, f.executor, f.currency, f.origin, f.state, f.supplierId, f.status !== 'ACTIVE' ? 1 : ''].filter(Boolean).length}>
       <div className="flex gap-2 flex-wrap">
-        <input className="input" placeholder="Поиск: номер, поставщик, товар, проект…" value={f.q} onChange={(e) => set({ q: e.target.value })} />
         <input className="input" placeholder="Проект" value={f.project} onChange={(e) => set({ project: e.target.value })} />
         <select className="input" value={f.executor} onChange={(e) => set({ executor: e.target.value })}><option value="">Все исполнители</option>{executors.map((x) => <option key={x}>{x}</option>)}</select>
         <select className="input" value={f.currency} onChange={(e) => set({ currency: e.target.value })}><option value="">Все валюты</option>{CURRENCIES.map((c) => <option key={c}>{c}</option>)}</select>
