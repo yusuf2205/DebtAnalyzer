@@ -3,7 +3,7 @@ import { Prisma } from '@prisma/client';
 import { createHash } from 'node:crypto';
 import { mkdir, readFile, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { cleanDisplayName, extractTaxId, type CurrencyCode } from '@pf/shared';
+import { cleanDisplayName, extractTaxId, fuzzyFilter, type CurrencyCode } from '@pf/shared';
 import {
   analyzeSheet, describeSheets, detectLayout, readWorkbook,
   type AnalysisResult, type LayoutMapping, type Overrides, type ParsedRow,
@@ -165,13 +165,12 @@ export class ImportsService {
     const where: Prisma.ImportRowWhereInput = { batchId: id, ...(q.status ? { status: q.status } : {}) };
     // Поиск/фильтр по коду проблемы — в памяти: батч ограничен тысячами строк.
     const all = await this.prisma.importRow.findMany({ where, orderBy: { rowNumber: 'asc' } });
-    const s = q.search?.trim().toLowerCase();
-    const filtered = all.filter((r) => {
-      const d = r.data as unknown as ParsedRow;
-      if (q.code && !d.issues.some((i) => i.code === q.code)) return false;
-      if (!s) return true;
-      return [d.supplierDisplay, d.contractNoRaw, d.project, d.goods, String(d.rowNumber)].some((v) => v?.toLowerCase().includes(s));
-    });
+    const s = q.search?.trim();
+    const byCode = all.filter((r) => !q.code || (r.data as unknown as ParsedRow).issues.some((i) => i.code === q.code));
+    // Поиск «как угодно» (Спартак = Spartak = Cgfhnfr = Ызфкефл); номер строки — точно
+    const filtered = !s ? byCode : /^\d+$/.test(s) && byCode.some((r) => String((r.data as unknown as ParsedRow).rowNumber) === s)
+      ? byCode.filter((r) => String((r.data as unknown as ParsedRow).rowNumber) === s)
+      : fuzzyFilter(byCode, s, (r) => { const d = r.data as unknown as ParsedRow; return [d.supplierDisplay, d.contractNoRaw, d.project, d.goods]; });
     const start = (q.page - 1) * q.pageSize;
     return { total: filtered.length, page: q.page, pageSize: q.pageSize, items: filtered.slice(start, start + q.pageSize).map((r) => r.data) };
   }

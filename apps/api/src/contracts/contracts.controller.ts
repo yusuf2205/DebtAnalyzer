@@ -4,7 +4,7 @@ import {
 import { FileInterceptor } from '@nestjs/platform-express';
 import type { Response } from 'express';
 import { Prisma } from '@prisma/client';
-import { effectiveOrigin, supplierExactKey, supplierMatchKey, uniqueExecutors } from '@pf/shared';
+import { effectiveOrigin, supplierExactKey, textContains, supplierMatchKey, uniqueExecutors } from '@pf/shared';
 import { AnalyticsService, todayIso } from '../analytics/analytics.service';
 import { createHash, randomUUID } from 'node:crypto';
 import { createReadStream } from 'node:fs';
@@ -89,10 +89,11 @@ export class ContractsController {
   private async query(q: z.infer<typeof listQuery>, u: AuthUser) {
     const where: Prisma.ContractWhereInput = scoped(u, {
       ...(q.status !== 'ALL' ? { status: q.status } : {}), supplierId: q.supplierId, currency: q.currency,
-      ...(q.project ? { project: { contains: q.project, mode: 'insensitive' } } : {}),
-      ...(q.executor ? { executor: { contains: q.executor, mode: 'insensitive' } } : {}),
     });
     let all = await this.prisma.contract.findMany({ where, include: { supplier: { select: { id: true, name: true, taxId: true } }, plans: { select: { amount: true } } } });
+    // Проект и исполнитель — тоже в любой раскладке/алфавите
+    if (q.project) all = all.filter((c) => textContains(q.project!, c.project));
+    if (q.executor) all = all.filter((c) => textContains(q.executor!, c.executor));
     // Поиск «как угодно»: Шариф стил = Sharif Steel = Ырфкша Ыеууд = Ifhba cnbk (см. @pf/shared fuzzy)
     if (q.q) { const ids = new Set(await fuzzyContractIds(this.prisma, q.q, where)); all = all.filter((c) => ids.has(c.id)); }
     const net = await netPaidMap(this.prisma, all.map((c) => c.id));

@@ -1,4 +1,4 @@
-import { effectiveOrigin } from '@pf/shared';
+import { effectiveOrigin, textContains } from '@pf/shared';
 import { Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { z } from 'zod';
@@ -63,9 +63,8 @@ export class AnalyticsService {
 
   /** Текстовые фильтры — в приложении, а не в БД: регистронезависимый поиск по кириллице не должен зависеть от локали PostgreSQL. */
   private textMatch<T extends { project: string | null; executor: string | null; origin?: 'LOCAL' | 'FOREIGN' | null; currency?: string; supplier?: { name: string; taxId?: string | null } }>(f: PortfolioFilters, c: T) {
-    const lc = (x?: string | null) => (x ?? '').toLocaleLowerCase('ru');
     const originOk = !f.origin || (() => { const v = effectiveOrigin({ origin: c.origin ?? null, currency: c.currency ?? '', supplierName: c.supplier?.name, supplierTaxId: c.supplier?.taxId }).value; return f.origin === 'UNSET' ? v === null : v === f.origin; })();
-    return originOk && (!f.project || lc(c.project).includes(lc(f.project))) && (!f.executor || lc(c.executor).includes(lc(f.executor)));
+    return originOk && (!f.project || textContains(f.project, c.project)) && (!f.executor || textContains(f.executor, c.executor));
   }
 
   /** Идентификаторы договоров, подходящих под все фильтры. */

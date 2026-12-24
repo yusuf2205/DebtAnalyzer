@@ -400,6 +400,14 @@ describe('M4: сверка с источником (без двойного уч
     const t = (await fin.agent.get(`/api/reconciliation/${closed.find((x: any) => x.contract?.number === N(1)).id}`)).body;
     expect(t.history.map((h: any) => h.action)).toEqual(expect.arrayContaining(['reconciliation.match', 'reconciliation.confirm']));
     expect((await viewer.agent.get('/api/reconciliation?status=HACK')).status).toBe(400);
+    // фильтр по контрагенту: только задачи по его договорам
+    const all = (await viewer.agent.get('/api/reconciliation?pageSize=200')).body.items.filter((x: any) => x.contract);
+    const sup = all[0].contract.supplier.id;
+    const only = (await viewer.agent.get(`/api/reconciliation?pageSize=200&supplierId=${sup}`)).body.items;
+    expect(only.length).toBe(all.filter((x: any) => x.contract.supplier.id === sup).length);
+    expect(only.every((x: any) => x.contract?.supplier.id === sup)).toBe(true);
+    expect((await viewer.agent.get('/api/reconciliation?supplierId=00000000-0000-4000-8000-000000000000')).body.items).toEqual([]);
+    expect((await viewer.agent.get('/api/reconciliation?supplierId=bad')).status).toBe(400);
   });
 });
 

@@ -88,6 +88,18 @@ export function fuzzyMatch(query: string, ...text: (string | null | undefined)[]
 }
 
 /**
+ * Строгая проверка «содержит» без учёта алфавита и раскладки — для фильтров (проект, исполнитель):
+ * «Петров» = «Petrov» = «Gtnhjd» = «Зуекщм», но без поиска по звучанию (PRJ-A ≠ PRJ-B).
+ */
+export function textContains(query: string, ...text: (string | null | undefined)[]): boolean {
+  const joined = text.filter(Boolean).join(' ');
+  if (!query.trim() || !joined) return false;
+  if (joined.toLowerCase().includes(query.trim().toLowerCase())) return true;
+  const hay = latinWords(joined).join('');
+  return [query, swapLayout(query)].some((v) => { const w = latinWords(v).join(''); return !!w && hay.includes(w); });
+}
+
+/**
  * Отбор по запросу. Сначала — как написано (латиница/кириллица/по звучанию); если ничего — запрос в другой раскладке.
  * sort: true — лучшие совпадения первыми; иначе порядок списка сохраняется.
  */

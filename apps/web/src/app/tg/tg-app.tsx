@@ -1,4 +1,5 @@
 'use client';
+import { textContains } from '@pf/shared';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { api, ApiError, setBearer, setCsrf } from '@/lib/api';
 import { Icon, type IconName } from '@/lib/icons';
@@ -738,7 +739,7 @@ function Users({ me, can }: { me: string; can: (p: string) => boolean }) {
     try { await api('PATCH', `/users/${u.id}`, { isActive: !u.isActive }); haptic('success'); reload(); } catch (e) { setMsg(errText(e)); haptic('error'); }
   };
   const t = q.trim().toLowerCase();
-  const list = (data ?? []).filter((u) => !t || `${u.name} ${u.email}`.toLowerCase().includes(t));
+  const list = (data ?? []).filter((u) => !t || textContains(t, u.name, u.email));
   return (
     <>
       <Title sub={data ? `всего: ${data.length} · активных: ${data.filter((u) => u.isActive).length}` : undefined}>Пользователи</Title>

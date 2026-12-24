@@ -2,7 +2,7 @@ import { BadRequestException, Body, ConflictException, Controller, Delete, Get, 
 import { Prisma, type PlanEntry } from '@prisma/client';
 import { z } from 'zod';
 import {
-  CURRENCIES, DEFAULT_WEEK_BOUNDS, dec, isWeekPast, money, validateBounds, weekOfDate, weekRange, type Dec, type Week, type WeekBounds,
+  CURRENCIES, DEFAULT_WEEK_BOUNDS, textContains, dec, isWeekPast, money, validateBounds, weekOfDate, weekRange, type Dec, type Week, type WeekBounds,
 } from '@pf/shared';
 import { AuditService } from '../audit/audit.service';
 import { ClientIp, CurrentUser, RequirePermission } from '../auth/decorators';
@@ -61,10 +61,13 @@ export class CalendarController {
   private async contractWhere(q: z.infer<typeof filters>, u: AuthUser): Promise<Prisma.ContractWhereInput> {
     // Поиск «как угодно»: Шариф стил = Sharif Steel = Ырфкша Ыеууд (см. @pf/shared fuzzy)
     const ids = q.q ? await fuzzyContractIds(this.prisma, q.q, scoped(u, { status: 'ACTIVE' })) : null;
+    // Исполнитель — в любой раскладке/алфавите (Тайпов = Taypov = Nfqgjd)
+    const byExec = q.executor ? (await this.prisma.contract.findMany({ where: scoped(u, { status: 'ACTIVE', executor: { not: null } }), select: { id: true, executor: true } }))
+      .filter((c) => textContains(q.executor!, c.executor)).map((c) => c.id) : null;
+    const idConds = [...(ids ? [{ id: { in: ids } }] : []), ...(byExec ? [{ id: { in: byExec } }] : []), ...(q.contractId ? [{ id: q.contractId }] : [])];
     return scoped(u, {
       status: 'ACTIVE', currency: q.currency, supplierId: q.supplierId,
-      ...(ids ? { AND: [{ id: { in: ids } }, ...(q.contractId ? [{ id: q.contractId }] : [])] } : { id: q.contractId }),
-      ...(q.executor ? { executor: { contains: q.executor, mode: 'insensitive' } } : {}),
+      ...(idConds.length ? { AND: idConds } : {}),
     });
   }
 

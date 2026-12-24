@@ -185,6 +185,9 @@ describe('M6: дашборд', () => {
     expect(prj.kpi.contracts).toBe(2);
     expect(prj.kpi.byCurrency.map((x: any) => x.currency).sort()).toEqual(['EUR', 'USD']);
     expect((await dash(`supplierId=${S}&executor=петров`)).kpi.contracts).toBe(1); // без учёта регистра
+    for (const e of ['petrov', 'Gtnhjd', 'ПЕТРОВ']) expect((await dash(`supplierId=${S}&executor=${encodeURIComponent(e)}`)).kpi.contracts, e).toBe(1); // любой алфавит и раскладка
+    expect((await viewer.agent.get(`/api/contracts?supplierId=${S}&executor=Gtnhjd`)).body.items).toHaveLength(1);
+    expect((await viewer.agent.get(`/api/contracts?supplierId=${S}&project=${encodeURIComponent('PRJ-A')}`)).body.items).toHaveLength(2);
     expect((await dash(`supplierId=${S}&status=ARCHIVED`)).kpi.contracts).toBe(0);
     expect((await viewer.agent.get('/api/dashboard?currency=XXX')).status).toBe(400);
     expect((await viewer.agent.get('/api/dashboard?horizon=0')).status).toBe(400);

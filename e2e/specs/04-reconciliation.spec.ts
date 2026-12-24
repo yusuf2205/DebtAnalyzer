@@ -55,6 +55,19 @@ test.describe('Сверка с источником без двойного уч
     const tasks = await a.get('/reconciliation?pageSize=5');
     const any = tasks.items[0];
     expect((await a.post(`/reconciliation/${any.id}/confirm`, {})).status()).toBe(403);
+
+    // поиск контрагента: все его оплаты — «Оплачено» по таблице и платежи приложения
+    await v.page.getByPlaceholder('Контрагент…').fill('E2E-ALPHA');
+    await v.page.getByRole('button', { name: 'E2E-ALPHA LLC' }).click();
+    await expect(v.page).toHaveURL(/supplierId=/);
+    await expect(v.page.getByRole('heading', { name: /Оплачено по договорам/ })).toBeVisible();
+    await expect(v.page.getByRole('heading', { name: /Платежи приложения/ })).toBeVisible();
+    await expect(v.page.getByRole('cell', { name: /E2E-001/ }).first()).toBeVisible();
+    await expect(v.page.getByText('1 500,00').first()).toBeVisible();
+    await v.page.reload(); // контрагент сохраняется в адресе
+    await expect(v.page.getByRole('heading', { name: /Платежи приложения/ })).toBeVisible();
+    await v.page.getByRole('button', { name: 'Сбросить контрагента' }).click();
+    await expect(v.page.getByRole('heading', { name: /Платежи приложения/ })).toHaveCount(0);
     await v.ctx.close();
 
     // Менеджер видит только свои договоры — сверки (все договоры из таблицы) в меню нет, по адресу — нет доступа

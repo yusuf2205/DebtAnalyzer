@@ -1,4 +1,4 @@
-import { fuzzyFilter, uniqueExecutors } from '@pf/shared';
+import { fuzzyFilter, textContains, uniqueExecutors } from '@pf/shared';
 import { BadRequestException, Body, ConflictException, Controller, Delete, Get, NotFoundException, Param, ParseUUIDPipe, Patch, Post, Query, Res } from '@nestjs/common';
 import type { Response } from 'express';
 import { Prisma } from '@prisma/client';
@@ -95,7 +95,7 @@ export class SuppliersController {
     });
     if (q.currency || q.executor || q.hasDebt) {
       rows = rows.filter((r) => {
-        if (q.executor && !r.executors.some((e) => e.toLowerCase().includes(q.executor!.toLowerCase()))) return false;
+        if (q.executor && !r.executors.some((e) => textContains(q.executor!, e))) return false;
         if (q.hasDebt) { const d = r.byCurrency.some((c) => Number(c.debt) > 0); if (d !== (q.hasDebt === 'true')) return false; }
         return q.currency ? r.contracts > 0 : true;
       });

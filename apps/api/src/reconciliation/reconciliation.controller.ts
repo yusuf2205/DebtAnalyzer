@@ -29,6 +29,7 @@ function suggestSubset(cands: { id: string; amount: Prisma.Decimal }[], target: 
 const listQuery = z.object({
   status: z.enum(['PENDING', 'MATCHED', 'CONFIRMED', 'REJECTED']).optional(),
   open: z.enum(['true', 'false']).optional(), // открытые = PENDING + MATCHED
+  supplierId: z.string().uuid().optional(), // только задачи по договорам этого контрагента
   page: z.coerce.number().int().min(1).default(1), pageSize: z.coerce.number().int().min(1).max(200).default(50),
 });
 
@@ -66,7 +67,8 @@ export class ReconciliationController {
   @RequirePermission('reconciliation.view')
   async list(@Query() raw: Record<string, string>) {
     const q = parse(listQuery, raw);
-    const where: Prisma.ReconciliationTaskWhereInput = { ...(q.status ? { status: q.status } : {}), ...(q.open === 'true' ? { status: { in: ['PENDING', 'MATCHED'] } } : q.open === 'false' ? { status: { in: ['CONFIRMED', 'REJECTED'] } } : {}) };
+    const bySupplier = q.supplierId ? (await this.prisma.contract.findMany({ where: { supplierId: q.supplierId }, select: { id: true } })).map((c) => c.id) : null;
+    const where: Prisma.ReconciliationTaskWhereInput = { ...(bySupplier ? { contractId: { in: bySupplier } } : {}), ...(q.status ? { status: q.status } : {}), ...(q.open === 'true' ? { status: { in: ['PENDING', 'MATCHED'] } } : q.open === 'false' ? { status: { in: ['CONFIRMED', 'REJECTED'] } } : {}) };
     const [total, items] = await Promise.all([
       this.prisma.reconciliationTask.count({ where }),
       this.prisma.reconciliationTask.findMany({ where, orderBy: { createdAt: 'desc' }, skip: (q.page - 1) * q.pageSize, take: q.pageSize }),

@@ -7,7 +7,7 @@ import { loadConfig } from '../config';
 import type { Response } from 'express';
 import { Prisma, type Payment } from '@prisma/client';
 import { z } from 'zod';
-import { CURRENCIES, dec, money } from '@pf/shared';
+import { CURRENCIES, dec, money, swapLayout } from '@pf/shared';
 import { AuditService } from '../audit/audit.service';
 import { ClientIp, CurrentUser, RequirePermission } from '../auth/decorators';
 import { scoped } from '../common/contract-scope';
@@ -94,7 +94,8 @@ export class PaymentsController {
       status: q.status, kind: q.kind, contractId: q.contractId, currency: q.currency,
       contract: scoped(u, q.supplierId ? { supplierId: q.supplierId } : {}),
       ...(q.from || q.to ? { paymentDate: { ...(q.from ? { gte: new Date(q.from) } : {}), ...(q.to ? { lte: new Date(q.to) } : {}) } } : {}),
-      ...(q.q ? { OR: [{ bankDocument: { contains: q.q, mode: 'insensitive' } }, { transactionNo: { contains: q.q, mode: 'insensitive' } }, { comment: { contains: q.q, mode: 'insensitive' } },
+      // реквизиты — как написано и в другой раскладке клавиатуры
+      ...(q.q ? { OR: [...[...new Set([q.q, swapLayout(q.q)])].flatMap((t): Prisma.PaymentWhereInput[] => (['bankDocument', 'transactionNo', 'comment'] as const).map((f) => ({ [f]: { contains: t, mode: 'insensitive' } }))),
         { contractId: { in: ids } }] } : {}),
     };
   }
