@@ -32,7 +32,7 @@ function Payments() {
   const pending = data?.byStatus?.PENDING ?? 0;
 
   return (
-    <div className="space-y-4 max-w-7xl">
+    <div className="space-y-4">
       <div className="flex items-center justify-between gap-3 flex-wrap">
         <div><h1 className="text-xl font-semibold">Платежи</h1><p className="muted">Фактические оплаты. В долг засчитываются только подтверждённые платежи.</p></div>
         <div className="flex gap-2">
@@ -62,15 +62,20 @@ function Payments() {
           <tbody>{data.totals.map((t: any) => <tr key={t.currency}><td><b>{t.currency}</b></td><td className="num b-ok">{money(t.approvedNet)}</td><td className="num b-warn">{Number(t.pending) ? money(t.pending) : '—'}</td></tr>)}</tbody></table></div>)}
       </MobileFilters>
       <div className="panel overflow-auto" style={{ maxHeight: '62vh' }}>
-        <table className="tbl"><thead><tr><th>Дата</th><th>Контрагент</th><th>Договор</th><th>Тип</th><th className="num">Сумма</th><th>Вал.</th><th>Статус</th><th>Документ / транзакция</th><th>Файлы</th><th>Создал</th></tr></thead>
+        {/* 5 колонок вместо 10: второстепенное — второй строкой, таблица помещается без прокрутки вбок */}
+        <table className="tbl tbl-fit"><thead><tr><th>Дата</th><th>Контрагент / договор</th><th className="num">Сумма</th><th>Статус</th><th>Документ / транзакция</th></tr></thead>
           <tbody>{data?.items.map((p: any) => (
             <tr key={p.id} className="row-link" aria-selected={peek === p.id} onClick={(e) => { if (!(e.target as HTMLElement).closest('a,button,input,select')) setPeek(p.id); }}>
-              <td><Link className="underline" href={`/payments/${p.id}`} onClick={(e) => { if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return; e.preventDefault(); setPeek(p.id); }}>{new Date(p.paymentDate).toLocaleDateString('ru-RU')}</Link></td>
-              <td className="max-w-56"><Link href={`/suppliers/${p.supplier.id}`}>{p.supplier.name}</Link></td><td className="max-w-48 truncate"><Link href={`/contracts/${p.contract.id}`}>{p.contract.number}</Link></td>
-              <td>{PAY_KIND[p.kind]}</td><td className={`num ${p.kind === 'PAYMENT' ? 'b-ok' : 'b-err'}`}>{p.kind === 'PAYMENT' ? '' : '−'}{money(p.amount)}</td><td>{p.currency}</td>
+              <td><Link className="underline" href={`/payments/${p.id}`} onClick={(e) => { if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return; e.preventDefault(); setPeek(p.id); }}>{new Date(p.paymentDate).toLocaleDateString('ru-RU')}</Link>
+                {p.createdBy.name && <div className="cell-sub m-hide-sub" title="Создал">👤 {p.createdBy.name}</div>}</td>
+              <td className="max-w-80"><Link className="font-medium" href={`/suppliers/${p.supplier.id}`}>{p.supplier.name}</Link>
+                <div className="cell-sub"><Link className="underline" href={`/contracts/${p.contract.id}`} title={p.contract.number ?? ''}>{p.contract.number ?? 'договор'}</Link></div></td>
+              <td className="num nowrap"><div className={p.kind === 'PAYMENT' ? 'b-ok' : 'b-err'}>{p.kind === 'PAYMENT' ? '' : '−'}{money(p.amount)} <span className="cur">{p.currency}</span></div>
+                <div className="cell-sub" style={{ justifyContent: 'flex-end' }}>{PAY_KIND[p.kind]}</div></td>
               <td><PayBadge status={p.status} />{p.reversedByPaymentId && <span className="badge b-mute ml-1">сторнирован</span>}{p.reflectedInOpening && <span className="badge b-info ml-1">в остатке</span>}</td>
-              <td className="text-xs">{[p.bankDocument, p.transactionNo].filter(Boolean).join(' / ')}</td><td>{p.documentCount ? <span className="badge b-info" title="Приложено документов">{p.documentCount}</span> : <span className="muted">—</span>}</td><td className="text-xs">{p.createdBy.name}</td></tr>))}
-            {data?.items.length === 0 && <tr><td colSpan={10} className="muted">Платежей нет</td></tr>}</tbody></table>
+              <td className="text-xs max-w-64"><div className="flex flex-wrap gap-1.5 items-center">{[p.bankDocument, p.transactionNo].filter(Boolean).join(' / ') || <span className="muted">—</span>}
+                {p.documentCount > 0 && <span className="badge b-info" title="Приложено документов">📎 {p.documentCount}</span>}</div></td></tr>))}
+            {data?.items.length === 0 && <tr><td colSpan={5} className="muted">Платежей нет</td></tr>}</tbody></table>
       </div>
       {data && <PagerBar page={f.page} pageSize={pageSize} total={data.total} noun="платежей" onPage={(p) => setF({ ...f, page: p })} onPageSize={(n) => { setPageSize(n); setF({ ...f, page: 1 }); }} />}
       {peek && <PaymentPeek id={peek} onClose={closePeek} onChanged={() => setTick((t) => t + 1)} />}
