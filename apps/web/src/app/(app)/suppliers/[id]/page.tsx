@@ -5,6 +5,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { api, money } from '@/lib/api';
 import { HistoryList } from '@/lib/history';
 import { useLiveRefresh } from '@/lib/live';
+import { confirmDialog } from '@/lib/dialogs';
 import { useSession } from '@/lib/session';
 import { PAY_KIND, PayBadge, StateBadge, TotalsStrip } from '@/lib/ui';
 
@@ -14,6 +15,7 @@ export default function SupplierPage() {
   const [s, setS] = useState<any>(null);
   const [payments, setPayments] = useState<any>(null);
   const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
   const [alias, setAlias] = useState('');
   const [edit, setEdit] = useState<{ name: string; taxId: string; products: string } | null>(null);
   const load = useCallback(() => api('GET', `/suppliers/${id}`).then(setS).catch((e) => setError(e.message)), [id]);
@@ -23,6 +25,12 @@ export default function SupplierPage() {
 
   if (!s) return <p className="muted">{error || 'Загрузка…'}</p>;
   const manage = can('suppliers.manage') && s.status === 'ACTIVE';
+  const unmerge = (src: { id: string; name: string }, into: string) => act(async () => {
+    if (!await confirmDialog(`Отменить объединение?\n\nКарточка «${src.name}» снова станет отдельной: к ней вернутся её договоры и написания названия, которые были перенесены в «${into}» при объединении. Действие записывается в журнал аудита.`)) return;
+    const r = await api('POST', `/suppliers/${src.id}/unmerge`, { confirm: true });
+    setNotice(`Объединение отменено: «${src.name}» снова отдельная карточка, возвращено договоров — ${r.returnedContracts}, написаний — ${r.returnedAliases}.`
+      + (r.returnedContracts < r.contractsAtMerge ? ` ${r.contractsAtMerge - r.returnedContracts} договор(ов) уже были перенесены дальше и остались на месте.` : ''));
+  });
   return (
     <div className="space-y-4 max-w-6xl">
       <div className="flex justify-between gap-3 flex-wrap items-start">
@@ -34,10 +42,20 @@ export default function SupplierPage() {
         </div>
         <div className="flex gap-2 flex-wrap">
         <Link className="btn" href={`/suppliers/${id}/statement`}>Акт сверки</Link>
+        {can('suppliers.merge') && s.status === 'ARCHIVED' && s.mergedInto && <button className="btn" onClick={() => unmerge({ id: s.id, name: s.name }, s.mergedInto.name)}>Отменить объединение</button>}
         {manage && !edit && <button className="btn" onClick={() => setEdit({ name: s.name, taxId: s.taxId ?? '', products: s.products ?? '' })}>Изменить</button>}
         </div>
       </div>
       {error && <p role="alert" className="b-err">{error}</p>}
+      {notice && <p role="status" className="b-ok">{notice}</p>}
+      {s.status === 'ACTIVE' && s.mergedFrom?.length > 0 && (
+        <section className="panel p-3 space-y-2">
+          <h2 className="font-semibold">Объединено из ({s.mergedFrom.length})</h2>
+          <p className="muted text-xs">Эти карточки были влиты в эту. Если объединили по ошибке — отмените: карточка снова станет отдельной, ей вернутся её договоры и написания.</p>
+          <ul className="space-y-1">{s.mergedFrom.map((m: any) => (
+            <li key={m.id} className="flex gap-2 items-center flex-wrap"><Link className="underline" href={`/suppliers/${m.id}`}>{m.name}</Link>
+              {can('suppliers.merge') && <button className="btn" onClick={() => unmerge(m, s.name)}>Отменить объединение</button>}</li>))}</ul>
+        </section>)}
       {edit && (
         <form className="panel p-3 flex gap-2 flex-wrap items-end" onSubmit={(e) => { e.preventDefault(); act(async () => { await api('PATCH', `/suppliers/${id}`, { name: edit.name, taxId: edit.taxId || null, products: edit.products.trim() || null }); setEdit(null); }); }}>
           <label className="block space-y-1"><span className="muted text-xs">Название</span><input className="input w-96 block" value={edit.name} onChange={(e) => setEdit({ ...edit, name: e.target.value })} /></label>

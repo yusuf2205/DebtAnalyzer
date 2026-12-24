@@ -257,4 +257,39 @@ export class SuppliersController {
     });
     return result;
   }
+
+  /**
+   * Отмена объединения для одной влитой карточки (:id — архивная, mergedIntoId указывает на основную).
+   * По записи аудита supplier.merge возвращаются те договоры и написания, что переехали от неё и всё ещё у основной;
+   * ИНН, если он был взят у неё при объединении, снимается с основной. Карточка снова становится активной.
+   */
+  @Post(':id/unmerge')
+  @RequirePermission('suppliers.merge')
+  async unmerge(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() u: AuthUser, @Body() body: unknown, @ClientIp() ip: string | null) {
+    parse(z.object({ confirm: z.literal(true) }), body);
+    return this.prisma.$transaction(async (tx) => {
+      const s = await tx.supplier.findUnique({ where: { id } });
+      if (!s) throw new NotFoundException('Поставщик не найден');
+      if (s.status !== 'ARCHIVED' || !s.mergedIntoId) throw new BadRequestException('Эта карточка не объединена с другой');
+      const target = await tx.supplier.findUnique({ where: { id: s.mergedIntoId } });
+      if (!target) throw new NotFoundException('Основная карточка не найдена');
+      if (target.status !== 'ACTIVE') throw new BadRequestException(`Основная карточка «${target.name}» сама объединена с другой — сначала отмените то объединение`);
+      const logs = await tx.auditLog.findMany({ where: { action: 'supplier.merge', entity: 'Supplier', entityId: target.id }, orderBy: { id: 'desc' } });
+      const log = logs.find((l) => ((l.meta as any)?.sourceIds ?? []).includes(id));
+      if (!log) throw new BadRequestException('Не найдена запись об объединении в журнале — отменить автоматически нельзя');
+      const before = ((log.before as any[]) ?? []);
+      const mine = before.find((b) => b.id === id);
+      const targetBefore = before.find((b) => b.id === target.id);
+      const contractIds = (((log.meta as any)?.movedContracts ?? []) as { id: string; supplierId: string }[]).filter((c) => c.supplierId === id).map((c) => c.id);
+      const aliasIds = ((mine?.aliases ?? []) as { id: string }[]).map((a) => a.id);
+      const contracts = await tx.contract.updateMany({ where: { id: { in: contractIds }, supplierId: target.id }, data: { supplierId: id } });
+      const aliases = await tx.supplierAlias.updateMany({ where: { id: { in: aliasIds }, supplierId: target.id }, data: { supplierId: id } });
+      if (targetBefore && !targetBefore.taxId && target.taxId && mine?.taxId === target.taxId) await tx.supplier.update({ where: { id: target.id }, data: { taxId: null } });
+      await tx.supplier.update({ where: { id }, data: { status: 'ACTIVE', mergedIntoId: null } });
+      const meta = { targetId: target.id, sourceId: id, mergeAuditId: log.id.toString(), returnedContracts: contracts.count, returnedAliases: aliases.count, contractsAtMerge: contractIds.length };
+      await this.audit.log({ userId: u.id, userEmail: u.email, action: 'supplier.unmerge', entity: 'Supplier', entityId: id, ip, meta }, tx);
+      await this.audit.log({ userId: u.id, userEmail: u.email, action: 'supplier.unmerge', entity: 'Supplier', entityId: target.id, ip, meta }, tx);
+      return { id, targetId: target.id, returnedContracts: contracts.count, returnedAliases: aliases.count, contractsAtMerge: contractIds.length };
+    });
+  }
 }

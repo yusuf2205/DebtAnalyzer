@@ -8,7 +8,7 @@ const ACTIONS: Record<string, string> = {
   'payment.create': 'Платёж создан', 'payment.update': 'Платёж изменён', 'payment.submit': 'Отправлен на подтверждение', 'payment.approve': 'Платёж подтверждён', 'payment.reject': 'Платёж отклонён',
   'payment.cancel': 'Платёж отменён', 'payment.reverse': 'Платёж сторнирован', 'payment.correct': 'Платёж исправлен', 'payment.document_add': 'Добавлен документ', 'payment.document_remove': 'Удалён документ',
   'reconciliation.match': 'Сопоставлено со сверкой', 'reconciliation.confirm': 'Сверка применена', 'reconciliation.reject': 'Расхождение отклонено',
-  'supplier.create': 'Контрагент создан', 'supplier.update': 'Контрагент изменён', 'supplier.merge': 'Контрагенты объединены', 'supplier.alias_add': 'Добавлено написание названия', 'supplier.alias_remove': 'Удалено написание названия',
+  'supplier.create': 'Контрагент создан', 'supplier.update': 'Контрагент изменён', 'supplier.merge': 'Контрагенты объединены', 'supplier.unmerge': 'Объединение отменено', 'supplier.alias_add': 'Добавлено написание названия', 'supplier.alias_remove': 'Удалено написание названия',
   'import.commit': 'Загружено из таблицы',
 };
 const FIELDS: Record<string, string> = {

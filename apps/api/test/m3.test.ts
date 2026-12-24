@@ -125,6 +125,32 @@ describe('M3: контрагенты', () => {
     expect((audit.meta as any).movedContracts).toHaveLength(1);
   });
 
+  it('отмена объединения: договоры, написания и ИНН возвращаются, карточка снова активна; права', async () => {
+    expect((await post(viewer, `/api/suppliers/${ids.alpha2}/unmerge`).send({ confirm: true })).status).toBe(403);
+    expect((await post(admin, `/api/suppliers/${ids.alpha2}/unmerge`).send({})).status).toBe(400); // без confirm
+    expect((await post(admin, `/api/suppliers/${ids.alpha}/unmerge`).send({ confirm: true })).status).toBe(400); // основная — не влитая
+    const t0 = (await mgr.agent.get(`/api/suppliers/${ids.alpha}`)).body;
+    expect(t0.mergedFrom.map((m: any) => m.id)).toContain(ids.alpha2);
+    const r = await post(mgr, `/api/suppliers/${ids.alpha2}/unmerge`).send({ confirm: true });
+    expect(r.status).toBe(201);
+    expect(r.body).toMatchObject({ returnedContracts: 1, contractsAtMerge: 1 });
+    expect(r.body.returnedAliases).toBeGreaterThanOrEqual(1);
+    const src = (await mgr.agent.get(`/api/suppliers/${ids.alpha2}`)).body;
+    expect(src).toMatchObject({ status: 'ACTIVE', mergedIntoId: null });
+    expect(src.contracts.map((c: any) => c.number)).toEqual(['A2-1']);
+    expect(src.aliases.map((a: any) => a.alias)).toContain('ООО Alpha Trade');
+    const t = (await mgr.agent.get(`/api/suppliers/${ids.alpha}`)).body;
+    expect(t.contracts).toHaveLength(2);
+    expect(t.aliases.map((a: any) => a.alias)).not.toContain('ООО Alpha Trade');
+    expect(t.taxId).toBeNull(); // ИНН был взят у влитой карточки — снят
+    expect(src.taxId).toBe('123456789');
+    expect(t.mergedFrom).toHaveLength(0);
+    expect((await post(admin, `/api/suppliers/${ids.alpha2}/unmerge`).send({ confirm: true })).status).toBe(400); // повторно — уже отдельная
+    expect(await prisma.auditLog.count({ where: { action: 'supplier.unmerge' } })).toBe(2);
+    // снова объединяется без проблем
+    expect((await post(admin, '/api/suppliers/merge').send({ targetId: ids.alpha, sourceIds: [ids.alpha2], confirm: true })).status).toBe(201);
+  });
+
   it('экспорт в Excel: числовые форматы, фильтр, итоги по валютам', async () => {
     const r = await fin.agent.get('/api/suppliers/export').buffer(true).parse((res, cb) => { const c: Buffer[] = []; res.on('data', (d: Buffer) => c.push(d)); res.on('end', () => cb(null, Buffer.concat(c))); });
     expect(r.status).toBe(200);
