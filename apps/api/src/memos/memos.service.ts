@@ -14,7 +14,7 @@ import { loadConfig } from '../config';
 import { PrismaService } from '../prisma/prisma.service';
 import { storeBuffer } from '../common/documents';
 import { extractContract, type Extracted, type ExtractResult, type FileKind } from './contract-extract';
-import { amountInWords, checkMemoName, checkPhone, contractNoKeys, DEFAULT_TEMPLATE, parseMemoStart, shownContractNo, type MemoProfile, fmtAmount, fmtDateRu, memoNote, normContractNo, parseCustom, STAGES, suggest, type MemoTemplate, type PaymentTerm, type Stage, type Suggestion, numberHasDate, splitSupplierInn, specOf } from './memo-format';
+import { amountInWords, checkMemoName, checkPhone, contractNoKeys, DEFAULT_TEMPLATE, parseMemoStart, shownContractNo, type MemoProfile, fmtAmount, fmtDateRu, memoNote, normContractNo, parseCustom, STAGES, suggest, type MemoTemplate, type PaymentTerm, type Stage, type Suggestion, numberHasDate, splitSupplierInn, specOf, memoContractCell } from './memo-format';
 import { renderMemoPdf, type MemoRow } from './memo-pdf';
 import { GoogleClient } from '../google/google-client.service';
 import { DriveDocsService } from '../system/drive-docs.service';
@@ -540,13 +540,10 @@ export class MemosService {
     const mixed = currencies.size > 1;
     const printRows: MemoRow[] = rows.map((r) => {
       const c = r.contract;
-      const no = shownContractNo(c.number);
-      // дата — только если её нет в самом номере («ДОГ №871 от 12.12.2026», без повтора)
-      const date = c.contractDate && !numberHasDate(no) ? ` от ${fmtDateRu(c.contractDate.toISOString().slice(0, 10))}.` : '';
       // ИНН (СТИР) поставщика: из реестра, иначе из названия или из файла договора — один раз, отдельной строкой
       const sup = splitSupplierInn(c.supplier.name, c.supplier.taxId || ((r.extracted as { supplierInn?: string | null } | null)?.supplierInn ?? null));
       return {
-        contract: `ДОГ №${no || '—'}${date}`, supplier: `${sup.name}${sup.inn ? `\nИНН/СТИР: ${sup.inn}` : ''}`,
+        contract: memoContractCell(c.number, c.contractDate), supplier: `${sup.name}${sup.inn ? `\nИНН/СТИР: ${sup.inn}` : ''}`,
         orderNo: r.orderNo ?? '', amount: `${fmtAmount(r.amount.toString())}${mixed ? ` ${CUR_SHORT[r.currency] ?? r.currency}` : ''}`, note: r.note,
       };
     });

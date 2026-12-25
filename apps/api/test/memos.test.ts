@@ -5,8 +5,8 @@ import { randomUUID } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { docSpec, findAmount, parseContractText, parseFilename, parseSupplier, wordsToAmount } from '../src/memos/contract-extract';
-import { numberHasDate, specOf, splitSupplierInn } from '../src/memos/memo-format';
+import { checkAgainstText, docSpec, findAmount, parseContractText, parseFilename, parseSupplier, wordsToAmount } from '../src/memos/contract-extract';
+import { memoContractCell, numberHasDate, specOf, splitSupplierInn } from '../src/memos/memo-format';
 import { MemosService, specContractNo } from '../src/memos/memos.service';
 import { parseDayRu } from '../src/memos/doc-bot.service';
 const MemosServiceRef = () => MemosService;
@@ -97,6 +97,30 @@ describe('служебная записка: расчёт суммы', () => {
     expect(amountInWords('112', 'RUB')).toBe('Сто двенадцать рублей 00 копеек');
     expect(amountInWords('2000000000', 'EUR')).toBe('Два миллиарда евро 00 центов');
     expect(amountInWords('0', 'UZS')).toBe('Ноль сум 00 тийин');
+  });
+
+  it('ячейка «Договор» в записке: «ДОГ №» только у договора; спецификация и счёт — как названы, без повтора даты', () => {
+    const d = new Date('2025-08-13T00:00:00Z');
+    expect(memoContractCell('1241Ш', new Date('2026-11-19T00:00:00Z'))).toBe('ДОГ №1241Ш от 19.11.2026.');
+    expect(memoContractCell('871 от 12.12.2026', d)).toBe('ДОГ №871 от 12.12.2026');
+    expect(memoContractCell('Спецификация №1 к договору №1520 от 13.08.2025', d)).toBe('Спецификация №1 к договору №1520 от 13.08.2025');
+    expect(memoContractCell('Cпецификация №1 к договору №П 354 от 23.12.2026', null)).toBe('Cпецификация №1 к договору №П 354 от 23.12.2026');
+    expect(memoContractCell('Приложение № 30 к Договору № 131', d)).toBe('Приложение № 30 к Договору № 131 от 13.08.2025.');
+    expect(memoContractCell(null, null)).toBe('ДОГ №—');
+  });
+
+  it('спецификация с суммой до тийинов: «3 740 400,02» не округляется; ответ ИИ («3740400», номер «П») сверяется с текстом документа', () => {
+    const t = 'ПРИЛОЖЕНИЕ № 1.\nк Договору поставки № П 354 от «23» декабря 2026 г.\nСПЕЦИФИКАЦИЯ ТОВАРА, подлежащего поставке:\n№\nНаименование товара\nЕд. изм.\nЦена, сум\nСумма, сум\nНДС 12%\nСтоимость с НДС, сум\n1\nБлоки из пенопласта\nКуб. м\n8,64\n386 532,74\n3 339 642,87\n400 757,15 /\n3 740 400,02\n' +
+      'Итого с НДС: 3 740 400,02 (три миллиона семьсот сорок тысяч четыреста сумов 02 тийин).\n';
+    const text = parseContractText(t);
+    expect(text).toMatchObject({ contractNumber: 'П 354', contractDate: '2026-12-23', amount: '3740400.02', currency: 'UZS', specNo: '1' });
+    const ai = { ...text, contractNumber: 'П', amount: '3740400' };
+    checkAgainstText(ai, text);
+    expect(ai).toMatchObject({ contractNumber: 'П 354', amount: '3740400.02' });
+    // ИИ прочитал другую сумму (не округление) или полный номер — его ответ не трогаем
+    const other = { ...text, contractNumber: '354', amount: '3339642.87' };
+    checkAgainstText(other, text);
+    expect(other).toMatchObject({ contractNumber: '354', amount: '3339642.87' });
   });
 
   it('приложение «к Договору № 266 М4 от 10.07.2026»: номер целиком с суффиксом; «ПОСТАВЩИК» — роль, а не название', () => {
@@ -291,10 +315,11 @@ afterAll(async () => {
   await new Promise((r) => tg.close(r)); await prisma.$disconnect(); await app.close();
 });
 
-async function contract(number: string, amount: string, openingPaid: string, taxId?: string) {
+/** Договор заводит менеджер (owner): менеджер видит только свои договоры, записки и бот — по ним. */
+async function contract(number: string, amount: string, openingPaid: string, taxId?: string, owner: S = mgr) {
   const sup = await post(admin, '/api/suppliers').send({ name: `ООО "MEMO ${uniq()}"`, ...(taxId ? { taxId } : {}) });
   expect(sup.status, JSON.stringify(sup.body)).toBe(201);
-  const c = await post(admin, '/api/contracts').send({ supplierId: sup.body.id, number, contractDate: '2026-11-19', project: '10260274', amount, currency: 'UZS', openingPaid });
+  const c = await post(owner, '/api/contracts').send({ supplierId: sup.body.id, number, contractDate: '2026-11-19', project: '10260274', amount, currency: 'UZS', openingPaid });
   expect(c.status, JSON.stringify(c.body)).toBe(201);
   return c.body.id as string;
 }
@@ -302,7 +327,7 @@ async function contract(number: string, amount: string, openingPaid: string, tax
 describe('служебные записки: данные сотрудника и своя нумерация', () => {
   it('без ФИО, телефона и номера записку не создать; данные проверяются; у каждого своя серия; дата — по Ташкенту', async () => {
     const clerk = await user(admin, `memo-clerk-${uniq()}@example.test`, { role: 'MANAGER' }, 'Холматов Мурод');
-    const id = await contract(`PR-${uniq()}`, '1000000', '0');
+    const id = await contract(`PR-${uniq()}`, '1000000', '0', undefined, clerk);
     const no = await post(clerk, '/api/memos').send({ contractId: id, option: 'rest' });
     expect(no.status).toBe(400);
     expect(no.body.code).toBe('MEMO_PROFILE_REQUIRED');
@@ -417,19 +442,19 @@ describe('договоры: форма как в таблице, фильтр «
     expect(await prisma.auditLog.count({ where: { entityId: a.id, action: 'contract.update_financial' } })).toBe(1);
 
     // План по неделям одной формой: создать, изменить, удалить
-    const put1 = await put(mgr, `/api/calendar/contract/${a.id}/plans`).send({ year: 2026, cells: [{ month: 8, week: 1, amount: '203764800' }, { month: 10, week: 1, amount: '654667200' }, { month: 11, week: 1, amount: '500000000' }] });
+    const put1 = await put(admin, `/api/calendar/contract/${a.id}/plans`).send({ year: 2026, cells: [{ month: 8, week: 1, amount: '203764800' }, { month: 10, week: 1, amount: '654667200' }, { month: 11, week: 1, amount: '500000000' }] });
     expect(put1.status, JSON.stringify(put1.body)).toBe(200);
     expect(put1.body.changed).toBe(3);
-    const put2 = await put(mgr, `/api/calendar/contract/${a.id}/plans`).send({ year: 2026, cells: [{ month: 8, week: 1, amount: '203764800' }, { month: 10, week: 1, amount: '1' }, { month: 11, week: 1, amount: null }] });
+    const put2 = await put(admin, `/api/calendar/contract/${a.id}/plans`).send({ year: 2026, cells: [{ month: 8, week: 1, amount: '203764800' }, { month: 10, week: 1, amount: '1' }, { month: 11, week: 1, amount: null }] });
     expect(put2.body.changed).toBe(2);
     expect((await prisma.planEntry.findMany({ where: { contractId: a.id }, orderBy: { month: 'asc' } })).map((p) => [p.month, p.amount.toFixed(0)])).toEqual([[8, '203764800'], [10, '1']]);
     expect((await put(viewer, `/api/calendar/contract/${a.id}/plans`).send({ year: 2026, cells: [] })).status).toBe(403);
     // Сетка с месяца договора переходит на следующий год: год — у каждой ячейки
-    const put3 = await put(mgr, `/api/calendar/contract/${a.id}/plans`).send({ cells: [{ year: 2026, month: 12, week: 4, amount: '5' }, { year: 2027, month: 1, week: 1, amount: '6' }] });
+    const put3 = await put(admin, `/api/calendar/contract/${a.id}/plans`).send({ cells: [{ year: 2026, month: 12, week: 4, amount: '5' }, { year: 2027, month: 1, week: 1, amount: '6' }] });
     expect(put3.status, JSON.stringify(put3.body)).toBe(200);
     expect((await prisma.planEntry.findMany({ where: { contractId: a.id, OR: [{ year: 2027 }, { month: 12 }] }, orderBy: { year: 'asc' } })).map((p) => [p.year, p.month, p.week])).toEqual([[2026, 12, 4], [2027, 1, 1]]);
-    expect((await put(mgr, `/api/calendar/contract/${a.id}/plans`).send({ cells: [{ month: 1, week: 1, amount: '1' }] })).status).toBe(400);   // без года — нельзя
-    await put(mgr, `/api/calendar/contract/${a.id}/plans`).send({ cells: [{ year: 2026, month: 12, week: 4, amount: null }, { year: 2027, month: 1, week: 1, amount: null }] });
+    expect((await put(admin, `/api/calendar/contract/${a.id}/plans`).send({ cells: [{ month: 1, week: 1, amount: '1' }] })).status).toBe(400);   // без года — нельзя
+    await put(admin, `/api/calendar/contract/${a.id}/plans`).send({ cells: [{ year: 2026, month: 12, week: 4, amount: null }, { year: 2027, month: 1, week: 1, amount: null }] });
 
     // Список: счётчики «все / без долга / с долгом», число плановых платежей, долг в USD для сортировки
     const paidOff = await post(admin, '/api/contracts').send({ supplierName: `VODIY ${tag}`, number: `№18-${tag}`, amount: '50', openingPaid: '50', currency: 'UZS' });
@@ -682,7 +707,7 @@ describe('бот документов', () => {
     const last = () => calls.filter(say).at(-1)!.body.text as string;
     await bot.handle(m2({ text: `/start ${(await post(nm, '/api/memos/telegram/link')).body.code}` }));
     const num = `NB-${uniq()}`;
-    const id = await contract(num, '2000000', '0');
+    const id = await contract(num, '2000000', '0', undefined, nm);
     await bot.handle(m2({ text: num }));
     expect(last()).toMatch(/Сколько оплачиваем/);
     calls.length = 0;
@@ -812,7 +837,7 @@ describe('бот документов', () => {
   it('спецификация: существующая находится сразу; новой (№30 при №10–11) — предложение создать её; ИНН поставщика запоминается', async () => {
     const tag = uniq().toUpperCase(), no = `S131-${tag}`, inn = `39${String(Math.floor(Math.random() * 1e7)).padStart(7, '0')}`;
     const sup = await post(admin, '/api/suppliers').send({ name: `ООО "SPEC ${tag}"` });
-    const mk = async (n: string, amount: string) => (await post(admin, '/api/contracts').send({ supplierId: sup.body.id, number: n, amount, currency: 'UZS', openingPaid: '0' })).body.id as string;
+    const mk = async (n: string, amount: string) => (await post(mgr, '/api/contracts').send({ supplierId: sup.body.id, number: n, amount, currency: 'UZS', openingPaid: '0' })).body.id as string;
     const s10 = await mk(`Спецификация\n№10 от13.08.2026 по договору № ${no}\nот 09.06.2026`, '1290240');
     await mk(`Спецификация  11 от 20.08.2026г\nДоговор №${no} от 09.06.26`, '6370560');
     const spec = (n: string, date: string) => asDocx(`Приложение № ${n}`, `к Договору № ${no}`, 'от 09.06.2026 г.', `СПЕЦИФИКАЦИЯ № ${n}${date}`,
@@ -874,7 +899,7 @@ describe('бот документов', () => {
     const lt = uniq().replace(/\d/g, (d) => 'kmnprstvxz'[Number(d)]!);   // только буквы — чтобы раскладка/транслит работали и для метки
     const sup = await post(admin, '/api/suppliers').send({ name: `"FARHOD STEEL ${lt}" MCHJ` });
     expect(sup.status).toBe(201);
-    const c = await post(admin, '/api/contracts').send({ supplierId: sup.body.id, number: `FS-${lt}`, contractDate: '2026-11-19', project: '10260274', amount: '5000', currency: 'UZS', openingPaid: '0' });
+    const c = await post(mgr, '/api/contracts').send({ supplierId: sup.body.id, number: `FS-${lt}`, contractDate: '2026-11-19', project: '10260274', amount: '5000', currency: 'UZS', openingPaid: '0' });
     expect(c.status).toBe(201);
     const queries = [`Фарход стил ${lt}`, `Farhod Steel ${lt}`, `farhodsteel ${lt}`, swapLayout(`farhod steel ${lt}`)];
     for (const q of queries) {
@@ -936,7 +961,7 @@ describe('бот документов', () => {
     // Поиск «как угодно» и папка поставщика в Google Drive
     const lt = uniq().replace(/\d/g, (d) => 'kmnprstvxz'[Number(d)]!);
     const sup = await post(admin, '/api/suppliers').send({ name: `"MINIAPP STEEL ${lt}" MCHJ` });
-    const c = await post(admin, '/api/contracts').send({ supplierId: sup.body.id, number: `MA-${lt}`, project: '1', amount: '1000', currency: 'UZS', openingPaid: '0' });
+    const c = await post(mgr, '/api/contracts').send({ supplierId: sup.body.id, number: `MA-${lt}`, project: '1', amount: '1000', currency: 'UZS', openingPaid: '0' });
     expect(c.status).toBe(201);
     const s = await g(`/api/tg/search?q=${encodeURIComponent(`Миниапп стил ${lt}`)}`);
     expect(s.body.items.map((x: any) => x.id)).toEqual([c.body.id]);

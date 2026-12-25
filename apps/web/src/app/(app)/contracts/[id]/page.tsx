@@ -11,6 +11,7 @@ import { ContractEditor } from '@/lib/contract-form';
 import { DocLink } from '@/lib/doc-link';
 import { OriginBadge, PAY_KIND, PayBadge, Stat, StateBadge } from '@/lib/ui';
 import { alertDialog, confirmDialog } from '@/lib/dialogs';
+import { OwnerSelect, useOwners } from '@/lib/owner-select';
 
 const MONTHS = ['янв', 'фев', 'мар', 'апр', 'май', 'июн', 'июл', 'авг', 'сен', 'окт', 'ноя', 'дек'];
 
@@ -20,6 +21,9 @@ export default function ContractPage() {
   const [c, setC] = useState<any>(null);
   const [error, setError] = useState('');
   const [edit, setEdit] = useState(false);
+  const [ownerEdit, setOwnerEdit] = useState(false);
+  const [owner, setOwner] = useState('');
+  const owners = useOwners(can('contracts.manage') && can('contracts.all'));
   const fileRef = useRef<HTMLInputElement>(null);
   const router = useRouter();
   const load = useCallback(() => api('GET', `/contracts/${id}`).then(setC).catch((e) => setError(e.message)), [id]);
@@ -30,6 +34,7 @@ export default function ContractPage() {
   if (!c) return <p className="muted">{error || 'Загрузка…'}</p>;
   const archived = c.status === 'ARCHIVED';
   const manage = can('contracts.manage') && !archived;
+  const assign = can('contracts.manage') && !!c.seesAll;
   return (
     <div className="space-y-4 max-w-6xl">
       <div className="flex justify-between gap-3 flex-wrap items-start">
@@ -73,7 +78,12 @@ export default function ContractPage() {
       <section className="panel p-4 space-y-1">
         <h2 className="font-semibold">Сведения</h2>
         <dl className="grid sm:grid-cols-2 gap-x-6 gap-y-1 text-sm">
-          <div><dt className="muted inline">Товар: </dt><dd className="inline">{c.goods ?? '—'}</dd></div><div><dt className="muted inline">Исполнитель: </dt><dd className="inline">{c.executor ?? '—'}</dd></div>{c.createdBy && <div><dt className="muted inline">Закреплён за: </dt><dd className="inline">{c.createdBy.name}</dd></div>}
+          <div><dt className="muted inline">Товар: </dt><dd className="inline">{c.goods ?? '—'}</dd></div><div><dt className="muted inline">Исполнитель: </dt><dd className="inline">{c.executor ?? '—'}</dd></div>{(c.seesAll || c.createdBy) && <div><dt className="muted inline">Загрузил: </dt><dd className="inline">{c.createdBy?.name ?? 'импорт / Google Таблица'}{assign && !ownerEdit && <> <button className="underline text-xs" style={{ color: "var(--accent)" }} onClick={() => { setOwner(c.createdBy?.id ?? ''); setOwnerEdit(true); }}>назначить менеджеру</button></>}</dd>
+            {assign && ownerEdit && <div className="flex gap-1.5 items-center flex-wrap mt-1">
+              <OwnerSelect owners={owners} value={owner} onChange={setOwner} label="Кому назначить договор" />
+              <button className="btn btn-sm btn-primary" onClick={() => act(async () => { await api('POST', '/contracts/bulk', { action: 'owner', ids: [c.id], ownerId: owner || null }); setOwnerEdit(false); })}>Сохранить</button>
+              <button className="btn btn-sm" onClick={() => setOwnerEdit(false)}>Отмена</button>
+              <span className="muted text-xs basis-full">Сотрудник увидит договор у себя на сайте и в боте и сможет делать по нему служебные записки и платежи.</span></div>}</div>}
           <div className="sm:col-span-2"><dt className="muted inline">Примечание: </dt><dd className="inline whitespace-pre-line">{c.notes ?? '—'}</dd></div>
           <div className="sm:col-span-2 muted text-xs">{c.sourceBatchId ? `Источник: таблица реестра (загружена в систему), строка ${c.sourceRow}; «Оплачено» в таблице: ${money(c.sourcePaid)}` : 'Создан вручную'}</div>
         </dl>

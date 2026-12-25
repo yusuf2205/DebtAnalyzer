@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { api, loginAs, registryXlsx } from '../helpers';
+import { answerDialogs, api, loginAs, registryXlsx } from '../helpers';
 
 test.describe('Импорт реестра (мастер)', () => {
   test('финансист загружает файл, видит проблемы, выбирает валюту и сохраняет; менеджеру импорт недоступен', async ({ browser }) => {
@@ -59,6 +59,25 @@ test.describe('Импорт реестра (мастер)', () => {
     const again = await a.post(`/imports/${batch.id}/commit`, { confirm: true, planYear: 2026 });
     expect(again.status()).toBe(409);
     await fin.ctx.close();
+  });
+
+  test('импортные договоры менеджер не видит, пока админ не назначит их ему; в списке у админа видно, кто загрузил', async ({ browser }) => {
+    const m0 = await loginAs(browser, 'manager');
+    expect((await (await api(m0.page)).get('/contracts?q=E2E-')).total).toBe(0);
+    await m0.ctx.close();
+    const adm = await loginAs(browser, 'admin');
+    const page = adm.page;
+    await page.goto('/contracts');
+    await page.getByPlaceholder(/Поиск: номер/).fill('E2E-00');
+    await expect(page.getByRole('row', { name: /E2E-003/ })).toContainText('импорт / Google Таблица');
+    for (const n of ['E2E-001', 'E2E-002', 'E2E-003']) await page.getByRole('row', { name: new RegExp(n) }).getByRole('checkbox').check();
+    await expect(page.getByText('Выбрано: 3')).toBeVisible();
+    await page.getByLabel('Сотрудник для выбранных').selectOption({ label: 'e2e-mgr · менеджер' });
+    await answerDialogs(page, undefined, { once: true });
+    await page.getByRole('button', { name: 'Назначить менеджеру' }).click();
+    await expect(page.getByRole('status')).toContainText('Изменено: 3');
+    await expect(page.getByRole('row', { name: /E2E-001/ })).toContainText('загрузил: e2e-mgr');
+    await adm.ctx.close();
   });
 
   test('созданные договоры и контрагенты видны в интерфейсе', async ({ browser }) => {

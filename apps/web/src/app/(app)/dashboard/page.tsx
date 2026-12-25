@@ -75,7 +75,7 @@ export default function DashboardPage() {
         <p className="muted text-sm">{new Date().toLocaleDateString('ru-RU', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}</p>
         <h1>{greeting(me?.name || 'коллега')}</h1>
         <p className="muted mt-1 max-w-xl hidden sm:block">Главное по задолженности перед поставщиками: сколько должны, сколько уже оплачено и что требует внимания.</p>
-        {d && <p className="text-sm mt-2 sm:mt-3"><b>{d.kpi.contracts}</b> <span className="muted">договоров</span> · <b>{d.kpi.suppliers}</b> <span className="muted">контрагентов</span>{!can('contracts.all') && <span className="muted"> · ваши договоры и договоры без исполнителя</span>}</p>}
+        {d && <p className="text-sm mt-2 sm:mt-3"><b>{d.kpi.contracts}</b> <span className="muted">договоров</span> · <b>{d.kpi.suppliers}</b> <span className="muted">контрагентов</span>{!can('contracts.all') && <span className="muted"> · только ваши договоры</span>}</p>}
         {d && !can('contracts.all') && <p className="text-sm mt-1"><SheetLinks className="underline" title="Все договоры — в Google Таблице (откроется в новой вкладке)" /></p>}
         {d?.plant && (
           <div className="mt-2 sm:mt-3 flex items-start gap-2 text-xs sm:text-sm max-w-xl" title={PLANT_RULE_TEXT}>

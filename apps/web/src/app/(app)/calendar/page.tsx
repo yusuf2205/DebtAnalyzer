@@ -45,7 +45,7 @@ function Calendar() {
   const done = () => { setModal(null); load(); };
 
   return (
-    <div className="space-y-4 max-w-7xl">
+    <div className="space-y-4">
       <div className="flex items-center justify-between gap-3 flex-wrap">
         <div><h1 className="text-xl font-semibold">Календарь платежей</h1>
           <p className="muted">План платежей по неделям и сравнение с фактом. План — это намерение: он <b>не уменьшает долг</b>. Фактом считаются только подтверждённые платежи.</p></div>
@@ -180,39 +180,42 @@ function CalendarView({ year, month, data, days, selected, onSelect, manage, onC
   );
 }
 
+/** Сумма в ячейке недели: от 10 млн — коротко («142,5 млн»), полная сумма — во всплывающей подсказке. Так таблица месяца помещается по ширине. */
+const short = (v: string | number) => (Math.abs(num(v)) >= 1e7 ? compact(num(v)) : money(v));
+
 function MonthView({ data, manage, onCell }: { data: any; manage: boolean; onCell: (row: any, cell: any) => void }) {
   return (
     <div className="space-y-3">
       {data.totals.length > 0 && (
-        <div className="panel overflow-x-auto"><table className="tbl tbl-keep"><thead><tr><th>Итого по валюте</th>
-          {data.weeks.map((w: any) => <th key={w.week} className="num">W{w.week} <span className="font-normal">({w.from}–{w.to}){w.past ? ' · прошла' : ''}</span></th>)}<th className="num">Месяц</th></tr></thead>
+        <div className="panel overflow-x-auto"><table className="tbl tbl-keep tbl-fit"><thead><tr><th>Итого по валюте</th>
+          {data.weeks.map((w: any) => <th key={w.week} className="num">W{w.week}<span className="font-normal block normal-case">{w.from}–{w.to}{w.past ? ' · прошла' : ''}</span></th>)}<th className="num">Месяц</th></tr></thead>
           <tbody>{data.totals.map((t: any) => (
             <tr key={t.currency}><td><b>{t.currency}</b><div className="text-xs muted">план / факт / остаток плана / сверх плана</div></td>
               {[...t.weeks, { ...t.total, total: true }].map((w: any, i: number) => (
-                <td key={i} className="num text-xs align-top">
-                  <div className="b-info">{money(w.planned)}</div><div className="b-ok">{money(w.actual)}</div>
-                  <div className={num(w.remaining) ? (w.overdue && num(w.overdue) ? 'b-err' : 'b-warn') : 'muted'}>{money(w.remaining)}</div>
-                  <div className={num(w.over) ? 'b-info' : 'muted'}>{money(w.over)}</div></td>))}</tr>))}</tbody></table></div>)}
+                <td key={i} className="num text-xs align-top nowrap" title={`план ${money(w.planned)} · факт ${money(w.actual)} · остаток ${money(w.remaining)} · сверх ${money(w.over)}`}>
+                  <div className="b-info">{short(w.planned)}</div><div className="b-ok">{short(w.actual)}</div>
+                  <div className={num(w.remaining) ? (w.overdue && num(w.overdue) ? 'b-err' : 'b-warn') : 'muted'}>{short(w.remaining)}</div>
+                  <div className={num(w.over) ? 'b-info' : 'muted'}>{short(w.over)}</div></td>))}</tr>))}</tbody></table></div>)}
       <p className="muted text-xs">Остаток плана — невыполненная часть по каждому договору и неделе. Просрочено — невыполненный план прошедших недель, но не больше текущего долга по договору (красным). {data.note}</p>
       <div className="panel overflow-auto" style={{ maxHeight: '60vh' }}>
-        <table className="tbl tbl-keep"><thead><tr><th>Контрагент / договор</th><th>Вал.</th><th className="num">Долг</th>
-          {data.weeks.map((w: any) => <th key={w.week} className="num">W{w.week} <span className="font-normal">{w.from}–{w.to}</span></th>)}<th className="num">План / факт</th></tr></thead>
+        <table className="tbl tbl-keep tbl-fit"><thead><tr><th>Контрагент / договор</th><th className="num">Долг</th>
+          {data.weeks.map((w: any) => <th key={w.week} className="num">W{w.week}<span className="font-normal block normal-case">{w.from}–{w.to}</span></th>)}<th className="num">План / факт</th></tr></thead>
           <tbody>{data.rows.map((r: any) => (
             <tr key={r.contract.id}>
-              <td className="max-w-72"><Link className="underline" href={`/contracts/${r.contract.id}`}>{r.contract.number ?? '—'}</Link><div className="text-xs muted truncate">{r.supplier.name}</div>
+              <td className="max-w-60"><div className="font-medium">{r.supplier.name}</div><div className="cell-sub"><Link className="underline" href={`/contracts/${r.contract.id}`}>{r.contract.number ?? '—'}</Link></div>
                 {r.planExceedsDebt && <div className="text-xs b-warn" title="Сумма плана по договору превышает остаток долга — возможно, это история платежей">план &gt; долга</div>}</td>
-              <td>{r.currency}</td><td className="num b-err">{num(r.debt) ? money(r.debt) : '—'}</td>
+              <td className="num b-err nowrap">{num(r.debt) ? <>{money(r.debt)} <span className="cur">{r.currency}</span></> : <span className="muted">— <span className="cur">{r.currency}</span></span>}</td>
               {r.cells.map((c: any) => (
-                <td key={c.week} className="num align-top" style={{ minWidth: 110 }}>
+                <td key={c.week} className="num align-top nowrap" title={[c.planned && `план ${money(c.planned)}`, num(c.actual) && `факт ${money(c.actual)}`, num(c.overdue) > 0 && `просрочено ${money(c.overdue)}`, num(c.remaining) > 0 && `остаток ${money(c.remaining)}`, num(c.over) > 0 && `сверх ${money(c.over)}`].filter(Boolean).join(' · ') || undefined}>
                   <button className="w-full text-right" style={{ cursor: manage || c.planId ? 'pointer' : 'default' }} disabled={!manage && !c.planId} onClick={() => onCell(r, c)}
                     aria-label={`W${c.week}: ${c.planned ? (manage ? 'изменить план' : 'план задан') : (manage ? 'добавить план' : 'плана нет')}`}>
-                    {c.planned ? <div className="b-info">{money(c.planned)}{c.source === 'IMPORT' && <span className="muted text-xs" title="из таблицы реестра"> ⇩</span>}</div> : <div className="muted">{manage ? '＋' : '—'}</div>}
-                    {num(c.actual) !== 0 && <div className="b-ok text-xs">факт {money(c.actual)}</div>}
-                    {num(c.overdue) > 0 ? <div className="b-err text-xs">просрочено {money(c.overdue)}</div> : num(c.remaining) > 0 ? <div className="b-warn text-xs">остаток {money(c.remaining)}</div> : null}
-                    {num(c.over) > 0 && <div className="text-xs b-info">сверх {money(c.over)}</div>}
+                    {c.planned ? <div className="b-info">{short(c.planned)}{c.source === 'IMPORT' && <span className="muted text-xs" title="из таблицы реестра"> ⇩</span>}</div> : <div className="muted">{manage ? '＋' : '—'}</div>}
+                    {num(c.actual) !== 0 && <div className="b-ok text-xs">факт {short(c.actual)}</div>}
+                    {num(c.overdue) > 0 ? <div className="b-err text-xs">просроч. {short(c.overdue)}</div> : num(c.remaining) > 0 ? <div className="b-warn text-xs">остаток {short(c.remaining)}</div> : null}
+                    {num(c.over) > 0 && <div className="text-xs b-info">сверх {short(c.over)}</div>}
                   </button></td>))}
-              <td className="num text-xs"><div className="b-info">{money(r.plannedTotal)}</div><div className="b-ok">{money(r.actualTotal)}</div></td></tr>))}
-            {data.rows.length === 0 && <tr><td colSpan={8} className="muted">В этом месяце нет плана и фактических платежей{manage ? ' — нажмите «Добавить план»' : ''}.</td></tr>}</tbody></table>
+              <td className="num text-xs nowrap" title={`план ${money(r.plannedTotal)} · факт ${money(r.actualTotal)}`}><div className="b-info">{short(r.plannedTotal)}</div><div className="b-ok">{short(r.actualTotal)}</div></td></tr>))}
+            {data.rows.length === 0 && <tr><td colSpan={data.weeks.length + 3} className="muted">В этом месяце нет плана и фактических платежей{manage ? ' — нажмите «Добавить план»' : ''}.</td></tr>}</tbody></table>
       </div>
     </div>
   );

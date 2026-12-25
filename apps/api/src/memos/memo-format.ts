@@ -287,3 +287,13 @@ export function amountInWords(amount: Dec | string, currency: string): string {
   const minor = w.minor[0] ? ` ${frac} ${plural(Number(frac), w.minor)}` : '';
   return `${words[0]!.toUpperCase()}${words.slice(1)} ${plural(last, w.major)}${minor}`;
 }
+
+/**
+ * Ячейка «Договор» в служебной записке: «ДОГ №871 от 12.12.2026.». Спецификация, приложение или счёт уже названы в номере
+ * («Спецификация №1 к договору №1520 от 13.08.2025») — пишутся как есть, без «ДОГ №» впереди. Дата — только если её нет в номере.
+ */
+export function memoContractCell(number: string | null | undefined, date?: Date | null): string {
+  const no = shownContractNo(number).replace(/\s+/g, ' ');
+  const d = date && !numberHasDate(no) ? ` от ${fmtDateRu(date.toISOString().slice(0, 10))}.` : '';
+  return /^(?:[CС]пец|приложени|сч[её]т|договор|контракт)/i.test(no) ? `${no}${d}` : `ДОГ №${no || '—'}${d}`;
+}

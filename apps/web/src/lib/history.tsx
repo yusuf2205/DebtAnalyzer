@@ -2,7 +2,7 @@
 import { money } from './api';
 
 const ACTIONS: Record<string, string> = {
-  'contract.create': 'Договор создан', 'contract.update': 'Договор изменён', 'contract.update_financial': 'Изменены сумма или валюта', 'contract.archive': 'Отправлен в архив', 'contract.restore': 'Восстановлен из архива',
+  'contract.create': 'Договор создан', 'contract.update': 'Договор изменён', 'contract.update_financial': 'Изменены сумма или валюта', 'contract.archive': 'Отправлен в архив', 'contract.restore': 'Восстановлен из архива', 'contract.owner': 'Назначен сотруднику',
   'contract.document_add': 'Добавлен документ', 'contract.document_remove': 'Удалён документ',
   'plan.create': 'Создан плановый платёж', 'plan.update': 'План изменён', 'plan.move': 'План перенесён', 'plan.split': 'План разделён', 'plan.delete': 'План удалён',
   'payment.create': 'Платёж создан', 'payment.update': 'Платёж изменён', 'payment.submit': 'Отправлен на подтверждение', 'payment.approve': 'Платёж подтверждён', 'payment.reject': 'Платёж отклонён',

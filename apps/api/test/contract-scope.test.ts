@@ -5,7 +5,7 @@ import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 /**
- * Видимость договоров: менеджер видит только договоры, которые завёл сам (сайт или Telegram), и договоры без исполнителя.
+ * Видимость договоров: менеджер видит только договоры, которые завёл сам (сайт или Telegram) или которые ему назначили.
  * Суперадмин, админ, финансы и просмотр видят все. Без права «Видит все договоры» недоступны импорт, сверка и изменения таблицы.
  */
 process.env.LOGIN_RATE_LIMIT = '1000';
@@ -59,7 +59,7 @@ beforeAll(async () => {
   C.a = await mk(mgrA, `SC-A-${uniq()}`, 'Менеджер А');            // завёл менеджер А
   C.b = await mk(mgrB, `SC-B-${uniq()}`, 'Менеджер Б');            // завёл менеджер Б
   C.other = await mk(root, `SC-OTHER-${uniq()}`, 'Иванов');         // чужой: есть исполнитель, завёл не менеджер
-  C.free = await mk(root, `SC-FREE-${uniq()}`);                     // без исполнителя — виден всем менеджерам
+  C.free = await mk(root, `SC-FREE-${uniq()}`);                     // без исполнителя, завёл не менеджер — менеджерам не виден
   C.mine = C.a;
 });
 afterAll(async () => { await prisma.$disconnect(); await app.close(); });
@@ -67,9 +67,12 @@ afterAll(async () => { await prisma.$disconnect(); await app.close(); });
 const ids = async (s: S) => ((await get(s, `/api/contracts?supplierId=${sup}&pageSize=500`)).body.items as { id: string }[]).map((c) => c.id).sort();
 
 describe('видимость договоров', () => {
-  it('менеджер видит свои и без исполнителя; финансы, админ, просмотр и суперадмин — все', async () => {
-    expect(await ids(mgrA)).toEqual([C.a, C.free].sort());
-    expect(await ids(mgrB)).toEqual([C.b, C.free].sort());
+  it('менеджер видит только свои; финансы, админ, просмотр и суперадмин — все, и видят, кто завёл', async () => {
+    expect(await ids(mgrA)).toEqual([C.a]);
+    expect(await ids(mgrB)).toEqual([C.b]);
+    const list = (await get(fin, `/api/contracts?supplierId=${sup}&pageSize=500`)).body.items;
+    expect(list.find((c: any) => c.id === C.a).createdBy).toMatchObject({ id: mgrA.id });
+    expect((await get(mgrA, `/api/contracts?supplierId=${sup}&pageSize=500`)).body.items[0].createdBy).toBeUndefined();   // менеджеру — не нужно
     const all = [C.a, C.b, C.other, C.free].sort();
     for (const s of [root, admin, fin, viewer]) expect(await ids(s)).toEqual(all);
     expect((await prisma.contract.findUniqueOrThrow({ where: { id: C.a } })).createdById).toBe(mgrA.id);
@@ -79,7 +82,7 @@ describe('видимость договоров', () => {
     expect((await get(mgrA, `/api/contracts/${C.b}`)).status).toBe(404);
     expect((await get(mgrA, `/api/contracts/${C.other}`)).status).toBe(404);
     expect((await get(mgrA, `/api/contracts/${C.a}`)).body).toMatchObject({ id: C.a, mine: true, seesAll: false, createdBy: { id: mgrA.id } });
-    expect((await get(mgrA, `/api/contracts/${C.free}`)).status).toBe(200);
+    expect((await get(mgrA, `/api/contracts/${C.free}`)).status).toBe(404);
     expect((await patch(mgrA, `/api/contracts/${C.b}`).send({ goods: 'взлом' })).status).toBe(404);
     expect((await post(mgrA, `/api/contracts/${C.b}/archive`)).status).toBe(404);
     expect((await post(mgrA, `/api/contracts/${C.b}/documents`).attach('file', Buffer.from('%PDF-1.4 test'), 'x.pdf')).status).toBe(404);
@@ -92,15 +95,15 @@ describe('видимость договоров', () => {
 
   it('главная, отчёт, контрагент, календарь — только видимые договоры', async () => {
     const dash = async (s: S) => (await get(s, `/api/dashboard?supplierId=${sup}`)).body;
-    expect((await dash(mgrA)).kpi.contracts).toBe(2);
+    expect((await dash(mgrA)).kpi.contracts).toBe(1);
     expect((await dash(fin)).kpi.contracts).toBe(4);
     expect((await dash(mgrA)).charts.dynamics).toEqual([]); expect((await dash(mgrA)).debtTrend).toBeNull();   // динамика всей компании — не для того, кто видит только свои
     const rep = await get(mgrA, `/api/reports/debt-by-contract?supplierId=${sup}`);
-    if (rep.status === 200) expect(rep.body.rows.length).toBeLessThanOrEqual(2);
+    if (rep.status === 200) expect(rep.body.rows.length).toBeLessThanOrEqual(1);
     const s = (await get(mgrA, `/api/suppliers/${sup}`)).body;
-    expect(s.contracts.map((c: any) => c.id).sort()).toEqual([C.a, C.free].sort());
+    expect(s.contracts.map((c: any) => c.id).sort()).toEqual([C.a]);
     const list = (await get(mgrA, `/api/suppliers?pageSize=500&status=ALL`)).body.items.find((x: any) => x.id === sup);
-    expect(list.contracts).toBe(2);
+    expect(list.contracts).toBe(1);
     // Поставщик, у которого только чужие договоры, — не виден
     const sup2 = (await post(root, '/api/suppliers').send({ name: `TESTOV HIDDEN ${uniq()} MChJ` })).body.id;
     await post(root, '/api/contracts').send({ supplierId: sup2, number: `SC-H-${uniq()}`, amount: '5', currency: 'USD', executor: 'Иванов' });
@@ -146,13 +149,35 @@ describe('видимость договоров', () => {
     expect((await memos.botSearch(number)).some((c) => c.id === C.other)).toBe(true);
   });
 
-  it('менеджер ставит исполнителя на «ничей» договор — договор закрепляется за ним и не пропадает', async () => {
+  it('договор без исполнителя (импорт, таблица) менеджеру не виден — и после того, как исполнитель проставлен', async () => {
     const free2 = (await post(root, '/api/contracts').send({ supplierId: sup, number: `SC-FREE2-${uniq()}`, amount: '7', currency: 'USD' })).body.id as string;
-    expect((await get(mgrB, `/api/contracts/${free2}`)).status).toBe(200);
-    expect((await patch(mgrB, `/api/contracts/${free2}`).send({ executor: 'Менеджер Б' })).status).toBe(200);
-    expect((await get(mgrB, `/api/contracts/${free2}`)).body).toMatchObject({ mine: true, executor: 'Менеджер Б' });
-    expect((await get(mgrA, `/api/contracts/${free2}`)).status).toBe(404);   // у другого менеджера — пропал
+    expect((await get(mgrB, `/api/contracts/${free2}`)).status).toBe(404);
+    expect((await patch(mgrB, `/api/contracts/${free2}`).send({ executor: 'Менеджер Б' })).status).toBe(404);
+    expect((await patch(root, `/api/contracts/${free2}`).send({ executor: 'Менеджер Б' })).status).toBe(200);
+    expect((await get(mgrB, `/api/contracts/${free2}`)).status).toBe(404);   // видимость — по тому, кто завёл, а не по исполнителю
     await prisma.contract.update({ where: { id: free2 }, data: { status: 'ARCHIVED' } });
+  });
+
+  it('админ назначает договор менеджеру: тот видит его у себя; снятие назначения скрывает; менеджер и финансы назначать не могут', async () => {
+    const x = (await post(root, '/api/contracts').send({ supplierId: sup, number: `SC-ASSIGN-${uniq()}`, amount: '5', currency: 'USD' })).body.id as string;
+    expect((await get(mgrB, `/api/contracts/${x}`)).status).toBe(404);
+    const owners = await get(admin, '/api/contracts/owners');
+    expect(owners.status).toBe(200);
+    expect((owners.body as { id: string }[]).some((o) => o.id === mgrB.id)).toBe(true);
+    expect((await get(mgrA, '/api/contracts/owners')).status).toBe(403);
+    expect((await post(mgrA, '/api/contracts/bulk').send({ action: 'owner', ids: [C.a], ownerId: mgrB.id })).status).toBe(403);
+    expect((await post(fin, '/api/contracts/bulk').send({ action: 'owner', ids: [x], ownerId: mgrB.id })).status).toBe(403);   // финансы без права правки договоров
+    expect((await post(admin, '/api/contracts/bulk').send({ action: 'owner', ids: [x], ownerId: randomUUID() })).status).toBe(400);
+    const r = await post(admin, '/api/contracts/bulk').send({ action: 'owner', ids: [x], ownerId: mgrB.id });
+    expect(r.status, JSON.stringify(r.body)).toBe(201);
+    expect(r.body).toEqual({ updated: 1, skipped: 0 });
+    expect((await get(mgrB, `/api/contracts/${x}`)).status).toBe(200);
+    const card = (await get(admin, `/api/contracts/${x}`)).body;
+    expect(card.createdBy).toMatchObject({ id: mgrB.id });
+    expect(await prisma.auditLog.count({ where: { action: 'contract.owner', entityId: x } })).toBe(1);
+    expect((await post(admin, '/api/contracts/bulk').send({ action: 'owner', ids: [x], ownerId: null })).body).toEqual({ updated: 1, skipped: 0 });
+    expect((await get(mgrB, `/api/contracts/${x}`)).status).toBe(404);
+    await prisma.contract.update({ where: { id: x }, data: { status: 'ARCHIVED' } });
   });
 
   it('без права «Видит все договоры» нет импорта, сверки и изменений таблицы; настраиваемая роль — по галочке', async () => {
@@ -176,7 +201,7 @@ describe('видимость договоров', () => {
     expect(wide.status, JSON.stringify(wide.body)).toBe(201);
     const n = await user(root, `cs-n-${uniq()}@example.test`, { customRoleId: narrow.body.id });
     const w = await user(root, `cs-w-${uniq()}@example.test`, { customRoleId: wide.body.id });
-    expect(await ids(n)).toEqual([C.free]);
+    expect(await ids(n)).toEqual([]);   // без права «Видит все договоры» — только свои (здесь — ни одного)
     expect((await get(n, '/api/reconciliation')).status).toBe(403);
     expect(await ids(w)).toEqual([C.a, C.b, C.other, C.free].sort());
   });

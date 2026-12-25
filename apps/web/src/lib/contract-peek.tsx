@@ -55,7 +55,7 @@ export function ContractPeek({ id, onClose }: { id: string; onClose: () => void 
             </div>
 
             <dl className="text-sm space-y-1">
-              <Row k="Товар" v={c.goods} /><Row k="Исполнитель" v={c.executor} /><Row k="Примечание" v={c.notes} />
+              <Row k="Товар" v={c.goods} /><Row k="Исполнитель" v={c.executor} />{c.seesAll && <Row k="Загрузил" v={c.createdBy?.name ?? 'импорт / Google Таблица'} />}<Row k="Примечание" v={c.notes} />
             </dl>
 
             <section>

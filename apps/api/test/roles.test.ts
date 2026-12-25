@@ -113,7 +113,7 @@ describe('настраиваемые роли: права действуют н�
   });
 
   it('настраиваемая роль «Казначей» реально подтверждает платёж; правило «не подтверждать свой платёж» сохраняется', async () => {
-    const role = (await mkRole(admin, `Казначей ${uniq()}`, ['dashboard.view', 'payments.view', 'payments.create', 'payments.approve', 'contracts.view'])).body;
+    const role = (await mkRole(admin, `Казначей ${uniq()}`, ['dashboard.view', 'payments.view', 'payments.create', 'payments.approve', 'contracts.view', 'contracts.all'])).body;
     const tre = await user(admin, `rl-tre-${uniq()}@example.test`, { customRoleId: role.id });
     const sup = (await post(mgr, '/api/suppliers').send({ name: `RL-SUP-${uniq()}` })).body.id;
     const c = (await post(mgr, '/api/contracts').send({ supplierId: sup, number: `RL-${uniq()}`, amount: '1000', currency: 'USD', openingPaid: '0' })).body.id;
@@ -222,7 +222,7 @@ describe('встроенные роли: настройка прав', () => {
 describe('массовые действия над договорами', () => {
   async function three() {
     const sup = (await post(admin, '/api/suppliers').send({ name: `BULK-${uniq()}` })).body.id;
-    const mk = async () => (await post(admin, '/api/contracts').send({ supplierId: sup, number: `BK-${uniq()}`, amount: '1000', currency: 'USD', openingPaid: '0' })).body.id as string;
+    const mk = async () => (await post(mgr, '/api/contracts').send({ supplierId: sup, number: `BK-${uniq()}`, amount: '1000', currency: 'USD', openingPaid: '0' })).body.id as string;
     return [await mk(), await mk(), await mk()];
   }
   const bulk = (s: S, body: object) => post(s, '/api/contracts/bulk').send(body);
@@ -247,7 +247,7 @@ describe('массовые действия над договорами', () => 
     const viewer = await user(admin, `rl-bv-${uniq()}@example.test`, { role: 'VIEWER' });
     expect((await bulk(viewer, { action: 'archive', ids: [a] })).status).toBe(403);
     // роль с «архивированием», но без «изменения договоров»
-    const role = (await mkRole(admin, `Архивариус ${uniq()}`, ['contracts.view', 'contracts.archive'])).body;
+    const role = (await mkRole(admin, `Архивариус ${uniq()}`, ['contracts.view', 'contracts.all', 'contracts.archive'])).body;
     const arch = await user(admin, `rl-ba-${uniq()}@example.test`, { customRoleId: role.id });
     expect((await bulk(arch, { action: 'executor', ids: [a], executor: 'X' })).status).toBe(403);
     expect((await bulk(arch, { action: 'archive', ids: [a] })).body).toEqual({ updated: 1, skipped: 0 });

@@ -404,6 +404,23 @@ export function parseGoods(text: string): string | null {
   return null;
 }
 
+const normNo = (s: string) => s.toLowerCase().replace(/[\s\-_/]+/g, '');
+/**
+ * Сверка ответа ИИ с тем, что написано в тексте документа (DOCX/PDF с текстом), — цифры из документа точнее:
+ * - сумма: ИИ отдал округлённую («3740400» вместо «3 740 400,02»), а в тексте та же сумма до тийинов — берём из текста;
+ * - номер: ИИ отдал часть номера («П» вместо «П 354») — берём полный из текста.
+ */
+export function checkAgainstText(ai: Extracted, fromText: Extracted): void {
+  if (ai.amount && fromText.amount) {
+    const a = Number(ai.amount), t = Number(fromText.amount);
+    if (a !== t && Number.isFinite(a) && Number.isFinite(t) && Math.abs(a - t) < 1) ai.amount = fromText.amount;
+  }
+  if (!ai.amount && fromText.amount) ai.amount = fromText.amount;
+  const an = ai.contractNumber, tn = fromText.contractNumber;
+  if (an && tn && normNo(tn) !== normNo(an) && normNo(tn).startsWith(normNo(an)) && !/\d/.test(an)) ai.contractNumber = tn;
+  if (!an && tn) ai.contractNumber = tn;
+}
+
 const PROMPT = `Это договор поставки, спецификация или приложение к договору (Узбекистан, текст на русском или узбекском, кириллица или латиница). Наша компания — покупатель (СП ООО «NURA-HIGH-TECHNOLOGIES»).
 Извлеки данные ПОСТАВЩИКА (продавца/исполнителя) и договора. Если поля нет в документе — верни null, ничего не придумывай.
 Правила:
@@ -412,6 +429,7 @@ const PROMPT = `Это договор поставки, спецификация
 - Узбекские слова: «шартнома/shartnoma» = договор, «сотувчи/sotuvchi», «етказиб берувчи», «бажарувчи/bajaruvchi», «ижрочи» = поставщик, «харидор/xaridor», «буюртмачи», «мижоз» = покупатель, «жами/jami» = итого, «шартноманинг умумий миқдори/суммаси/қиймати» = общая сумма договора, «сўм/so'm» = UZS, «шартнома тузиш санаси» = дата договора, «маҳсулот номи» = наименование товара, «СТИР/STIR» = ИНН, «МЧЖ/MChJ» = ООО, «OK/ОК» (оилавий корхона) = семейное предприятие, «XT/ХТ» = частный предприниматель; «(бундан буён "Бажарувчи" деб аталади)» = «далее именуемый Исполнитель» — это поставщик.
 - Слова-роли («ПОСТАВЩИК», «Покупатель», «Сотувчи») — не название организации. Название — то, что в кавычках рядом с формой (ООО/МЧЖ/MChJ…).
 - Название и ИНН (СТИР) поставщика бери из реквизитов поставщика в конце договора («Юридические адреса и реквизиты сторон» → «Исполнитель/Поставщик/Сотувчи» → «Наименование», «ИНН»), не покупателя и не банка. ИНН — 9 цифр, у ИП (ЯТТ) бывает ПИНФЛ из 14 цифр. Поставщик-ИП может быть записан просто ФИО без формы (TESTOV ALI VALIYEVICH).
+- Сумму переписывай точно, как в документе, вместе с тийинами/центами, ничего не округляй: «3 740 400,02» → "3740400.02".
 - Сумма договора — полная (с НДС): «Общая сумма договора», «Шартноманинг умумий суммаси/миқдори», иначе последнее число строки «ИТОГО/Жами». Если сумма написана прописью («Сорок три миллиона восемь тысяч сум 00 тийин») — переведи в число (43008000); «62 тийин» — это копейки (.62), а не сумма. «43 008 000-00» = 43008000.00. Не путай с суммой НДС («в т.ч. НДС»).
 График оплаты — проценты от общей суммы договора по порядку (например предоплата 30 %, затем 70 % после поставки).
 Если график задан суммами, переведи их в проценты от общей суммы.`;
@@ -462,6 +480,7 @@ async function extractInner(cfg: Config, buf: Buffer, kind: FileKind, mime: stri
       if (ownInn && d.supplierInn === ownInn) d.supplierInn = null;
       const req = text ? parseRequisites(text, ownInn) : null;
       if (req) { d.supplierName ??= req.name; d.supplierInn ??= req.inn; }
+      if (text.trim()) checkAgainstText(d, parseContractText(text, ownInn));
       return { data: { ...d, requisites: req, paymentTerms: d.paymentTerms.filter((t) => t.percent > 0 && t.percent <= 100) }, method: 'ai' };
     } catch (e) {
       const msg = e instanceof Anthropic.APIError ? `Claude API: ${e.status ?? ''} ${e.message}` : (e as Error).message;

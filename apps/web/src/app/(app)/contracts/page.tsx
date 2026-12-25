@@ -1,5 +1,6 @@
 'use client';
 import Link from 'next/link';
+import { OwnerSelect, useOwners } from '@/lib/owner-select';
 import { useSearchParams } from 'next/navigation';
 import { Suspense, useCallback, useEffect, useState } from 'react';
 import { ContractPeek } from '@/lib/contract-peek';
@@ -24,6 +25,7 @@ function Contracts() {
   const { can } = useSession();
   const cols = useColumns('contracts', COLS);
   const canArchive = can('contracts.archive'), canManage = can('contracts.manage');
+  const canAssign = canManage && can('contracts.all');   // назначить договор сотруднику — он увидит его у себя
   const bulkAllowed = canArchive || canManage;
   const sp = useSearchParams();
   const [peek, setPeek] = useState<string | null>(null); // открытая краткая панель договора
@@ -35,6 +37,8 @@ function Contracts() {
   useLiveRefresh(() => setTick((t) => t + 1));   // правки других пользователей и из Google Sheets видны сразу
   const sheet = useSheetSummary();
   const [bulkExecutor, setBulkExecutor] = useState('');
+  const [bulkOwner, setBulkOwner] = useState('');
+  const owners = useOwners(canAssign);
   const [busy, setBusy] = useState(false);
   const p = (k: string, d = '') => sp.get(k) ?? d; // фильтры можно задавать ссылкой, например /contracts?state=OPEN&currency=USD
   const [f, setF] = useState({ q: p('q'), supplierId: p('supplierId'), project: p('project'), executor: p('executor'), currency: p('currency'), origin: p('origin'), status: p('status', 'ACTIVE'), state: p('state'), sort: p('sort', 'created'), dir: p('dir', 'desc'), page: 1 });
@@ -51,7 +55,7 @@ function Contracts() {
   }, [query, tick]);
   useEffect(() => { setSel(new Set()); }, [query]); // другая страница или фильтр — выбор сбрасывается
 
-  async function runBulk(action: 'archive' | 'restore' | 'executor' | 'origin' | 'origin-accept', ask?: string, extra?: Record<string, unknown>) {
+  async function runBulk(action: 'archive' | 'restore' | 'executor' | 'origin' | 'origin-accept' | 'owner', ask?: string, extra?: Record<string, unknown>) {
     if (ask && !await confirmDialog(ask)) return;
     setBusy(true); setError(''); setNotice('');
     try {
@@ -66,7 +70,7 @@ function Contracts() {
   return (
     <div className="space-y-4">
       <div className="flex items-center justify-between gap-3 flex-wrap">
-        <div><h1 className="text-xl font-semibold">Договоры</h1><p className="muted">{can('contracts.all') ? 'Реестр договоров снабжения.' : 'Ваши договоры (заведённые вами на сайте или через Telegram) и договоры без исполнителя. Полный реестр — в Google Таблице.'} Суммы по валютам не складываются.</p></div>
+        <div><h1 className="text-xl font-semibold">Договоры</h1><p className="muted">{can('contracts.all') ? 'Реестр договоров снабжения.' : 'Ваши договоры — заведённые вами на сайте или через Telegram. Полный реестр — в Google Таблице.'} Суммы по валютам не складываются.</p></div>
         <div className="flex gap-2 flex-wrap">
           <SheetLinks />
           {can('reports.export') && <ExportLink href={`/contracts/export?${qs({ ...f, page: undefined })}`}>Экспорт в Excel</ExportLink>}
@@ -113,6 +117,11 @@ function Contracts() {
                 <datalist id="bulk-executors">{executors.map((x) => <option key={x} value={x} />)}</datalist>
                 <button className="btn" disabled={busy}>{bulkExecutor.trim() ? 'Назначить' : 'Очистить исполнителя'}</button>
               </form>)}
+            {canAssign && (
+              <form className="flex gap-1.5 items-center" onSubmit={(e) => { e.preventDefault(); const o = owners.find((x) => x.id === bulkOwner); runBulk('owner', o ? `Назначить выбранные договоры (${sel.size}) сотруднику «${o.name}»? Он увидит их у себя на сайте и в боте.` : `Снять назначение с выбранных договоров (${sel.size})? Их увидят только те, кто видит все договоры.`, { ownerId: bulkOwner || null }); }}>
+                <OwnerSelect owners={owners} value={bulkOwner} onChange={setBulkOwner} label="Сотрудник для выбранных" disabled={busy} />
+                <button className="btn" disabled={busy}>{bulkOwner ? 'Назначить менеджеру' : 'Снять назначение'}</button>
+              </form>)}
             {canManage && (
               <span className="flex gap-1.5 items-center flex-wrap" role="group" aria-label="Тип выбранных договоров">
                 <span className="muted">Тип:</span>
@@ -138,7 +147,8 @@ function Contracts() {
                 <div className="min-w-0"><Link className="underline" href={`/contracts/${c.id}`} onClick={(e) => { if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return; e.preventDefault(); setPeek(c.id); }}>{c.number ?? '—'}</Link>{c.status === 'ARCHIVED' && <span className="badge b-mute ml-2">архив</span>}{sheet.byContract[c.id] && <span className="badge b-warn ml-2" title={`Изменено в таблице: ${sheet.byContract[c.id]!.fields.join(', ')}`}>из таблицы</span>}
                   {/* тип и исполнитель — под номером, а не отдельными колонками: таблица помещается без прокрутки вбок */}
                   {((cols.show('origin') && (c.origin || c.originSuggested)) || (cols.show('executor') && c.executor)) && <div className="cell-sub m-hide-sub">
-                    {cols.show('origin') && <OriginBadge c={c} />}{cols.show('executor') && c.executor && <span title="Исполнитель">👤 {c.executor}</span>}</div>}</div></div></td>
+                    {cols.show('origin') && <OriginBadge c={c} />}{cols.show('executor') && c.executor && <span title="Исполнитель">👤 {c.executor}</span>}</div>}
+                  {c.createdBy !== undefined && <div className="cell-sub m-hide-sub" title="Кто завёл договор">⬆ {c.createdBy ? `загрузил: ${c.createdBy.name}` : 'импорт / Google Таблица'}</div>}</div></div></td>
               {cols.show('supplier') && <td className="max-w-52"><Link href={`/suppliers/${c.supplier.id}`}>{c.supplier.name}</Link></td>}{cols.show('project') && <td className="max-w-36 m-hide" title={c.project ?? ''}><div className="cell-clamp">{c.project}</div></td>}
               {(cols.show('amount') || cols.show('paid')) && <td className="num m-hide">{cols.show('amount') && <div className="nowrap">{money(c.amount)}{cols.show('currency') && <span className="cur"> {c.currency}</span>}</div>}{cols.show('paid') && <div className={`nowrap b-ok ${cols.show('amount') ? 'cell-sub' : ''}`} title="Оплачено">{cols.show('amount') ? 'опл. ' : ''}{money(c.openingPaid)}</div>}</td>}
               {cols.show('debt') && <td className="num b-err nowrap">{Number(c.debt) ? <>{money(c.debt)}<span className="cur"> {c.currency}</span></> : '—'}</td>}

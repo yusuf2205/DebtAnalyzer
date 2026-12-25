@@ -298,6 +298,9 @@ describe('M4: сверка с источником (без двойного уч
 
   beforeAll(async () => {
     await importAndCommit(base);
+    // Импортированные договоры закреплены за менеджером (он видит только свои) — он и вносит по ним платежи
+    const mgrId = (await prisma.user.findUniqueOrThrow({ where: { email: 'pmgr@example.test' } })).id;
+    await prisma.contract.updateMany({ where: { number: { startsWith: `RC${sfx}-` } }, data: { createdById: mgrId } });
     // Новые платежи приложения (подтверждены): договор 1 — 300+200, договор 2 — 500, договор 3 — 500
     const c1 = await byNo(N(1)), c2 = await byNo(N(2)), c3 = await byNo(N(3));
     await approved(c1.id, '300'); await approved(c1.id, '200'); await approved(c2.id, '500'); await approved(c3.id, '500');

@@ -292,7 +292,7 @@ describe('M5: план из импорта и ручные правки', () => 
     const c = await prisma.contract.findFirstOrThrow({ where: { number: no } });
     let plans = await prisma.planEntry.findMany({ where: { contractId: c.id }, orderBy: { week: 'asc' } });
     expect(plans.map((p) => [p.month, p.week, p.amount.toFixed(2), p.source])).toEqual([[6, 1, '300.00', 'IMPORT'], [6, 2, '200.00', 'IMPORT']]);
-    expect((await patch(mgr, `/api/calendar/plans/${plans[0].id}`).send({ amount: '350' })).status).toBe(200); // → MANUAL
+    expect((await patch(admin, `/api/calendar/plans/${plans[0].id}`).send({ amount: '350' })).status).toBe(200); // → MANUAL (импортированный договор менеджеру не виден)
     await run(await xlsx(sup, no, 300, 250)); // в таблице W2 изменилась, W1 нет
     plans = await prisma.planEntry.findMany({ where: { contractId: c.id }, orderBy: { week: 'asc' } });
     expect(plans.map((p) => [p.week, p.amount.toFixed(2), p.source])).toEqual([[1, '350.00', 'MANUAL'], [2, '250.00', 'IMPORT']]);

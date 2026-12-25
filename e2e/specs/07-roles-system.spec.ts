@@ -49,7 +49,7 @@ test.describe('Роли и права (интерфейс и сервер)', () 
     const a = await api(m.page);
     for (const u of ['/reconciliation', '/bank/statements', '/reports', '/data-quality', '/imports', '/fx/rates']) expect(await a.status(u), u).toBe(403);
     await m.page.goto('/contracts');
-    await expect(m.page.getByText(/Ваши договоры \(заведённые вами на сайте или через Telegram\) и договоры без исполнителя/)).toBeVisible();
+    await expect(m.page.getByText(/Ваши договоры — заведённые вами на сайте или через Telegram/)).toBeVisible();
     await m.ctx.close();
   });
 

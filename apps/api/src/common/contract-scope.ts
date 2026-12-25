@@ -9,10 +9,11 @@ export const seesAllContracts = (u: ScopeUser) => u.permissions.includes('contra
 
 /**
  * Какие договоры видит пользователь. Без права «Видит все договоры» (менеджер) — только заведённые им самим
- * (на сайте или через Telegram) и договоры без исполнителя. Google Таблица не ограничивается — там все договоры.
+ * (на сайте или через Telegram). Договоры без автора-менеджера (импорт, Google Таблица) видят только те, у кого право есть.
+ * Google Таблица не ограничивается — там все договоры.
  */
 export function contractScope(u: ScopeUser): Prisma.ContractWhereInput {
-  return seesAllContracts(u) ? {} : { OR: [{ createdById: u.id }, { executor: null }, { executor: '' }] };
+  return seesAllContracts(u) ? {} : { createdById: u.id };
 }
 
 /** Условие договора, дополненное ограничением видимости. */

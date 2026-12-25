@@ -68,8 +68,8 @@ export class ContractsController {
   }
 
   /**
-   * Менеджер (видит только свои) ставит исполнителя на «ничей» договор — договор закрепляется за ним,
-   * иначе он сразу пропал бы из его списка (договор с исполнителем виден только тому, за кем закреплён).
+   * Страховка: если пользователь без права «Видит все договоры» ставит исполнителя на чужой договор (сейчас он такой не видит),
+   * договор закрепляется за ним, чтобы не пропасть из его списка.
    */
   private claim(u: AuthUser, c: { createdById: string | null }, executor: string | null | undefined): { createdById?: string } {
     return !seesAllContracts(u) && executor && c.createdById !== u.id ? { createdById: u.id } : {};
@@ -120,10 +120,13 @@ export class ContractsController {
     const q = parse(listQuery, raw);
     const rows = await this.query(q, u);
     const start = (q.page - 1) * q.pageSize;
+    const page = rows.slice(start, start + q.pageSize);
+    // Тем, кто видит все договоры, — кто завёл договор (менеджер на сайте/в Telegram; пусто — импорт или Google Таблица)
+    const authors = seesAllContracts(u) ? new Map((await this.prisma.user.findMany({ where: { id: { in: [...new Set(page.map((r) => r.raw.createdById).filter(Boolean) as string[])] } }, select: { id: true, name: true } })).map((x) => [x.id, x])) : null;
     return {
       total: rows.length, page: q.page, pageSize: q.pageSize, counts: rows.counts,
       totals: summarize(rows.map((r) => ({ currency: r.raw.currency, amount: r.raw.amount, openingPaid: r.raw.openingPaid, newPaid: r.net, planned: r.v.planned }))),
-      items: rows.slice(start, start + q.pageSize).map((r) => r.v),
+      items: page.map((r) => (authors ? { ...r.v, createdBy: r.raw.createdById ? authors.get(r.raw.createdById) ?? null : null } : r.v)),
     };
   }
 
@@ -141,6 +144,14 @@ export class ContractsController {
       { header: 'План', key: 'planned', width: 18, type: 'money' }, { header: 'Исполнитель', key: 'executor', width: 18 }, { header: 'Статус', key: 'status', width: 12 },
     ], rows.map(({ v }) => ({ number: v.number, date: v.contractDate ? new Date(v.contractDate) : null, supplier: v.supplier.name, project: v.project, goods: v.goods, currency: v.currency, amount: v.amount, paid: v.paid, debt: v.debt, overpaid: v.overpaid, planned: v.planned, executor: v.executor, status: v.status === 'ACTIVE' ? 'Активен' : 'Архив' })),
     totals.map((t) => ({ number: 'ИТОГО по валюте', currency: t.currency, amount: t.amount, paid: t.paid, debt: t.debt, overpaid: t.overpaid, planned: t.planned })));
+  }
+
+  /** Кому можно назначить договор: активные сотрудники (для тех, кто видит все договоры). */
+  @Get('owners')
+  @RequirePermission('contracts.all')
+  async owners() {
+    const users = await this.prisma.user.findMany({ where: { isActive: true }, select: { id: true, name: true, role: true, customRole: { select: { name: true } } }, orderBy: { name: 'asc' } });
+    return users.map((x) => ({ id: x.id, name: x.name, role: x.customRole?.name ?? x.role }));
   }
 
   @Get('facets')
@@ -249,13 +260,20 @@ export class ContractsController {
   @RequirePermission('contracts.view')
   async bulk(@CurrentUser() u: AuthUser, @Body() body: unknown, @ClientIp() ip: string | null) {
     const d = parse(z.object({
-      action: z.enum(['archive', 'restore', 'executor', 'origin', 'origin-accept']),
+      action: z.enum(['archive', 'restore', 'executor', 'origin', 'origin-accept', 'owner']),
       ids: z.array(z.string().uuid()).min(1, 'Выберите хотя бы один договор').max(500, 'Не больше 500 договоров за раз'),
       executor: z.string().trim().max(100).nullable().optional(),
       origin: z.enum(['LOCAL', 'FOREIGN']).nullable().optional(),
+      ownerId: z.string().uuid().nullable().optional(),
     }).strict(), body);
     const need = d.action === 'archive' || d.action === 'restore' ? 'contracts.archive' : 'contracts.manage';
     if (!u.permissions.includes(need)) throw new ForbiddenException('Недостаточно прав для этого действия');
+    // Назначить договор сотруднику (он увидит его у себя) — только тем, кто сам видит все договоры
+    if (d.action === 'owner') {
+      if (!seesAllContracts(u)) throw new ForbiddenException('Назначать договоры сотрудникам может только тот, кто видит все договоры');
+      if (d.ownerId === undefined) throw new BadRequestException('Укажите сотрудника (или пустое значение, чтобы снять назначение)');
+      if (d.ownerId && !(await this.prisma.user.count({ where: { id: d.ownerId, isActive: true } }))) throw new BadRequestException('Сотрудник не найден или отключён');
+    }
     if (d.action === 'executor' && d.executor === undefined) throw new BadRequestException('Укажите исполнителя (или пустое значение, чтобы очистить)');
     const ids = [...new Set(d.ids)];
     if (d.action === 'origin' && d.origin === undefined) throw new BadRequestException('Укажите значение: местный, зарубежный или пусто (сбросить)');
@@ -272,6 +290,11 @@ export class ContractsController {
         if (c.origin === next) { skipped++; continue; }
         await this.prisma.contract.update({ where: { id }, data: { origin: next } });
         await this.audit.log({ userId: u.id, userEmail: u.email, action: 'contract.update', entity: 'Contract', entityId: id, before: { origin: c.origin }, after: { origin: next }, meta: { bulk: true, acceptedSuggestion: d.action === 'origin-accept' }, ip });
+      } else if (d.action === 'owner') {
+        const next = d.ownerId ?? null;
+        if (c.createdById === next) { skipped++; continue; }
+        await this.prisma.contract.update({ where: { id }, data: { createdById: next } });
+        await this.audit.log({ userId: u.id, userEmail: u.email, action: 'contract.owner', entity: 'Contract', entityId: id, before: { createdById: c.createdById }, after: { createdById: next }, meta: { bulk: ids.length > 1 }, ip });
       } else if (d.action === 'executor') {
         const next = d.executor ? d.executor : null;
         if (c.status === 'ARCHIVED' || (c.executor ?? null) === next) { skipped++; continue; }
