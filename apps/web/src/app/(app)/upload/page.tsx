@@ -1,0 +1,173 @@
+'use client';
+import Link from 'next/link';
+import { useRef, useState, type ReactNode } from 'react';
+import { confirmDialog } from '@/lib/dialogs';
+import { api, money } from '@/lib/api';
+import { useSession } from '@/lib/session';
+import { CURRENCIES } from '@/lib/ui';
+
+/**
+ * «Загрузить договор» — то же, что отправить файл боту в Telegram, но на сайте: файл читается (номер, дата, поставщик, ИНН,
+ * сумма, график), данные можно поправить, затем договор создаётся в реестре (и появляется в Google Таблице) или файл
+ * прикрепляется к уже существующему договору. Можно бросить сразу несколько файлов — каждый обрабатывается отдельно.
+ */
+type Extracted = {
+  contractNumber: string | null; contractDate: string | null; specNo: string | null; specDate: string | null;
+  supplierName: string | null; supplierInn: string | null; amount: string | null; currency: string | null;
+  orderNo: string | null; goods: string | null; paymentTerms: { percent: number; label: string | null }[];
+};
+type Candidate = { id: string; number: string | null; supplier: string; currency: string; amount: string; sure?: boolean };
+type Read = {
+  extracted: Extracted; method: 'ai' | 'text' | 'none'; warning: string | null; token: string | null; candidates: Candidate[];
+  takenByOther?: boolean; contract: { id: string; number: string | null; supplier: string } | null; mismatch: string[];
+  executor?: { current: string | null; choices: string[] };
+};
+type Fields = { contractNumber: string; contractDate: string; specNo: string; specDate: string; supplierName: string; supplierInn: string; amount: string; currency: string; orderNo: string; goods: string; executor: string };
+type Item = { key: number; name: string; state: 'reading' | 'ready' | 'saving' | 'done' | 'error'; error?: string; read?: Read; f?: Fields; done?: { id: string; number: string | null; supplier: string; created: boolean; mismatch: string[] } };
+
+const ACCEPT = '.pdf,.docx,.jpg,.jpeg,.png';
+/** «3 740 400,02» → «3740400.02» (пробелы, запятая); пусто — null. */
+const normAmount = (s: string) => {
+  const v = s.replace(/[\s\u00a0]/g, '').replace(',', '.');
+  return v === '' ? null : v;
+};
+const toFields = (x: Extracted, exec: string | null): Fields => ({
+  contractNumber: x.contractNumber ?? '', contractDate: x.contractDate ?? '', specNo: x.specNo ?? '', specDate: x.specDate ?? '',
+  supplierName: x.supplierName ?? '', supplierInn: x.supplierInn ?? '', amount: x.amount ?? '', currency: x.currency ?? '',
+  orderNo: x.orderNo ?? '', goods: x.goods ?? '', executor: exec ?? '',
+});
+const missing = (f: Fields) => [!f.contractNumber.trim() && 'номер', !f.supplierName.trim() && 'поставщик', !(Number(normAmount(f.amount)) > 0) && 'сумма', !f.currency && 'валюта'].filter(Boolean) as string[];
+
+export default function UploadPage() {
+  const { can } = useSession();
+  const canCreate = can('contracts.manage');
+  const [items, setItems] = useState<Item[]>([]);
+  const [drag, setDrag] = useState(false);
+  const fileRef = useRef<HTMLInputElement>(null);
+  const seq = useRef(0);
+  const patch = (key: number, p: Partial<Item>) => setItems((xs) => xs.map((x) => (x.key === key ? { ...x, ...p } : x)));
+
+  const readOne = async (file: File) => {
+    const key = ++seq.current;
+    setItems((xs) => [{ key, name: file.name, state: 'reading' }, ...xs]);
+    const fd = new FormData(); fd.append('file', file); fd.append('mode', 'upload');
+    try {
+      const r = await api<Read>('POST', '/memos/read-file', fd);
+      patch(key, { state: 'ready', read: r, f: toFields(r.extracted, r.executor?.current ?? null) });
+    } catch (e) { patch(key, { state: 'error', error: (e as Error).message }); }
+  };
+  const addFiles = async (files: FileList | File[]) => { for (const f of Array.from(files)) await readOne(f); };   // по очереди — как в боте
+
+  const save = async (it: Item, body: { create: true } | { contractId: string }) => {
+    patch(it.key, { state: 'saving', error: undefined });
+    const f = it.f!;
+    try {
+      const fields = 'create' in body ? {
+        contractNumber: f.contractNumber, contractDate: f.contractDate || null, specNo: f.specNo, specDate: f.specDate || null,
+        supplierName: f.supplierName, supplierInn: f.supplierInn.replace(/\s/g, ''), amount: normAmount(f.amount), currency: f.currency || null,
+        orderNo: f.orderNo, goods: f.goods,
+      } : undefined;
+      const r = await api<{ contract: { id: string; number: string | null; supplier: string }; mismatch: string[] }>('POST', '/memos/attach-file', {
+        token: it.read!.token, ...body, ...(fields ? { fields } : {}), ...('create' in body && f.executor.trim() ? { executor: f.executor.trim() } : {}),
+      });
+      patch(it.key, { state: 'done', done: { ...r.contract, created: 'create' in body, mismatch: r.mismatch } });
+    } catch (e) {
+      // файл в системе ждёт 30 минут; если он устарел — загрузите заново
+      patch(it.key, { state: 'ready', error: (e as Error).message });
+    }
+  };
+
+  return (
+    <div className="space-y-4 max-w-5xl">
+      <div>
+        <h1 className="text-xl font-semibold">Загрузить договор</h1>
+        <p className="muted text-sm">То же, что отправить файл боту в Telegram: система прочитает договор или спецификацию (номер, дату, поставщика, ИНН, сумму, график оплаты), вы проверите данные — и договор появится в реестре и в Google Таблице. Если договор уже есть — файл прикрепится к нему.</p>
+      </div>
+
+      <div className={`upload-drop ${drag ? 'is-drag' : ''}`} role="button" tabIndex={0} aria-label="Выбрать файлы для загрузки"
+        onClick={() => fileRef.current?.click()} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); fileRef.current?.click(); } }}
+        onDragOver={(e) => { e.preventDefault(); setDrag(true); }} onDragLeave={() => setDrag(false)}
+        onDrop={(e) => { e.preventDefault(); setDrag(false); if (e.dataTransfer.files?.length) addFiles(e.dataTransfer.files); }}>
+        <input ref={fileRef} type="file" hidden multiple accept={ACCEPT} aria-label="Файлы договоров" onChange={(e) => { if (e.target.files?.length) addFiles(e.target.files); e.target.value = ''; }} />
+        <div className="text-3xl" aria-hidden>📄</div>
+        <div className="font-semibold">Перетащите сюда файлы договоров или нажмите, чтобы выбрать</div>
+        <div className="muted text-sm">PDF, Word (.docx) или фото (JPG, PNG), до 20 МБ. Можно несколько сразу.</div>
+      </div>
+
+      {items.map((it) => <UploadCard key={it.key} it={it} canCreate={canCreate} onChange={(f) => patch(it.key, { f })} onSave={(b) => save(it, b)} onRemove={() => setItems((xs) => xs.filter((x) => x.key !== it.key))} />)}
+    </div>
+  );
+}
+
+function UploadCard({ it, canCreate, onChange, onSave, onRemove }: { it: Item; canCreate: boolean; onChange: (f: Fields) => void; onSave: (b: { create: true } | { contractId: string }) => void; onRemove: () => void }) {
+  const r = it.read, f = it.f;
+  const set = (k: keyof Fields) => (e: { target: { value: string } }) => onChange({ ...f!, [k]: e.target.value });
+  const busy = it.state === 'saving';
+  const head = (
+    <div className="flex justify-between gap-2 items-start">
+      <div className="font-semibold break-all">📎 {it.name}</div>
+      {(it.state === 'done' || it.state === 'error' || it.state === 'ready') && <button className="btn btn-sm btn-ghost" onClick={onRemove} aria-label={`Убрать ${it.name}`}>✕</button>}
+    </div>
+  );
+  if (it.state === 'reading') return <section className="panel p-4 space-y-2">{head}<p className="muted" role="status">Читаю файл… (договор со сканом — до минуты)</p></section>;
+  if (it.state === 'error') return <section className="panel p-4 space-y-2 upload-card-err">{head}<p className="b-err">{it.error}</p></section>;
+  if (it.state === 'done' && it.done) {
+    const d = it.done;
+    return (
+      <section className="panel p-4 space-y-2 upload-card-ok">{head}
+        <p className="b-ok font-semibold">{d.created ? '✅ Договор создан в реестре' : '✅ Файл прикреплён к договору'}: <Link className="underline" href={`/contracts/${d.id}`}>{d.number ?? 'без номера'}</Link> · {d.supplier}</p>
+        {d.created && <p className="muted text-sm">Он появится и в Google Таблице — новой строкой после последнего договора. Файл — в «Документах» договора.</p>}
+        {d.mismatch.map((m) => <p key={m} className="b-warn">⚠ {m}</p>)}
+        <div className="flex gap-2 flex-wrap"><Link className="btn btn-sm" href={`/contracts/${d.id}`}>Открыть договор</Link><Link className="btn btn-sm" href="/memos">Служебная записка на оплату →</Link></div>
+      </section>
+    );
+  }
+  if (!r || !f) return null;
+  const miss = missing(f);
+  const isSpec = !!f.specNo.trim();
+  const sure = r.candidates.filter((c) => c.sure);
+  return (
+    <section className="panel p-4 space-y-3">{head}
+      {r.warning && <p className="b-warn">⚠ {r.warning}</p>}
+      {it.error && <p className="b-err" role="alert">{it.error}</p>}
+      {r.candidates.length > 0 && (
+        <div className="space-y-1.5">
+          <p className={sure.length ? 'font-medium' : 'b-warn'}>{sure.length ? 'Этот договор уже есть в реестре — прикрепите файл к нему:' : `В реестре есть договор с этим номером, но поставщик другой${f.supplierName ? ` (в файле — ${f.supplierName})` : ''}. Если это он — прикрепите файл:`}</p>
+          {r.candidates.map((c) => (
+            <button key={c.id} className="btn w-full justify-between" disabled={busy} onClick={() => onSave({ contractId: c.id })}>
+              <span className="text-left">📎 Прикрепить к №{c.number ?? '—'} · {c.supplier}</span><span className="tabular-nums">{money(c.amount, c.currency)}</span></button>))}
+        </div>)}
+      {r.takenByOther && <p className="b-warn">Договор{f.contractNumber ? ` №${f.contractNumber}` : ''} уже есть в реестре и закреплён за другим сотрудником. Обратитесь к администратору — он может назначить договор вам.</p>}
+
+      <fieldset className="space-y-2" disabled={busy}>
+        <legend className="muted text-sm mb-1">{r.candidates.length ? 'Или создайте новый договор по данным файла (проверьте их):' : 'Данные из файла — проверьте и поправьте, если нужно:'}</legend>
+        <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-2">
+          <L label="Номер договора *"><input className="input w-full" value={f.contractNumber} onChange={set('contractNumber')} /></L>
+          <L label="Дата договора"><input className="input w-full" type="date" value={f.contractDate} onChange={set('contractDate')} /></L>
+          <L label="Спецификация № (если это спецификация)"><input className="input w-full" value={f.specNo} onChange={set('specNo')} placeholder="—" /></L>
+          <L label="Дата спецификации"><input className="input w-full" type="date" value={f.specDate} onChange={set('specDate')} disabled={!isSpec} /></L>
+          <L label="Поставщик *" wide><input className="input w-full" value={f.supplierName} onChange={set('supplierName')} /></L>
+          <L label="ИНН / ПИНФЛ поставщика"><input className="input w-full" inputMode="numeric" value={f.supplierInn} onChange={set('supplierInn')} /></L>
+          <L label="Сумма договора *"><input className="input w-full tabular-nums" inputMode="decimal" value={f.amount} onChange={set('amount')} placeholder="3740400.02" /></L>
+          <L label="Валюта *"><select className="input w-full" value={f.currency} onChange={set('currency')}><option value="">—</option>{CURRENCIES.map((c) => <option key={c}>{c}</option>)}</select></L>
+          <L label="№ заказа / проект"><input className="input w-full" value={f.orderNo} onChange={set('orderNo')} /></L>
+          <L label="Исполнитель (ответственный)"><input className="input w-full" list={`exec-${it.key}`} value={f.executor} onChange={set('executor')} /><datalist id={`exec-${it.key}`}>{(r.executor?.choices ?? []).map((x) => <option key={x} value={x} />)}</datalist></L>
+          <L label="Что поставляется" wide><input className="input w-full" value={f.goods} onChange={set('goods')} /></L>
+        </div>
+        {normAmount(f.amount) && Number(normAmount(f.amount)) > 0 && <p className="text-sm">Сумма: <b className="tabular-nums">{money(normAmount(f.amount)!, f.currency || undefined)}</b></p>}
+        {r.extracted.paymentTerms.length > 0 && <p className="text-sm">График оплаты: {r.extracted.paymentTerms.map((t) => `${Number(t.percent)} %${t.label ? ` ${t.label}` : ''}`).join(' → ')}</p>}
+        {isSpec && <p className="muted text-xs">В реестре запишется как «Спецификация №{f.specNo} … к договору №{f.contractNumber}».</p>}
+      </fieldset>
+      <div className="flex gap-2 items-center flex-wrap">
+        {canCreate && !r.takenByOther && <button className={sure.length ? 'btn' : 'btn btn-primary'} disabled={busy || miss.length > 0}
+          onClick={async () => { if (sure.length && !await confirmDialog('Такой договор уже есть в реестре. Всё равно создать ещё один, отдельный?')) return; onSave({ create: true }); }}>{busy ? 'Сохраняю…' : sure.length ? 'Создать отдельный договор' : '➕ Создать договор'}</button>}
+        {canCreate && !r.takenByOther && miss.length > 0 && <span className="b-warn text-sm">Заполните: {miss.join(', ')}</span>}
+        {!canCreate && <span className="muted text-sm">Создавать договоры может сотрудник с правом «Изменение договоров».</span>}
+      </div>
+    </section>
+  );
+}
+
+function L({ label, wide, children }: { label: string; wide?: boolean; children: ReactNode }) {
+  return <label className={`block space-y-0.5 ${wide ? 'sm:col-span-2' : ''}`}><span className="muted text-xs">{label}</span>{children}</label>;
+}

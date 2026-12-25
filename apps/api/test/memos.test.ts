@@ -114,6 +114,7 @@ describe('служебная записка: расчёт суммы', () => {
       'Итого с НДС: 3 740 400,02 (три миллиона семьсот сорок тысяч четыреста сумов 02 тийин).\n';
     const text = parseContractText(t);
     expect(text).toMatchObject({ contractNumber: 'П 354', contractDate: '2026-12-23', amount: '3740400.02', currency: 'UZS', specNo: '1' });
+    expect(parseContractText('Договор № 5 от 01.12.2026\nИтого с НДС: 1 000,02 (одна тысяча сумов 02 тийин).').currency).toBe('UZS');   // «сумов» — тоже UZS
     const ai = { ...text, contractNumber: 'П', amount: '3740400' };
     checkAgainstText(ai, text);
     expect(ai).toMatchObject({ contractNumber: 'П 354', amount: '3740400.02' });
@@ -1300,6 +1301,35 @@ describe('договор из файла на сайте', () => {
     expect(await prisma.contractDocument.count({ where: { contractId: id, deletedAt: null } })).toBe(1);
     expect((await post(mgr, '/api/memos/attach-file').send({ token: r.body.token, contractId: id })).status).toBe(400);   // повторно
     expect((await post(mgr, '/api/memos/read-file').attach('file', Buffer.from('PK'), 'x.xlsx')).status).toBe(400);
+  });
+});
+
+describe('страница «Загрузить договор» (mode=upload)', () => {
+  it('найденный договор не прикрепляется сам — пользователь выбирает; новый создаётся с правками (сумма до тийинов, исполнитель), файл — в документах', async () => {
+    const num = `UP-${uniq()}`;
+    const id = await contract(num, '100000000', '0', '399000222');
+    const r = await post(mgr, '/api/memos/read-file').field('mode', 'upload').attach('file', await contractDocx(num), 'up.docx');
+    expect(r.status, JSON.stringify(r.body)).toBe(201);
+    expect(r.body).toMatchObject({ contract: null, documentId: null, candidates: [{ id, sure: true }] });
+    expect(r.body.executor).toHaveProperty('choices');
+    expect(await prisma.contractDocument.count({ where: { contractId: id, deletedAt: null } })).toBe(0);
+    const a = await post(mgr, '/api/memos/attach-file').send({ token: r.body.token, contractId: id });
+    expect(a.body).toMatchObject({ contract: { id }, mismatch: [] });
+
+    const n2 = `UP-${uniq()}`;
+    const r2 = await post(mgr, '/api/memos/read-file').field('mode', 'upload').attach('file', await contractDocx(n2, '399000444'), 'new.docx');
+    expect(r2.body).toMatchObject({ candidates: [], extracted: { contractNumber: n2, amount: '100000000', currency: 'UZS' } });
+    const bad = await post(mgr, '/api/memos/attach-file').send({ token: r2.body.token, create: true, fields: { amount: '3 740 400,02' } });
+    expect(bad.status).toBe(400);   // сумма — числом с точкой; токен не израсходован
+    const c = await post(mgr, '/api/memos/attach-file').send({ token: r2.body.token, create: true, executor: 'TESTOV ISPOLNITEL',
+      fields: { amount: '3740400.02', orderNo: 'Завод (тест)', contractDate: '2026-12-23', goods: 'Блоки из пенопласта' } });
+    expect(c.status, JSON.stringify(c.body)).toBe(201);
+    const row = await prisma.contract.findUniqueOrThrow({ where: { id: c.body.contract.id }, include: { documents: true } });
+    expect(row).toMatchObject({ project: 'Завод (тест)', executor: 'TESTOV ISPOLNITEL', goods: 'Блоки из пенопласта', currency: 'UZS', createdById: mgr.id });
+    expect(row.amount.toFixed(2)).toBe('3740400.02');
+    expect(row.number).toContain(n2);
+    expect(row.documents).toHaveLength(1);
+    expect((await get(mgr, '/api/tg/executor')).body.current).toBe('TESTOV ISPOLNITEL');   // запомнил, как в боте
   });
 });
 

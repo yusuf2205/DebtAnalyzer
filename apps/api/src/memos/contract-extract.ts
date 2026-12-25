@@ -84,7 +84,7 @@ export function parseContractText(raw: string, ownInn?: string | null): Extracte
   const found = findAmount(text);
   if (found) out.amount = found.amount;
   const sumAt = found?.at ?? -1;
-  const SUM = /(?:^|[^а-яё])(?:сум|сўм)(?![а-яё])|uzs/;
+  const SUM = /(?:^|[^а-яё])(?:сум(?:ов)?|сўм)(?![а-яё])|uzs/;
   const tail = sumAt >= 0 ? text.slice(sumAt, sumAt + 1800).toLowerCase() : text.toLowerCase();
   out.currency = /долл|usd|\$/.test(tail) ? 'USD' : /евро|eur|€/.test(tail) ? 'EUR' : /рос[а-яё]*\s+руб|rub|₽/.test(tail) ? 'RUB' : SUM.test(tail) ? 'UZS' : null;
   if (!out.currency && out.amount && SUM.test(text.toLowerCase())) out.currency = 'UZS';

@@ -83,7 +83,8 @@ export class MemosController {
   @UseInterceptors(FileInterceptor('file', { limits: { fileSize: 20 * 1024 * 1024, files: 1 } }))
   async readContractFile(@CurrentUser() u: AuthUser, @UploadedFile() file: Express.Multer.File, @Body() body: unknown, @ClientIp() ip: string | null) {
     if (!file) throw new BadRequestException('Файл не передан');
-    const { contractId } = parse(z.object({ contractId: z.string().uuid().optional() }), body ?? {});
+    // mode=upload — страница «Загрузить договор»: ничего не прикрепляем сами, пользователь проверяет данные и решает
+    const { contractId, mode } = parse(z.object({ contractId: z.string().uuid().optional(), mode: z.enum(['memo', 'upload']).optional() }), body ?? {});
     const name = Buffer.from(file.originalname, 'latin1').toString('utf8');
     const r = await this.memos.readContractFile(file.buffer, name);
     const ex = r.data;
@@ -95,7 +96,7 @@ export class MemosController {
     if (!target) {
       const m = await this.memos.matchFileFor({ number: ex.contractNumber, inn: ex.supplierInn, inns: ex.supplierInns, supplierName: ex.supplierName, specNo: ex.specNo, specDate: ex.specDate, date: ex.contractDate }, u);
       candidates = m.hits; hidden = m.hidden;
-      if (candidates.length === 1 && candidates[0]!.sure) target = candidates[0]!.id;
+      if (candidates.length === 1 && candidates[0]!.sure && mode !== 'upload') target = candidates[0]!.id;
     }
     if (target) return { ...common, ...(await this.attach(u, target, r.file, ex, ip)), token: null, candidates: [] };
     return {
@@ -105,6 +106,7 @@ export class MemosController {
       // Договор с таким номером уже есть, но заведён другим сотрудником — не предлагаем завести дубль
       takenByOther: hidden > 0 && !candidates.length,
       canCreate: u.permissions.includes('contracts.manage') && !(hidden > 0 && !candidates.length) && !!(ex.contractNumber && ex.supplierName && ex.amount && ex.currency),
+      ...(mode === 'upload' ? { executor: await this.memos.executorChoices(u.id).then((x) => ({ current: x.remembered, choices: x.list })) } : {}),
     };
   }
 
@@ -112,14 +114,33 @@ export class MemosController {
   @Post('attach-file')
   @RequirePermission('payments.create')
   async attachFile(@CurrentUser() u: AuthUser, @Body() body: unknown, @ClientIp() ip: string | null) {
-    const d = parse(z.object({ token: z.string().min(10).max(64), contractId: z.string().uuid().optional(), create: z.literal(true).optional() }).strict()
+    const iso = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Дата — в формате ГГГГ-ММ-ДД').nullable().optional();
+    const txt = (n: number) => z.string().trim().max(n).transform((v) => v || null).nullable().optional();
+    const d = parse(z.object({
+      token: z.string().min(10).max(64), contractId: z.string().uuid().optional(), create: z.literal(true).optional(),
+      // Правки данных файла перед созданием договора (страница «Загрузить договор»)
+      fields: z.object({
+        contractNumber: txt(100), contractDate: iso, specNo: txt(50), specDate: iso, supplierName: txt(300),
+        supplierInn: z.string().trim().regex(/^(\d{9}|\d{14})?$/, 'ИНН — 9 цифр (ПИНФЛ — 14)').transform((v) => v || null).nullable().optional(),
+        amount: z.string().trim().regex(/^\d{1,18}(\.\d{1,2})?$/, 'Сумма — число, до двух знаков после точки').nullable().optional(),
+        currency: z.enum(['UZS', 'USD', 'EUR', 'RUB']).nullable().optional(), orderNo: txt(300), goods: txt(500),
+      }).strict().optional(),
+      executor: z.string().trim().max(100).optional(),
+    }).strict()
       .refine((x) => !!x.contractId !== !!x.create, 'Выберите договор или создание нового'), body);
     if (d.create && !u.permissions.includes('contracts.manage')) throw new ForbiddenException('Нет права создавать договоры');
     const p = this.memos.takeFile(d.token, u.id);
+    if (d.fields) {
+      const f = Object.fromEntries(Object.entries(d.fields).filter(([, v]) => v !== undefined));
+      p.extracted = { ...p.extracted, ...f };
+      if (f.supplierInn !== undefined) p.extracted.supplierInns = f.supplierInn ? [f.supplierInn as string] : [];
+    }
     if (d.create && (await this.memos.matchFileFor({ number: p.extracted.contractNumber, inn: p.extracted.supplierInn, inns: p.extracted.supplierInns, supplierName: p.extracted.supplierName, specNo: p.extracted.specNo, specDate: p.extracted.specDate, date: p.extracted.contractDate }, u)).hidden) {
       throw new ConflictException('Такой договор уже есть в реестре и закреплён за другим сотрудником — обратитесь к администратору');
     }
-    const contractId = d.create ? (await this.memos.createContractFromExtract(p.extracted, u.id, u.email)).id : d.contractId!;
+    const exec = d.executor?.trim() || null;
+    if (d.create && exec) await this.memos.rememberExecutor(u.id, exec);
+    const contractId = d.create ? (await this.memos.createContractFromExtract(p.extracted, u.id, u.email, null, exec)).id : d.contractId!;
     return this.attach(u, contractId, p.file, p.extracted, ip);
   }
 
