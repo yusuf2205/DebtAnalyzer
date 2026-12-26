@@ -157,7 +157,7 @@ function UploadCard({ it, canCreate, onChange, onSave, onRemove }: { it: Item; c
           <L label="Дата спецификации"><input className="input w-full" type="date" value={f.specDate} onChange={set('specDate')} disabled={!isSpec} /></L>
           <L label="Поставщик *" wide><input className="input w-full" value={f.supplierName} onChange={set('supplierName')} /></L>
           <L label="ИНН / ПИНФЛ поставщика"><input className="input w-full" inputMode="numeric" value={f.supplierInn} onChange={set('supplierInn')} /></L>
-          <L label="Сумма договора *"><input className="input w-full tabular-nums" inputMode="decimal" value={f.amount} onChange={set('amount')} placeholder="3740400.02" /></L>
+          <L label="Сумма договора *"><input className="input w-full tabular-nums" inputMode="decimal" value={f.amount} onChange={set('amount')} placeholder="не найдена в файле — впишите" aria-invalid={!f.amount.trim() || undefined} /></L>
           <L label="Валюта *"><select className="input w-full" value={f.currency} onChange={set('currency')}><option value="">—</option>{CURRENCIES.map((c) => <option key={c}>{c}</option>)}</select></L>
           <L label="№ заказа / проект"><input className="input w-full" value={f.orderNo} onChange={set('orderNo')} /></L>
           <L label="Исполнитель (ответственный)"><input className="input w-full" list={`exec-${it.key}`} value={f.executor} onChange={set('executor')} /><datalist id={`exec-${it.key}`}>{(r.executor?.choices ?? []).map((x) => <option key={x} value={x} />)}</datalist></L>

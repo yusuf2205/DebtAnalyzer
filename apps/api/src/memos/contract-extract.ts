@@ -224,7 +224,22 @@ export function findAmount(text: string): { amount: string; at: number } | null 
   }
   const spec = /общая\s+сумма\s+(?:спецификации|поставки|заказа)[^0-9\n]{0,80}(\d{1,3}(?:[ \u00a0]\d{3})+(?:[.,-]\d{2})?|\d{4,}(?:[.,-]\d{2})?)/i.exec(text);
   if (spec) return { amount: moneyNorm(spec[1]!), at: spec.index };
-  return total;
+  return total ?? wordsLine(text);
+}
+
+/**
+ * Сумма прописью отдельной строкой: «Двенадцать миллионов сорок тысяч сум 00 тийин с НДС.» — так бывает в PDF из ЭДО,
+ * где строки идут вперемешку и «Общая сумма:» оторвана от суммы. Если то же число есть в тексте цифрами (строка «Итого»
+ * таблицы) — берём его, с тийинами.
+ */
+function wordsLine(text: string): { amount: string; at: number } | null {
+  for (const m of text.matchAll(/^[ \t]*(\p{L}[^\n]*?(?:сум|сўм|so'm|сумов)(?!\p{L})[^\n]*)$/gimu)) {
+    const v = wordsToAmount(m[1]!);
+    if (!v || !(Number(v) >= 1000)) continue;
+    const digits = [...text.matchAll(MONEY_RE)].map((d) => moneyNorm(d[0])).find((d) => Number(d) === Number(v));
+    return { amount: digits ?? v, at: m.index! };
+  }
+  return null;
 }
 
 // OK/ОК — оилавий корхона (семейное предприятие), XT/ХТ — хусусий тадбиркор, АТ/AT — акциядорлик тижорат банки/жамияти
@@ -381,7 +396,10 @@ export function parseSpecRow(text: string): string | null {
     const r = specRowAt(text, head.index!);
     if (r) return r;
   }
-  return null;
+  // Заголовок таблицы оторван от строк (PDF из ЭДО — строки вперемешку): строка «1 Ролик 100мм шт 50 70 000,00 …»
+  const row = /(?:^|\n)(?=[ \t]*1[.)]?[ \t]+\p{L}[^\n]*?[ \t](?:шт|штук|кг|тн?|м[23²³]?|пог\.?\s*м|компл|упак|рул|лист|л|дона|қоп)\.?[ \t]+\d[^\n]*\d[.,]\d{2})/u.exec(text);
+  if (!row) return null;
+  return text[row.index] === '\n' ? specRowAt(text, row.index) : specRowAt(`\n${text}`, 0);
 }
 
 function specRowAt(text: string, at: number): string | null {
@@ -395,6 +413,7 @@ function specRowAt(text: string, at: number): string | null {
   // Код каталога («02710003001000000 - Дизел») — уже не название
   // продолжение названия — до единицы, чисел, кода каталога или «-» (пустая графа)
   for (const l of lines.slice(i + 1, i + 5)) { if (UNIT.test(l.trim()) || /^\s*2[.)]?\s/.test(l) || /^\s*\d{8,}/.test(l) || /^\s*[-–—]\s/.test(l)) break; parts.push(l.trim()); }
+  if (/^(?:предмет\s|общие\s+положени|термины)/i.test(parts[0]!.trim())) return null;   // «1. ПРЕДМЕТ ДОГОВОРА» — раздел, а не строка таблицы
   let name = parts.join(' ').split(/\s+[-–—]\s+(?:штук|шт|кг|м|л)|\s+(?:пог\.?\s*м|шт|штук|кг|тн?|м[23²³]?|компл|қоп|дона|литр|тонна|tonna|dona)\.?\s+\d/i)[0]!.replace(/\s+\d[\d\s.,]*$/, '').replace(/\s+/g, ' ').trim();
   if (name.length < 3) return null;
   const rest = lines.slice(i + 1, i + 60);

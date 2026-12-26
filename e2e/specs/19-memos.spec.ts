@@ -44,7 +44,7 @@ test.describe('Меню по разделам и служебные записк
 
     // Ещё один договор (другой поставщик) — строкой в ту же записку
     const s2 = await (await a.post('/suppliers', { name: `E2E-MEMO2 ${uniq()}` })).json();
-    const no2 = `MEMO-${uniq()}`;
+    const no2 = `Спецификация № MEMO-${uniq()} от 22 декабря 2026 г. к Договору №1520 от 13 августа 2025 г.`;   // длинный номер, как у спецификаций
     await a.post('/contracts', { supplierId: s2.id, number: no2, amount: '500000', currency: 'UZS', openingPaid: '0' });
     const memoNo = (await m.page.getByRole('status').locator('b').textContent())!;
     await m.page.getByRole('status').getByRole('button', { name: '➕ Добавить ещё договор' }).click();
@@ -58,6 +58,12 @@ test.describe('Меню по разделам и служебные записк
     const line2 = m.page.getByRole('row').filter({ hasText: no2 });
     await expect(line2).toContainText('2.');
     await expect(line2).toContainText(/500\s000/);
+    // На ноутбуке таблица записок помещается в свою рамку — без выезда вправо и прокрутки вбок
+    await m.page.setViewportSize({ width: 1366, height: 800 });
+    const fit = await m.page.locator('table.memo-tbl').evaluate((t) => ({ t: Math.round(t.getBoundingClientRect().right), p: Math.round(t.closest('.panel')!.getBoundingClientRect().right), w: document.documentElement.scrollWidth, v: window.innerWidth }));
+    expect(fit.t, JSON.stringify(fit)).toBeLessThanOrEqual(fit.p);
+    expect(fit.w, JSON.stringify(fit)).toBeLessThanOrEqual(fit.v);
+    if (process.env.E2E_SHOTS) await m.page.screenshot({ path: `${process.env.E2E_SHOTS}/memos-1366.png`, fullPage: true });
     const href = await row.getByRole('link', { name: 'Печать' }).getAttribute('href');
     const pdf = await m.page.request.get(href!);
     expect(pdf.headers()['content-type']).toBe('application/pdf');

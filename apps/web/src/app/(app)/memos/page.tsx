@@ -297,9 +297,9 @@ export default function MemosPage() {
     try { await api('POST', `/memos/${m.id}/cancel`); load(); } catch (e) { setError((e as Error).message); }
   };
   return (
-    <div className="space-y-4 max-w-5xl">
+    <div className="space-y-4">
       <div className="flex justify-between gap-3 flex-wrap items-start">
-        <div>
+        <div className="max-w-3xl">
           <h1 className="text-xl font-semibold">Служебные записки</h1>
           <p className="muted">Записка на оплату по договору: сумма считается по графику договора или остатку, вместе с запиской создаётся заявка на оплату. Печать — 3 экземпляра на листе A4.</p>
         </div>
@@ -317,36 +317,50 @@ export default function MemosPage() {
       {can('payments.create') && <TelegramPanel />}
       <section className="panel p-4">
         {!items ? <p className="muted">Загрузка…</p> : !items.length ? <p className="muted">Записок пока нет.</p> : (
-          <table className="tbl text-sm">
-            <thead><tr className="text-left muted text-xs"><th className="py-1">№</th><th>Дата</th><th>Договор</th><th>Поставщик</th><th className="text-right">Сумма</th><th>Примечание</th><th>Заявка</th><th /></tr></thead>
+          <table className="tbl tbl-fit memo-tbl">
+            <thead><tr className="text-left muted text-xs"><th className="py-1">№ и дата</th><th>Договор и поставщик</th><th className="text-right">Сумма</th><th>Заявка</th><th /></tr></thead>
             <tbody>{items.map((m) => {
               const [rl, rt] = m.requestStatus ? REQ[m.requestStatus] ?? [m.requestStatus, ''] : ['—', ''];
               const ms = memoState(m);
               return (
                 <Fragment key={m.id}>
                 <tr className={`border-t memo-row ${ms.cls}`} style={{ borderColor: 'var(--border)', opacity: m.status === 'CANCELLED' ? 0.55 : 1 }}>
-                  <td className="py-1.5 font-semibold whitespace-nowrap">{m.number}{m.source === 'BOT' && <span className="muted text-xs" title="Создана в Telegram"> · бот</span>}{ms.badge && <> <span className={`memo-state ${ms.badge[1]}`}>{ms.badge[0]}</span></>}</td>
-                  <td className="whitespace-nowrap">{ruDate(m.memoDate)}</td>
-                  <td><Link className="underline" href={`/contracts/${m.contract.id}`}>{m.contract.number ?? 'договор'}</Link></td>
-                  <td>{m.supplier.name}</td>
-                  <td className="text-right tabular-nums whitespace-nowrap font-semibold">{money(m.amount, m.currency)}</td>
-                  <td>{m.note}{m.status === 'CANCELLED' && <span className="badge b-err ml-1">отменена</span>}</td>
-                  <td><span className={`badge ${rt}`}>{rl}</span><PayNote pay={m.pay} amount={m.amount} currency={m.currency} status={m.requestStatus} /></td>
-                  <td className="whitespace-nowrap text-right">
-                    <a className="btn" style={{ padding: '2px 10px' }} href={`/api/memos/${m.id}/pdf`} target="_blank" rel="noreferrer">Печать</a>{' '}
-                    {m.status === 'ACTIVE' && m.mine && can('payments.create') && <button className="btn" style={{ padding: '2px 10px' }} title="Добавить в эту записку ещё один договор" onClick={() => { setAppendTo({ id: m.id, number: m.number }); setAdding(true); }}>+ Договор</button>}{' '}
-                    {m.status === 'ACTIVE' && can('payments.create') && <button className="btn" style={{ padding: '2px 10px' }} onClick={() => cancel(m)}>Отменить</button>}
+                  <td className="py-1.5 memo-no">
+                    <div className="font-semibold whitespace-nowrap">{m.number}{m.source === 'BOT' && <span className="muted text-xs font-normal" title="Создана в Telegram"> · бот</span>}</div>
+                    <div className="muted text-xs whitespace-nowrap">{ruDate(m.memoDate)}</div>
+                    {ms.badge && <div className="mt-0.5"><span className={`memo-state ${ms.badge[1]}`}>{ms.badge[0]}</span></div>}
+                  </td>
+                  <td><div>
+                    <Link className="underline" href={`/contracts/${m.contract.id}`}>{m.contract.number ?? 'договор'}</Link>
+                    <div className="muted text-xs">{m.supplier.name}</div>
+                  </div></td>
+                  <td className="text-right num"><div>
+                    <div className="tabular-nums whitespace-nowrap font-semibold">{money(m.amount, m.currency)}</div>
+                    {m.note && <div className="muted text-xs">{m.note}</div>}
+                    {m.status === 'CANCELLED' && <span className="badge b-err">отменена</span>}
+                  </div></td>
+                  <td><div><span className={`badge ${rt}`}>{rl}</span><PayNote pay={m.pay} amount={m.amount} currency={m.currency} status={m.requestStatus} /></div></td>
+                  <td className="text-right memo-act">
+                    <div className="memo-btns">
+                      <a className="btn" href={`/api/memos/${m.id}/pdf`} target="_blank" rel="noreferrer">Печать</a>
+                      {m.status === 'ACTIVE' && m.mine && can('payments.create') && <button className="btn" title="Добавить в эту записку ещё один договор" onClick={() => { setAppendTo({ id: m.id, number: m.number }); setAdding(true); }}>+ Договор</button>}
+                      {m.status === 'ACTIVE' && can('payments.create') && <button className="btn" onClick={() => cancel(m)}>Отменить</button>}
+                    </div>
                   </td>
                 </tr>
                 {m.lines.map((l) => { const [ll, lt] = l.requestStatus ? REQ[l.requestStatus] ?? [l.requestStatus, ''] : ['—', ''];
                   return (
                   <tr key={`${m.id}-${l.position}`} className={`memo-row ${ms.cls}`} style={{ opacity: m.status === 'CANCELLED' ? 0.55 : 1 }}>
-                    <td className="py-1 muted text-xs text-right pr-2">{l.position}.</td><td />
-                    <td><Link className="underline" href={`/contracts/${l.contract.id}`}>{l.contract.number ?? 'договор'}</Link></td>
-                    <td>{l.supplier.name}</td>
-                    <td className="text-right tabular-nums whitespace-nowrap font-semibold">{money(l.amount, l.currency)}</td>
-                    <td>{l.note}</td>
-                    <td><span className={`badge ${lt}`}>{ll}</span><PayNote pay={l.pay} amount={l.amount} currency={l.currency} status={l.requestStatus} /></td><td />
+                    <td className="py-1 muted text-xs text-right pr-2">{l.position}.</td>
+                    <td><div>
+                      <Link className="underline" href={`/contracts/${l.contract.id}`}>{l.contract.number ?? 'договор'}</Link>
+                      <div className="muted text-xs">{l.supplier.name}</div>
+                    </div></td>
+                    <td className="text-right num"><div>
+                      <div className="tabular-nums whitespace-nowrap font-semibold">{money(l.amount, l.currency)}</div>
+                      {l.note && <div className="muted text-xs">{l.note}</div>}
+                    </div></td>
+                    <td><div><span className={`badge ${lt}`}>{ll}</span><PayNote pay={l.pay} amount={l.amount} currency={l.currency} status={l.requestStatus} /></div></td><td />
                   </tr>); })}
                 </Fragment>);
             })}</tbody>

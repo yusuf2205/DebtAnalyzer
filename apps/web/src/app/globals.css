@@ -83,6 +83,8 @@ main a:not(.btn):not([class*='nav']):hover { text-decoration: underline; }
 .input:hover:not(:disabled) { border-color: color-mix(in srgb, var(--muted) 45%, var(--border)); }
 .input:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 4px var(--ring); }
 .input:disabled { opacity: .6; background: var(--panel-2); }
+.input[aria-invalid="true"] { border-color: color-mix(in srgb, var(--pending) 70%, var(--border)); background: color-mix(in srgb, var(--pending) 6%, var(--panel)); }
+.input[aria-invalid="true"]::placeholder { color: var(--pending); }
 select.input { padding-right: 28px; }
 
 /* Строка поиска — во всю ширину и заметная: лупа, выделенная рамка, кнопка очистки */
@@ -139,6 +141,13 @@ select.input { padding-right: 28px; }
 .memo-row.memo-bad > td:first-child { box-shadow: inset 4px 0 0 var(--debt); }
 .memo-row.memo-part > td { background: color-mix(in srgb, var(--pending) 8%, transparent); }
 .memo-row.memo-part > td:first-child { box-shadow: inset 4px 0 0 var(--pending); }
+@media (min-width: 768px) {
+  .memo-tbl th:nth-child(1), .memo-tbl td.memo-no { width: 1%; white-space: nowrap; }
+  .memo-tbl td:nth-child(2) { min-width: 220px; }
+  .memo-tbl td.memo-act { width: 1%; min-width: 200px; }
+}
+.memo-btns { display: flex; flex-wrap: wrap; gap: 4px; justify-content: flex-end; max-width: 190px; margin-left: auto; }
+.memo-btns .btn { padding: 2px 10px; white-space: nowrap; overflow-wrap: normal; }
 .memo-state { display: inline-flex; align-items: center; gap: 4px; padding: 1px 8px; border-radius: 999px; font-size: 11.5px; font-weight: 600; white-space: nowrap; }
 .memo-state.ok { background: var(--paid); color: #fff; }
 .memo-state.bad { background: var(--debt); color: #fff; }
