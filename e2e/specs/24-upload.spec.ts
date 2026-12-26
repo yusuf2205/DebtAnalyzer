@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test';
 import JSZip from 'jszip';
-import { api, loginAs } from '../helpers';
+import { answerDialogs, api, loginAs } from '../helpers';
 
 async function specDocx(number: string) {
   const zip = new JSZip();
@@ -8,6 +8,14 @@ async function specDocx(number: string) {
   zip.file('word/document.xml', `<w:document><w:body>${p('ПРИЛОЖЕНИЕ № 1.')}${p(`к Договору поставки № ${number} от «23» декабря 2026 г.`)}${p('СПЕЦИФИКАЦИЯ ТОВАРА, подлежащего поставке:')}` +
     `${p('1')}${p('Блоки из пенопласта')}${p('3 740 400,02')}${p('Итого с НДС: 3 740 400,02 (три миллиона семьсот сорок тысяч четыреста сумов 02 тийин).')}` +
     `${p('ПОСТАВЩИК: ООО "E2E UPLOAD" ИНН 399000555')}</w:body></w:document>`);
+  return zip.generateAsync({ type: 'nodebuffer' });
+}
+
+async function amendDocx(number: string) {
+  const zip = new JSZip();
+  const p = (t: string) => `<w:p><w:r><w:t>${t}</w:t></w:r></w:p>`;
+  zip.file('word/document.xml', `<w:document><w:body>${p('ДОПОЛНИТЕЛЬНОЕ СОГЛАШЕНИЕ № 1 от 25.12.2026')}${p(`к Спецификации № 1 к Договору поставки № ${number} от 23.12.2026`)}` +
+    `${p('1. Общая сумма спецификации составляет 4 000 000,00 (четыре миллиона) сум с НДС.')}${p('ПОСТАВЩИК: ООО "E2E UPLOAD" ИНН 399000555')}</w:body></w:document>`);
   return zip.generateAsync({ type: 'nodebuffer' });
 }
 
@@ -43,6 +51,35 @@ test.describe('Загрузить договор (как в Telegram, но на 
     await expect(page.getByText('Этот договор уже есть в реестре — прикрепите файл к нему:')).toBeVisible();
     await page.getByRole('button', { name: /📎 Прикрепить к №/ }).click();
     await expect(page.getByText('✅ Файл прикреплён к договору')).toBeVisible();
+
+    // доп. соглашение к этой спецификации: договор не создаётся, сумма меняется сразу
+    await page.getByLabel('Файлы договоров').setInputFiles({ name: 'доп1.docx', mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', buffer: await amendDocx(no) });
+    const card = page.getByRole('region', { name: 'Доп. соглашение' });
+    await expect(card.getByText(/📑 Доп\. соглашение №1 от 25\.12\.2026 к спецификации №1/)).toBeVisible();
+    await expect(card.getByLabel('Новая сумма по соглашению')).toHaveValue('4000000.00');
+    await expect(card.getByRole('button', { name: /Создать/ })).toHaveCount(0);
+    await card.getByRole('button', { name: /✅ Изменить сумму на 4\s000\s000/ }).click();
+    await expect(page.getByText(/✅ Доп\. соглашение добавлено — сумма договора изменена: 3\s740\s400,02.* → 4\s000\s000/)).toBeVisible();
+    expect((await a.get(`/contracts?q=${encodeURIComponent(no)}`)).items[0].amount).toBe('4000000.00');
+
+    // в карточке — цепочка; ещё одно соглашение вручную (−500 000) и отмена последнего
+    await link.first().click();
+    const block = page.getByRole('region', { name: 'Доп. соглашения' });
+    await expect(block.getByRole('heading', { name: 'Доп. соглашения (1)' })).toBeVisible();
+    await expect(block.getByText(/Исходная сумма\s*3\s740\s400,02/)).toBeVisible();
+    await expect(block.getByRole('link', { name: /📎 доп1\.docx/ })).toBeVisible();
+    await block.getByRole('button', { name: '＋ Доп. соглашение' }).click();
+    await block.getByLabel('№ соглашения').fill('2');
+    await block.getByLabel('Что меняется').selectOption('delta');
+    await block.getByLabel('Сумма доп. соглашения').fill('-500000');
+    await expect(block.getByText(/Сумма: 4\s000\s000,00.*→ 3\s500\s000,00/)).toBeVisible();
+    await block.getByRole('button', { name: /Сохранить — сумма изменится сразу/ }).click();
+    await expect(block.getByRole('heading', { name: 'Доп. соглашения (2)' })).toBeVisible();
+    expect((await a.get(`/contracts?q=${encodeURIComponent(no)}`)).items[0].amount).toBe('3500000.00');
+    await answerDialogs(page, undefined, { once: true });
+    await block.getByRole('button', { name: 'Отменить' }).click();
+    await expect(block.getByRole('heading', { name: 'Доп. соглашения (1)' })).toBeVisible();
+    expect((await a.get(`/contracts?q=${encodeURIComponent(no)}`)).items[0].amount).toBe('4000000.00');
     await m.ctx.close();
   });
 });

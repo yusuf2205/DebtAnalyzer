@@ -27,6 +27,9 @@ export interface LiveReport {
  * не затираются; и «эхо» собственных записей приложения не считается чужим изменением. Каждое изменение пишется в журнал
  * SheetChange (подсветка для тех, у кого есть право sheets.changes) и в аудит.
  */
+/** Номер договора без разницы в пробелах и переносах строк (в ячейке номер мог быть перенесён на вторую строку) */
+const ws = (v: string | null | undefined) => (v ?? '').replace(/\s+/g, ' ').trim();
+
 @Injectable()
 export class LiveSyncService {
   private log = new Logger('LiveSync');
@@ -84,7 +87,8 @@ export class LiveSyncService {
         if (!sup) continue;
         const hit = candidates.find((c) => !usedIds.has(c.id) && c.supplierId === sup && (
           (c.sourceBatchId !== null && c.sourceRow === r.rowNumber && sameTable(c.sourceBatchId)) ||                                                         // строку переименовали (номер/товар): прежний ключ договора среди строк таблицы уже не найден
-          (c.sourceBatchId === null && c.number === r.contractNoRaw && sameMoney(c.amount.toString(), r.amount) && c.currency === r.currency)  // договор создан в приложении и записан в таблицу
+          // договор создан в приложении и записан в таблицу: та же строка и номер (сумму потом могли поменять) или номер, сумма и валюта
+          (c.sourceBatchId === null && ws(c.number) === ws(r.contractNoRaw) && ((c.sourceRow !== null && c.sourceRow === r.rowNumber) || (sameMoney(c.amount.toString(), r.amount) && c.currency === r.currency)))
         ));
         if (!hit) continue;
         usedIds.add(hit.id);

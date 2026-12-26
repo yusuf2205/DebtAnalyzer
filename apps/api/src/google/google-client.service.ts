@@ -186,4 +186,22 @@ export class GoogleClient {
     if (res.status === 401 || res.status === 403) throw new GoogleAccessError('Нет права записи в таблицу: подключите Google-аккаунт с разрешением на запись.');
     if (!res.ok) throw new UnprocessableEntityException(`Google Sheets API не принял оформление (ошибка ${res.status})`);
   }
+  /** Цвет фона ячеек одной колонки (строки from..to): для сверки окраски строк с оплатой. null — без заливки. */
+  async columnColors(id: string, accessToken: string, sheetName: string, col: string, from: number, to: number): Promise<Map<number, { red: number; green: number; blue: number } | null>> {
+    const range = `'${sheetName.replace(/'/g, "''")}'!${col}${from}:${col}${to}`;
+    const url = `${this.cfg().google.apiBase}/v4/spreadsheets/${id}?includeGridData=true&ranges=${encodeURIComponent(range)}&fields=${encodeURIComponent('sheets(data(startRow,rowData(values(userEnteredFormat.backgroundColor))))')}`;
+    const res = await fetch(url, { headers: { authorization: `Bearer ${accessToken}` }, signal: AbortSignal.timeout(30_000) });
+    if (!res.ok) throw new UnprocessableEntityException(`Google Sheets API: цвета строк не прочитаны (ошибка ${res.status})`);
+    const j = (await res.json()) as { sheets?: { data?: { startRow?: number; rowData?: { values?: { userEnteredFormat?: { backgroundColor?: { red?: number; green?: number; blue?: number } } }[] }[] }[] }[] };
+    const out = new Map<number, { red: number; green: number; blue: number } | null>();
+    const data = j.sheets?.[0]?.data?.[0];
+    const start = (data?.startRow ?? from - 1) + 1;
+    for (let i = from; i <= to; i++) {
+      const bg = data?.rowData?.[i - start]?.values?.[0]?.userEnteredFormat?.backgroundColor;
+      // белый и «нет заливки» — одно и то же; в ответе Google отсутствующий канал = 0
+      const c = bg ? { red: bg.red ?? 0, green: bg.green ?? 0, blue: bg.blue ?? 0 } : null;
+      out.set(i, c && !(c.red > 0.99 && c.green > 0.99 && c.blue > 0.99) ? c : null);
+    }
+    return out;
+  }
 }

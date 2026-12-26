@@ -17,6 +17,9 @@ export const ExtractedSchema = z.object({
   goods: z.string().nullable().describe('Кратко: что поставляется (до 100 символов)'),
   specNo: z.string().nullable().describe('Если документ — спецификация или приложение к договору: номер спецификации/приложения (например «30»), иначе null'),
   specDate: z.string().nullable().describe('Дата спецификации/приложения в формате YYYY-MM-DD, если указана; иначе null'),
+  amendmentNo: z.string().nullable().describe('Если документ — дополнительное соглашение (доп. соглашение, қўшимча келишув): его номер (например «2»; без номера — «б/н»), иначе null'),
+  amendmentDate: z.string().nullable().describe('Дата дополнительного соглашения в формате YYYY-MM-DD, если указана; иначе null'),
+  amountDelta: z.string().nullable().describe('Только для доп. соглашения, где указано лишь изменение суммы («увеличить на 20 000 000»): изменение числом со знаком, например "20000000.00" или "-5000000.00"; иначе null'),
   paymentTerms: z.array(z.object({
     percent: z.number().describe('Процент от суммы договора для этого этапа'),
     label: z.string().nullable().describe('Кратко: когда платится этап, например «предоплата», «после поставки»'),
@@ -28,7 +31,7 @@ export type Extracted = z.infer<typeof ExtractedSchema> & { supplierInns?: strin
 export interface ExtractResult { data: Extracted; method: 'ai' | 'text' | 'none'; warning?: string; /** номер взят из имени файла */ fromFilename?: boolean }
 
 export type FileKind = 'pdf' | 'docx' | 'image';
-export const EMPTY: Extracted = { contractNumber: null, contractDate: null, supplierName: null, supplierInn: null, amount: null, currency: null, orderNo: null, goods: null, specNo: null, specDate: null, paymentTerms: [] };
+export const EMPTY: Extracted = { contractNumber: null, contractDate: null, supplierName: null, supplierInn: null, amount: null, currency: null, orderNo: null, goods: null, specNo: null, specDate: null, amendmentNo: null, amendmentDate: null, amountDelta: null, paymentTerms: [] };
 
 // unpdf распространяется только как ES-модуль; tsc (commonjs) превратил бы import() в require — вызываем нативный import.
 const esmImport = new Function('s', 'return import(s)') as <T>(s: string) => Promise<T>;
@@ -106,7 +109,42 @@ export function parseContractText(raw: string, ownInn?: string | null): Extracte
   out.goods = parseGoods(text);
   const sp = docSpec(text);
   if (sp) { out.specNo = sp.no; out.specDate = sp.date; }
+  const am = docAmendment(text);
+  if (am) {
+    out.amendmentNo = am.no; out.amendmentDate = am.date; out.amountDelta = am.delta;
+    if (am.delta && out.amount && Number(out.amount) === Math.abs(Number(am.delta))) out.amount = null;   // это изменение, а не новая сумма
+  }
   return out;
+}
+
+const RU_MONTHS = ['январ', 'феврал', 'март', 'апрел', 'ма', 'июн', 'июл', 'август', 'сентябр', 'октябр', 'ноябр', 'декабр'];
+/**
+ * Документ — дополнительное соглашение: заголовок «ДОПОЛНИТЕЛЬНОЕ СОГЛАШЕНИЕ № 2 от 10.01.2027 к Договору № 1520»
+ * (узб.: «Қўшимча келишув», «Qo'shimcha kelishuv») в начале текста. Номер, дата и — если сумма только меняется
+ * («увеличить сумму на 20 000 000») — изменение со знаком. Упоминание в тексте договора («изменения оформляются доп. соглашением») не считается.
+ */
+export function docAmendment(text: string): { no: string; date: string | null; delta: string | null } | null {
+  const head = text.slice(0, 600);
+  const m = /(?:дополнительн(?:ое|ого)\s+соглашени[еяю]|доп\.?\s*соглашени[еяю]|қўшимча\s+келишув|qo['ʻ’‘ʼ`]?shimcha\s+kelishuv)[ \t]*(?:№[ \t]*([0-9A-Za-zА-Яа-яЁё][0-9A-Za-zА-Яа-яЁё\-/]{0,14}))?([^\n]{0,80})/i.exec(head);
+  if (!m) return null;
+  // перед заголовком — не больше пары коротких строк (город, дата), иначе это фраза внутри договора
+  if (head.slice(0, m.index).split('\n').filter((l) => l.trim()).length > 3) return null;
+  let date: string | null = null;
+  const tail = m[2] ?? '';
+  const d = /(?:от|dan)?\s*(\d{1,2})[./](\d{1,2})[./](\d{4})/i.exec(tail.split(/\s+к\s+|\s+ga\s+/i)[0]!);
+  if (d) date = `${d[3]}-${d[2]!.padStart(2, '0')}-${d[1]!.padStart(2, '0')}`;
+  else {
+    const w = /(?:от\s*)?[«"]?(\d{1,2})[»"]?\s+(январ|феврал|март|апрел|ма[яй]|июн|июл|август|сентябр|октябр|ноябр|декабр)[а-яё]*\s+(\d{4})/i.exec(tail.split(/\s+к\s+/i)[0]!);
+    const mi = w ? RU_MONTHS.findIndex((k) => w[2]!.toLowerCase().startsWith(k)) : -1;
+    if (w && mi >= 0) date = `${w[3]}-${String(mi + 1).padStart(2, '0')}-${w[1]!.padStart(2, '0')}`;
+  }
+  let delta: string | null = null;
+  const ch = /(увелич|уменьш)[а-яё]*[^.\n]{0,80}?\s+на\s+(\d{1,3}(?:[ \u00a0]\d{3})+(?:[.,-]\d{2}(?!\d))?|\d{4,}(?:[.,-]\d{2}(?!\d))?)/i.exec(text);
+  if (ch && /сумм|стоимост|цен/i.test(ch[0])) {
+    const v = Number(ch[2]!.replace(/[ \u00a0]/g, '').replace(/[,-](\d{2})$/, '.$1'));
+    if (Number.isFinite(v) && v > 0) delta = `${/уменьш/i.test(ch[1]!) ? '-' : ''}${v.toFixed(2)}`;
+  }
+  return { no: m[1] ?? 'б/н', date, delta };
 }
 
 // ───────── Сумма договора ─────────
@@ -415,7 +453,10 @@ export function checkAgainstText(ai: Extracted, fromText: Extracted): void {
     const a = Number(ai.amount), t = Number(fromText.amount);
     if (a !== t && Number.isFinite(a) && Number.isFinite(t) && Math.abs(a - t) < 1) ai.amount = fromText.amount;
   }
-  if (!ai.amount && fromText.amount) ai.amount = fromText.amount;
+  if (!ai.amount && fromText.amount && !(ai.amountDelta ?? fromText.amountDelta)) ai.amount = fromText.amount;
+  // доп. соглашение, найденное по заголовку текста
+  if (fromText.amendmentNo && !ai.amendmentNo) { ai.amendmentNo = fromText.amendmentNo; ai.amendmentDate ??= fromText.amendmentDate; }
+  if (ai.amendmentNo && !ai.amountDelta && fromText.amountDelta && !ai.amount) ai.amountDelta = fromText.amountDelta;
   const an = ai.contractNumber, tn = fromText.contractNumber;
   if (an && tn && normNo(tn) !== normNo(an) && normNo(tn).startsWith(normNo(an)) && !/\d/.test(an)) ai.contractNumber = tn;
   if (!an && tn) ai.contractNumber = tn;
@@ -431,6 +472,7 @@ const PROMPT = `Это договор поставки, спецификация
 - Название и ИНН (СТИР) поставщика бери из реквизитов поставщика в конце договора («Юридические адреса и реквизиты сторон» → «Исполнитель/Поставщик/Сотувчи» → «Наименование», «ИНН»), не покупателя и не банка. ИНН — 9 цифр, у ИП (ЯТТ) бывает ПИНФЛ из 14 цифр. Поставщик-ИП может быть записан просто ФИО без формы (TESTOV ALI VALIYEVICH).
 - Сумму переписывай точно, как в документе, вместе с тийинами/центами, ничего не округляй: «3 740 400,02» → "3740400.02".
 - Сумма договора — полная (с НДС): «Общая сумма договора», «Шартноманинг умумий суммаси/миқдори», иначе последнее число строки «ИТОГО/Жами». Если сумма написана прописью («Сорок три миллиона восемь тысяч сум 00 тийин») — переведи в число (43008000); «62 тийин» — это копейки (.62), а не сумма. «43 008 000-00» = 43008000.00. Не путай с суммой НДС («в т.ч. НДС»).
+- Если это ДОПОЛНИТЕЛЬНОЕ СОГЛАШЕНИЕ (доп. соглашение, «Қўшимча келишув», «Qo'shimcha kelishuv») к договору или спецификации: его номер и дата — в amendmentNo/amendmentDate; в contractNumber/contractDate — номер и дата ДОГОВОРА; если соглашение к спецификации — номер и дата спецификации в specNo/specDate. В amount — НОВАЯ общая сумма договора/спецификации после соглашения (если она указана); если указано только изменение («увеличить на 20 000 000», «уменьшить на 5 000 000») — amount = null, а изменение со знаком — в amountDelta. Для обычного договора и спецификации amendmentNo, amendmentDate и amountDelta = null.
 График оплаты — проценты от общей суммы договора по порядку (например предоплата 30 %, затем 70 % после поставки).
 Если график задан суммами, переведи их в проценты от общей суммы.`;
 
@@ -447,7 +489,7 @@ export async function extractContract(cfg: Config, buf: Buffer, kind: FileKind, 
     else if (!r.data.contractDate && f.date && r.data.contractNumber && f.number && f.number === r.data.contractNumber) r.data.contractDate = f.date;
   }
   // Спецификация без даты в тексте: «Произвольный_документ_30_от_11_12_2026.pdf» — дата спецификации №30 из имени файла
-  r.data.specNo ??= null; r.data.specDate ??= null;
+  r.data.specNo ??= null; r.data.specDate ??= null; r.data.amendmentNo ??= null; r.data.amendmentDate ??= null; r.data.amountDelta ??= null;
   if (filename && r.data.specNo && !r.data.specDate) {
     const f = parseFilename(filename);
     if (f.date && f.number && f.number.toLowerCase() === r.data.specNo.toLowerCase()) r.data.specDate = f.date;

@@ -15,6 +15,7 @@ import { CURRENCIES } from '@pf/shared';
 import { DOC_TYPES } from '../common/documents';
 import { DriveDocsService } from '../system/drive-docs.service';
 import { MemosService } from '../memos/memos.service';
+import { AmendmentsService } from './amendments.service';
 import { AuditService } from '../audit/audit.service';
 import { ClientIp, CurrentUser, RequirePermission } from '../auth/decorators';
 import type { AuthUser } from '../common/types';
@@ -59,7 +60,7 @@ type ContractWithRels = Prisma.ContractGetPayload<{ include: { supplier: { selec
 
 @Controller('contracts')
 export class ContractsController {
-  constructor(private prisma: PrismaService, private audit: AuditService, private driveDocs: DriveDocsService, private memos: MemosService, private analytics: AnalyticsService) {}
+  constructor(private prisma: PrismaService, private audit: AuditService, private driveDocs: DriveDocsService, private memos: MemosService, private analytics: AnalyticsService, private amendments: AmendmentsService) {}
 
   /** Происхождение: подтверждённое значение и предложение системы (признак — в shared/origin.ts). */
   private originInfo(c: { origin: 'LOCAL' | 'FOREIGN' | null; currency: string; supplier: { name: string; taxId?: string | null } }) {
@@ -434,5 +435,34 @@ export class ContractsController {
     await this.prisma.contractDocument.update({ where: { id: docId }, data: { deletedAt: new Date(), deletedById: u.id } });
     await this.audit.log({ userId: u.id, userEmail: u.email, action: 'contract.document_remove', entity: 'Contract', entityId: id, before: { documentId: docId, filename: doc.filename, sha256: doc.sha256 }, ip });
     return { ok: true };
+  }
+  /** Доп. соглашения договора (и спецификации): цепочка изменений суммы. */
+  @Get(':id/amendments')
+  @RequirePermission('contracts.view')
+  async listAmendments(@CurrentUser() u: AuthUser, @Param('id', ParseUUIDPipe) id: string) {
+    await assertContractVisible(this.prisma, u, id);
+    return { items: await this.amendments.list(id) };
+  }
+
+  /** Добавить доп. соглашение: новая сумма (или изменение +/−) вступает в силу сразу. */
+  @Post(':id/amendments')
+  @RequirePermission('contracts.manage')
+  async addAmendment(@CurrentUser() u: AuthUser, @Param('id', ParseUUIDPipe) id: string, @Body() body: unknown, @ClientIp() ip: string | null) {
+    const d = parse(z.object({
+      number: z.string().trim().max(100).nullable().optional(), date: dateStr.nullable().optional(),
+      amount: money2.nullable().optional(), delta: z.string().regex(/^[+-]?\d{1,20}(\.\d{1,2})?$/, 'Изменение суммы: число со знаком + или −').nullable().optional(),
+      note: z.string().trim().max(1000).nullable().optional(), documentId: z.string().uuid().nullable().optional(),
+      paymentTerms: z.array(z.object({ percent: z.number().positive().max(100), label: z.string().trim().max(200).nullable() })).max(20).nullable().optional(),
+      confirmOverpaid: z.boolean().optional(),
+    }).strict(), body);
+    await assertContractVisible(this.prisma, u, id);
+    return this.amendments.add(id, d, u, ip);
+  }
+
+  @Delete(':id/amendments/:aid')
+  @RequirePermission('contracts.manage')
+  async cancelAmendment(@CurrentUser() u: AuthUser, @Param('id', ParseUUIDPipe) id: string, @Param('aid', ParseUUIDPipe) aid: string, @ClientIp() ip: string | null) {
+    await assertContractVisible(this.prisma, u, id);
+    return this.amendments.cancel(id, aid, u, ip);
   }
 }

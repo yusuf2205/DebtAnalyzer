@@ -196,6 +196,7 @@ model Contract {
   requests      PaymentRequest[]
   memos         PaymentMemo[]
   memoLines     PaymentMemoLine[]
+  amendments    ContractAmendment[]
   /// График оплаты из файла договора: [{ percent, label }] (заполняется при разборе договора ботом/в приложении)
   paymentTerms  Json?
 
@@ -204,6 +205,28 @@ model Contract {
   @@index([project])
   @@index([origin])
   @@index([createdById])
+}
+
+/// Доп. соглашение к договору или спецификации: меняет сумму (сразу). Сумма договора = последняя amountAfter; цепочка видна в карточке.
+model ContractAmendment {
+  id            String    @id @default(uuid())
+  contractId    String
+  contract      Contract  @relation(fields: [contractId], references: [id], onDelete: Cascade)
+  /// Номер и дата доп. соглашения (как в документе)
+  number        String?
+  date          DateTime? @db.Date
+  amountBefore  Decimal   @db.Decimal(24, 2)
+  amountAfter   Decimal   @db.Decimal(24, 2)
+  note          String?
+  /// Файл соглашения в «Документах» договора
+  documentId    String?
+  createdById   String?
+  createdAt     DateTime  @default(now())
+  /// Отменено (сумма возвращена к amountBefore)
+  cancelledAt   DateTime?
+  cancelledById String?
+
+  @@index([contractId])
 }
 
 /// Плановые платежи. Никогда не участвуют в расчёте задолженности.

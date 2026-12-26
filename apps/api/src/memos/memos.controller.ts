@@ -1,4 +1,5 @@
 import { requestCoverage } from '../common/request-coverage';
+import { AmendmentsService } from '../contracts/amendments.service';
 import { BadRequestException, ConflictException, Body, Controller, Delete, ForbiddenException, Get, HttpCode, NotFoundException, Param, ParseUUIDPipe, Post, Put, Query, Res, StreamableFile, UploadedFile, UseInterceptors } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { readFile } from 'node:fs/promises';
@@ -31,7 +32,7 @@ const pdfHeaders = (res: Response, filename: string, inline: boolean) => {
  */
 @Controller('memos')
 export class MemosController {
-  constructor(private prisma: PrismaService, private memos: MemosService, private bot: DocBotService, private audit: AuditService) {}
+  constructor(private prisma: PrismaService, private memos: MemosService, private bot: DocBotService, private audit: AuditService, private amendments: AmendmentsService) {}
 
   @Get()
   @RequirePermission('payments.view')
@@ -108,7 +109,8 @@ export class MemosController {
       candidates: candidates.map((c) => ({ id: c.id, number: c.number, supplier: c.supplier.name, currency: c.currency, amount: c.amount.toFixed(2), sure: c.sure })),
       // Договор с таким номером уже есть, но заведён другим сотрудником — не предлагаем завести дубль
       takenByOther: hidden > 0 && !candidates.length,
-      canCreate: u.permissions.includes('contracts.manage') && !(hidden > 0 && !candidates.length) && !!(ex.contractNumber && ex.supplierName && ex.amount && ex.currency),
+      // доп. соглашение — не новый договор: его добавляют к найденному договору
+      canCreate: u.permissions.includes('contracts.manage') && !ex.amendmentNo && !(hidden > 0 && !candidates.length) && !!(ex.contractNumber && ex.supplierName && ex.amount && ex.currency),
       ...(mode === 'upload' ? { executor: await this.memos.executorChoices(u.id).then((x) => ({ current: x.remembered, choices: x.list })) } : {}),
     };
   }
@@ -129,9 +131,23 @@ export class MemosController {
         currency: z.enum(['UZS', 'USD', 'EUR', 'RUB']).nullable().optional(), orderNo: txt(300), goods: txt(500),
       }).strict().optional(),
       executor: z.string().trim().max(100).optional(),
+      // Файл — доп. соглашение к выбранному договору: новая сумма (или изменение) вступает в силу сразу
+      amendment: z.object({
+        number: txt(100), date: iso,
+        amount: z.string().trim().regex(/^\d{1,18}(\.\d{1,2})?$/, 'Новая сумма — число, до двух знаков после точки').nullable().optional(),
+        delta: z.string().trim().regex(/^[+-]?\d{1,18}(\.\d{1,2})?$/, 'Изменение суммы — число со знаком').nullable().optional(),
+        confirmOverpaid: z.boolean().optional(),
+      }).strict().optional(),
     }).strict()
+      .refine((x) => !x.amendment || !!x.contractId, 'Доп. соглашение добавляется к выбранному договору')
       .refine((x) => !!x.contractId !== !!x.create, 'Выберите договор или создание нового'), body);
     if (d.create && !u.permissions.includes('contracts.manage')) throw new ForbiddenException('Нет права создавать договоры');
+    if (d.amendment) {
+      // проверка до того, как файл взят из ожидания: при ошибке (сумма, переплата) можно исправить и повторить
+      if (!u.permissions.includes('contracts.manage')) throw new ForbiddenException('Нет права менять сумму договора');
+      await assertContractVisible(this.prisma, u, d.contractId);
+      await this.amendments.validate(d.contractId!, d.amendment);
+    }
     const p = this.memos.takeFile(d.token, u.id);
     if (d.fields) {
       const f = Object.fromEntries(Object.entries(d.fields).filter(([, v]) => v !== undefined));
@@ -144,6 +160,11 @@ export class MemosController {
     const exec = d.executor?.trim() || null;
     if (d.create && exec) await this.memos.rememberExecutor(u.id, exec);
     const contractId = d.create ? (await this.memos.createContractFromExtract(p.extracted, u.id, u.email, null, exec)).id : d.contractId!;
+    if (d.amendment) {
+      const r = await this.attach(u, contractId, p.file, { ...p.extracted, paymentTerms: [] }, ip);   // график соглашения заменяет прежний — через само соглашение
+      const a = await this.amendments.add(contractId, { ...d.amendment, documentId: r.documentId, paymentTerms: p.extracted.paymentTerms?.length ? p.extracted.paymentTerms : null }, u, ip);
+      return { ...r, mismatch: r.mismatch.filter((x) => !x.startsWith('В файле сумма')), amendment: a };
+    }
     return this.attach(u, contractId, p.file, p.extracted, ip);
   }
 

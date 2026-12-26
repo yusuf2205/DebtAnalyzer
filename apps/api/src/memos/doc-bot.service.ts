@@ -1,4 +1,5 @@
 import { BadRequestException, HttpException, Injectable, Logger } from '@nestjs/common';
+import { AmendmentsService } from '../contracts/amendments.service';
 import { contractScope } from '../common/contract-scope';
 import { Prisma } from '@prisma/client';
 import { AuditService } from '../audit/audit.service';
@@ -23,7 +24,9 @@ type Button = { text: string; callback_data: string } | { text: string; web_app:
 
 /** Черновик в диалоге: найденные договоры, выбранный договор, данные из файла, ожидание своего ввода. */
 interface ChatState {
-  step: 'idle' | 'find' | 'exec_set' | 'pick' | 'choose' | 'custom' | 'notfound' | 'c_project' | 'c_exec' | 'plan' | 'plan_date' | 'p_name' | 'p_phone' | 'p_start';
+  step: 'idle' | 'find' | 'exec_set' | 'pick' | 'choose' | 'custom' | 'notfound' | 'c_project' | 'c_exec' | 'plan' | 'plan_date' | 'p_name' | 'p_phone' | 'p_start' | 'amend' | 'amend_amount';
+  /** Доп. соглашение: новая сумма договора, предложенная пользователю */
+  amendAmount?: string | null;
   /** Выбор суммы, отложенный до заполнения данных сотрудника (ФИО, телефон, номер записки) */
   pendingChoice?: MemoChoice | null;
   candidates?: string[];
@@ -96,7 +99,7 @@ type BotUser = { id: string; email: string; name: string; permissions: readonly 
 export class DocBotService {
   private log = new Logger('DocBot');
   private stopped = false;
-  constructor(private prisma: PrismaService, private memos: MemosService, private auth: AuthService, private audit: AuditService, private access: AccessService) {}
+  constructor(private prisma: PrismaService, private memos: MemosService, private auth: AuthService, private audit: AuditService, private access: AccessService, private amendments: AmendmentsService) {}
 
   private cfg(): Config { return loadConfig(); }
   private base() { const c = this.cfg(); return `${(c.NODE_ENV === 'test' && c.DOC_BOT_API_BASE) || 'https://api.telegram.org'}`; }
@@ -340,6 +343,7 @@ export class DocBotService {
     const r = await extractContract(this.cfg(), buf, KINDS[ext]!.kind, file.mime, ownInn, m.document?.file_name ?? null);
     const ex = r.data;
     const found = [
+      ex.amendmentNo && `📑 Доп. соглашение №${ex.amendmentNo}${ex.amendmentDate ? ` от ${fmtDateRu(ex.amendmentDate)}` : ''}${ex.amountDelta ? ` (сумма ${Number(ex.amountDelta) > 0 ? '+' : '−'}${fmtAmount(String(Math.abs(Number(ex.amountDelta))))})` : ''}`,
       ex.specNo && `Спецификация №${ex.specNo}${ex.specDate ? ` от ${fmtDateRu(ex.specDate)}` : ''}`,
       ex.contractNumber && `Договор № ${ex.contractNumber}${ex.contractDate ? ` от ${fmtDateRu(ex.contractDate)}` : ''}${r.fromFilename ? ' (из названия файла)' : ''}`,
       ex.supplierName && `${ex.supplierName}${ex.supplierInn ? `, ИНН ${ex.supplierInn}` : ''}`,
@@ -359,6 +363,11 @@ export class DocBotService {
   private async onText(chatId: number, user: { id: string; email: string; name: string; permissions: readonly string[] }, text: string) {
     const st = await this.state(chatId);
     if (st.step === 'custom' && st.contractId) return this.createMemo(chatId, user, st, { custom: text });
+    if (st.step === 'amend_amount' && st.contractId && !text.startsWith('/')) {
+      const v = text.replace(/[\s\u00a0]/g, '').replace(',', '.');
+      if (!/^\d{1,18}(\.\d{1,2})?$/.test(v) || Number(v) <= 0) return this.send(chatId, 'Напишите новую сумму договора числом, например 120000000 или 3740400,02.');
+      return this.offerAmendment(chatId, user, { ...st, amendAmount: Number(v).toFixed(2) });
+    }
     if (st.step === 'c_project' && st.extracted && !text.startsWith('/')) return this.askExecutor(chatId, user.id, st, text);
     if (st.step === 'c_exec' && st.extracted && !text.startsWith('/')) return this.createFromFile(chatId, user, st, st.pendingProject ?? null, text);
     // Срок оплаты: дата «25.12.2026» / «25.12» — в план; иначе это уже новый запрос (номер договора и т. п.)
@@ -396,7 +405,10 @@ export class DocBotService {
       await this.setState(chatId, { step: 'idle' });
       return this.send(chatId, `Договор «${number}» уже есть в реестре и закреплён за другим сотрудником. Обратитесь к администратору.`);
     }
-    if (hits.length === 1 && hits[0]!.sure) return this.choose(chatId, { ...base, contractId: hits[0]!.id, remembered: r.remembered }, user.id);
+    if (hits.length === 1 && hits[0]!.sure) {
+      if (ex?.amendmentNo) return this.offerAmendment(chatId, user, { ...base, contractId: hits[0]!.id });
+      return this.choose(chatId, { ...base, contractId: hits[0]!.id, remembered: r.remembered }, user.id);
+    }
     const may = user.permissions.includes('contracts.manage');
     const missing = ex ? [!ex.supplierName && 'поставщик', !ex.amount && 'сумма', !ex.currency && 'валюта'].filter(Boolean) as string[] : [];
     const canCreate = may && !!ex && !missing.length;
@@ -433,6 +445,9 @@ export class DocBotService {
         `Спецификации №${ex.specNo}${ex.specDate ? ` от ${fmtDateRu(ex.specDate)}` : ''} к договору ${title} ещё нет в реестре (есть спецификации ${have}) — похоже, это новая спецификация.`,
         offer('её'),
       ].filter(Boolean).join('\n'), canCreate ? [[{ text: '➕ Создать спецификацию из файла', callback_data: 'newc' }], [{ text: '✖ Отмена', callback_data: 'cancel' }]] : undefined);
+    }
+    if (ex?.amendmentNo) {
+      return this.send(chatId, `Это доп. соглашение №${ex.amendmentNo} к договору ${title}, но такого договора в реестре не нашлось. Напишите номер договора так, как он записан в таблице, — соглашение добавится к нему.`);
     }
     // Новый договор из файла — сразу предлагаем создать (одна кнопка), а не просим номер
     if (canCreate) {
@@ -508,6 +523,64 @@ export class DocBotService {
   }
 
   /** Карточка договора с расчётом и вариантами суммы. */
+  /** Доп. соглашение к найденному договору: показать «было → станет» и предложить изменить сумму (сразу) или только прикрепить файл. */
+  private async offerAmendment(chatId: number, user: { id: string; email: string; name: string; permissions: readonly string[] }, st: ChatState) {
+    const c = await this.prisma.contract.findUniqueOrThrow({ where: { id: st.contractId! }, include: { supplier: { select: { name: true } } } });
+    const ex = st.extracted!;
+    const next = st.amendAmount ?? ex.amount ?? (ex.amountDelta ? c.amount.plus(ex.amountDelta).toFixed(2) : null);
+    const may = user.permissions.includes('contracts.manage');
+    const head = `📑 Доп. соглашение №${ex.amendmentNo}${ex.amendmentDate ? ` от ${fmtDateRu(ex.amendmentDate)}` : ''} к ${contractTitle(c.number, c.contractDate)}\nПоставщик: ${c.supplier.name}`;
+    if (!next) {
+      await this.setState(chatId, { ...st, step: may ? 'amend_amount' : 'amend' });
+      return this.send(chatId, `${head}\nСумма сейчас: ${fmtAmount(c.amount.toFixed(2))} ${c.currency}. Новую сумму в файле найти не удалось.${may ? '\nНапишите новую сумму договора числом.' : ''}`,
+        [[{ text: '📎 Только прикрепить файл', callback_data: 'amd:file' }], [{ text: '✖ Отмена', callback_data: 'cancel' }]]);
+    }
+    const diff = new Prisma.Decimal(next).minus(c.amount);
+    const paid = await this.amendments.paidOf(c.id);
+    const over = paid.gt(next) ? paid.minus(next) : null;
+    await this.setState(chatId, { ...st, step: 'amend', amendAmount: next });
+    const lines = [
+      head,
+      `Сумма: ${fmtAmount(c.amount.toFixed(2))} → ${fmtAmount(next)} ${c.currency}${diff.isZero() ? ' (не меняется)' : ` (${diff.gt(0) ? '+' : '−'}${fmtAmount(diff.abs().toFixed(2))})`}`,
+      over ? `⚠ Оплачено уже ${fmtAmount(paid.toFixed(2))} — после соглашения будет переплата ${fmtAmount(over.toFixed(2))} ${c.currency}.` : null,
+      ex.paymentTerms.length ? `Новый график оплаты: ${ex.paymentTerms.map((t) => `${fmtPercent(t.percent)} %${t.label ? ` ${t.label}` : ''}`).join(' → ')}` : null,
+      may ? 'Изменить сумму договора? Долг, статус оплаты и Google Таблица обновятся сразу.' : 'Изменить сумму может сотрудник с правом вести договоры — файл можно прикрепить.',
+    ].filter(Boolean);
+    const buttons: Button[][] = [
+      ...(may ? [[{ text: `✅ Изменить сумму на ${fmtAmount(next)}`, callback_data: 'amd:yes' }], [{ text: '✏️ Другая сумма', callback_data: 'amd:edit' }]] : []),
+      [{ text: '📎 Только прикрепить файл', callback_data: 'amd:file' }], [{ text: '✖ Отмена', callback_data: 'cancel' }],
+    ];
+    return this.send(chatId, lines.join('\n'), buttons);
+  }
+
+  private async applyAmendment(chatId: number, user: { id: string; email: string; name: string; permissions: readonly string[] }, st: ChatState, what: 'yes' | 'file' | 'edit') {
+    const may = user.permissions.includes('contracts.manage');
+    if (what === 'edit') {
+      if (!may) return this.send(chatId, 'Нет права менять сумму договора.');
+      await this.setState(chatId, { ...st, step: 'amend_amount' });
+      return this.send(chatId, 'Напишите новую сумму договора числом, например 120000000 или 3740400,02.');
+    }
+    const ex = st.extracted!;
+    const c = await this.prisma.contract.findUniqueOrThrow({ where: { id: st.contractId! } });
+    if (what === 'yes' && (!may || !st.amendAmount)) return this.send(chatId, 'Нет права менять сумму договора.');
+    let documentId = st.documentId ?? null;
+    if (st.file && !documentId) documentId = (await this.memos.attachDocument(c.id, st.file, { ...ex, paymentTerms: [] }, user.id, user.email, 'doc-bot')).id;
+    await this.setState(chatId, { step: 'idle' });
+    const link = this.memos.appUrl(`/contracts/${c.id}`);
+    if (what === 'file') return this.send(chatId, [`📎 Файл доп. соглашения прикреплён к ${contractTitle(c.number, c.contractDate)} (в «Документах»). Сумма договора не менялась.`, link ? `🔗 ${link}` : null].filter(Boolean).join('\n'));
+    try {
+      const a = await this.amendments.add(c.id, { number: ex.amendmentNo, date: ex.amendmentDate, amount: st.amendAmount, documentId, paymentTerms: ex.paymentTerms.length ? ex.paymentTerms : null, confirmOverpaid: true }, user, null, 'doc-bot');
+      return this.send(chatId, [
+        `✅ Сумма ${contractTitle(c.number, c.contractDate)} изменена: ${fmtAmount(a.amountBefore)} → ${fmtAmount(a.amountAfter)} ${a.currency}.`,
+        a.overpaid ? `⚠ Переплата: ${fmtAmount(a.overpaid)} ${a.currency}.` : null,
+        '📎 Файл соглашения — в «Документах» договора. Долг, статус оплаты и Google Таблица обновятся сами.',
+        link ? `🔗 ${link}` : null,
+      ].filter(Boolean).join('\n'));
+    } catch (e) {
+      return this.send(chatId, `Не удалось изменить сумму: ${(e as Error).message}. Файл прикреплён к договору.`);
+    }
+  }
+
   private async choose(chatId: number, st: ChatState, userId: string) {
     const s = await this.memos.contractState(st.contractId!);
     const c = s.contract, g = s.suggestion;
@@ -556,10 +629,12 @@ export class DocBotService {
     if (data.startsWith('pick:') && st.step === 'pick') {
       const id = st.candidates?.[Number(data.slice(5))];
       if (!id) return this.send(chatId, 'Список устарел — пришлите договор ещё раз.');
+      if (st.extracted?.amendmentNo) return this.offerAmendment(chatId, user, { ...st, contractId: id, candidates: undefined, manual: true });
       return this.choose(chatId, { ...st, contractId: id, candidates: undefined, manual: true }, user.id);
     }
     if (data === 'newc' && (st.step === 'notfound' || st.step === 'pick') && st.extracted) {
       if (!user.permissions.includes('contracts.manage')) return this.send(chatId, 'Нет права создавать договоры.');
+      if (st.extracted.amendmentNo) return this.send(chatId, 'Это доп. соглашение — оно добавляется к уже заведённому договору, а не создаётся новым. Напишите номер договора, к которому оно относится.');
       // Перед созданием — «№ Заказа/Проект» (в файле его обычно нет, а в реестре это отдельная колонка)
       if (st.extracted.orderNo) return this.askExecutor(chatId, user.id, st, st.extracted.orderNo);
       await this.setState(chatId, { ...st, step: 'c_project' });
@@ -567,6 +642,7 @@ export class DocBotService {
         [[{ text: 'Пропустить', callback_data: 'nproj' }], [{ text: '✖ Отмена', callback_data: 'cancel' }]]);
     }
     if (data === 'nproj' && st.step === 'c_project' && st.extracted) return this.askExecutor(chatId, user.id, st, null);
+    if (data.startsWith('amd:') && st.step === 'amend' && st.contractId) return this.applyAmendment(chatId, user, st, data.slice(4) as 'yes' | 'file' | 'edit');
     if (data.startsWith('exe:') && st.step === 'c_exec' && st.extracted) {
       const name = st.execList?.[Number(data.slice(4))];
       if (!name) return this.send(chatId, 'Список устарел — напишите имя исполнителя сообщением.');

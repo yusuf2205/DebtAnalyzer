@@ -61,11 +61,12 @@ const grid = new Map<number, Map<number, string | number>>(); // строка ->
 const writes: { range: string; value: unknown }[] = [];
 const formulas = new Set<string>(); // «строка:столбец» — ячейки с формулой
 const paints: { row: number; sheetId: number; color: unknown }[] = []; // заливка строк (spreadsheets:batchUpdate)
+const bg = new Map<number, unknown>(); // фактическая заливка строк в «таблице»
 let readCount = 0;
 const put = (r: number, c: number, v: string | number | null) => { const row = grid.get(r) ?? new Map(); if (v === null || v === '') row.delete(c); else row.set(c, v); grid.set(r, row); };
 const cell = (r: number, c: number) => grid.get(r)?.get(c);
 function resetGrid(rows: { sup: string; no: string; amount: number; paid: number; cur: string; project?: string; exec?: string; w1?: number }[]) {
-  grid.clear(); writes.length = 0; formulas.clear(); paints.length = 0;
+  grid.clear(); writes.length = 0; formulas.clear(); paints.length = 0; bg.clear();
   HEAD.forEach((h, i) => h && put(5, i + 1, h));
   put(3, COL.w1, 'Декабрь'); put(3, COL.w2, 'Декабрь'); put(4, COL.w1, 'W1'); put(4, COL.w2, 'W2');
   rows.forEach((x, i) => {
@@ -96,6 +97,12 @@ beforeAll(async () => {
         return void res.end(JSON.stringify(p.get('grant_type') === 'refresh_token' ? { access_token: 'AT-REFRESHED' } : { access_token: 'AT', refresh_token: 'RT-SECRET-123', id_token: idt, scope: `openid email https://www.googleapis.com/auth/spreadsheets` }));
       }
       if (u.pathname === `/spreadsheets/d/${SHEET_ID}/export`) { res.writeHead(200, { 'content-type': 'text/html' }); return void res.end('<html>Sign in</html>'); }
+      if (u.pathname === `/v4/spreadsheets/${SHEET_ID}` && req.method === 'GET' && u.searchParams.get('ranges')) {
+        const m = /!([A-Z]+)(\d+):[A-Z]+(\d+)$/.exec(u.searchParams.get('ranges')!)!;
+        const from = Number(m[2]), to = Number(m[3]);
+        const rowData = Array.from({ length: to - from + 1 }, (_, i) => { const c = bg.get(from + i); return c ? { values: [{ userEnteredFormat: { backgroundColor: c } }] } : {}; });
+        res.writeHead(200, { 'content-type': 'application/json' }); return void res.end(JSON.stringify({ sheets: [{ data: [{ startRow: from - 1, rowData }] }] }));
+      }
       if (u.pathname === `/v4/spreadsheets/${SHEET_ID}` && req.method === 'GET') { readCount++; res.writeHead(200, { 'content-type': 'application/json' }); return void res.end(JSON.stringify(gridJson())); }
       if (u.pathname === `/v4/spreadsheets/${SHEET_ID}/values:batchUpdate` && req.method === 'POST') {
         if (!String(req.headers.authorization).startsWith('Bearer ')) { res.writeHead(401); return void res.end('{}'); }
@@ -110,6 +117,7 @@ beforeAll(async () => {
         for (const q of JSON.parse(body).requests) {
           const rc = q.repeatCell;
           paints.push({ row: rc.range.startRowIndex + 1, sheetId: rc.range.sheetId, color: rc.cell.userEnteredFormat.backgroundColor ?? null });
+          if (rc.cell.userEnteredFormat.backgroundColor) bg.set(rc.range.startRowIndex + 1, rc.cell.userEnteredFormat.backgroundColor); else bg.delete(rc.range.startRowIndex + 1);
         }
         res.writeHead(200, { 'content-type': 'application/json' }); return void res.end('{}');
       }
@@ -420,6 +428,34 @@ describe('живая синхронизация: приложение → таб
     await post(fin, `/api/payments/${p.body.id}/reverse`).send({ reason: 'ошибка' });
     await sync();
     expect(colorOf(6)).toEqual(YELLOW);
+    // в таблице заливку сбросили (вставили значения, очистили формат) — при следующей синхронизации строка закрашивается снова
+    bg.delete(6); paints.length = 0;
+    await sync();
+    expect(colorOf(6)).toEqual(YELLOW);
+    // чужую заливку неоплаченной строки не трогаем
+    const c2 = await contractBy('Л-9 от 09.03.2026');
+    expect((await admin.agent.get(`/api/contracts/${c2.id}`)).body.state).toBe('UNPAID');
+    bg.set(c2.sourceRow!, { red: 0.5, green: 0.7, blue: 0.9 }); paints.length = 0;
+    await sync();
+    expect(paints.some((x) => x.row === c2.sourceRow)).toBe(false);
+  });
+
+  it('строка договора из приложения находится, даже если сумму в ней поменяли сразу после записи; дубль не создаётся, цвет — по новой сумме', async () => {
+    const sup = (await post(admin, '/api/suppliers').send({ name: 'LV-OMEGA LLC' })).body.id;
+    const made = await post(admin, '/api/contracts').send({ supplierId: sup, number: 'Л-77 от 07.07.2026', amount: '500', currency: 'USD', openingPaid: '0', project: 'P', goods: 'G', executor: 'E' });
+    expect(made.status, JSON.stringify(made.body)).toBe(201);
+    await sync();
+    const c = await prisma.contract.findUniqueOrThrow({ where: { id: made.body.id } });
+    expect(c.sourceRow).toBeTruthy();
+    // бухгалтер исправил сумму и отметил оплату полностью — до того, как приложение «узнало» строку
+    put(c.sourceRow!, COL.amount, 650); put(c.sourceRow!, COL.paid, 650);
+    await sync();
+    const after = await prisma.contract.findUniqueOrThrow({ where: { id: made.body.id } });
+    expect(after.sourceBatchId).not.toBeNull();
+    expect(after.amount.toFixed(2)).toBe('650.00');
+    expect(await prisma.contract.count({ where: { number: 'Л-77 от 07.07.2026' } })).toBe(1);
+    await sync();
+    expect(bg.get(c.sourceRow!)).toEqual({ red: 0.851, green: 0.918, blue: 0.827 });   // оплачен полностью — зелёная
   });
 
   it('защита: массовая запись (больше 200 ячеек) без подтверждения администратора не выполняется', async () => {

@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { checkAgainstText, docSpec, findAmount, parseContractText, parseFilename, parseSupplier, wordsToAmount } from '../src/memos/contract-extract';
+import { checkAgainstText, docAmendment, docSpec, findAmount, parseContractText, parseFilename, parseSupplier, wordsToAmount } from '../src/memos/contract-extract';
 import { memoContractCell, numberHasDate, specOf, splitSupplierInn } from '../src/memos/memo-format';
 import { MemosService, specContractNo } from '../src/memos/memos.service';
 import { parseDayRu } from '../src/memos/doc-bot.service';
@@ -835,6 +835,47 @@ describe('бот документов', () => {
   const press = async (data: string) => (await bot()).handle({ update_id: Math.floor(Math.random() * 1e9), callback_query: { id: 'q', from: { id: chat }, data, message: { message_id: 9, chat: { id: chat, type: 'private' } } } });
   const lastBody = () => calls.filter((c) => c.method === 'sendMessage').at(-1)!.body;
 
+  it('доп. соглашение к спецификации: бот показывает «было → станет» и меняет сумму сразу; уменьшение ниже оплаченного — предупреждение; новый договор из соглашения не создаётся', async () => {
+    const tag = uniq().toUpperCase(), no = `AM-${tag}`, inn = `38${String(Math.floor(Math.random() * 1e7)).padStart(7, '0')}`;
+    const sup = await post(admin, '/api/suppliers').send({ name: `ООО "AMEND ${tag}"`, taxId: inn });
+    const specNo = `Спецификация №7 от 01.12.2026 к договору №${no} от 09.06.2026`;
+    const id = (await post(mgr, '/api/contracts').send({ supplierId: sup.body.id, number: specNo, amount: '1000000', currency: 'UZS', openingPaid: '400000' })).body.id as string;
+    const amend = (...body: string[]) => asDocx('ДОПОЛНИТЕЛЬНОЕ СОГЛАШЕНИЕ № 1 от 15.12.2026', `к Спецификации № 7 к Договору № ${no} от 09.06.2026`, `Поставщик "AMEND ${tag}" MCHJ ИНН ${inn}`, ...body);
+    calls.length = 0;
+    await sendFile(await amend('1. Общая сумма спецификации составляет: 1 500 000.00 сум с НДС'), 'доп1.docx');
+    expect(texts().join('\n')).toMatch(/📑 Доп\. соглашение №1 от 15\.12\.2026/);
+    expect(lastBody().text).toMatch(/Сумма: 1 000 000 → 1 500 000 UZS \(\+500 000\)/);
+    expect(lastBody().reply_markup.inline_keyboard[0][0]).toEqual({ text: '✅ Изменить сумму на 1 500 000', callback_data: 'amd:yes' });
+    await press('amd:yes');
+    expect(texts().at(-1)).toMatch(/✅ Сумма .* изменена: 1 000 000 → 1 500 000 UZS/);
+    const c = await prisma.contract.findUniqueOrThrow({ where: { id } });
+    expect(c.amount.toFixed(2)).toBe('1500000.00');
+    expect(c.notes).toMatch(/Доп\. согл\. №1 от 15\.12\.2026: сумма 1 000 000 → 1 500 000 UZS/);
+    const a1 = await prisma.contractAmendment.findFirstOrThrow({ where: { contractId: id } });
+    expect(a1).toMatchObject({ number: '1' });
+    expect(a1.date?.toISOString().slice(0, 10)).toBe('2026-12-15');
+    expect(a1.documentId).toBeTruthy();
+    expect(await prisma.contractDocument.count({ where: { contractId: id, deletedAt: null } })).toBe(1);
+
+    // второе соглашение: «уменьшить сумму на 1 200 000» → 300 000 < оплачено 400 000 — предупреждение; сумму исправляют вручную
+    await sendFile(await asDocx('ДОПОЛНИТЕЛЬНОЕ СОГЛАШЕНИЕ № 2 от 20.12.2026', `к Спецификации № 7 к Договору № ${no} от 09.06.2026`, `Поставщик "AMEND ${tag}" MCHJ ИНН ${inn}`, '1. Уменьшить общую сумму спецификации на 1 200 000.00 сум.'), 'доп2.docx');
+    expect(lastBody().text).toMatch(/Сумма: 1 500 000 → 300 000 UZS \(−1 200 000\)/);
+    expect(lastBody().text).toMatch(/будет переплата 100 000 UZS/);
+    await press('amd:edit');
+    await (await bot()).handle(msg({ text: '450 000' }));
+    expect(lastBody().text).toMatch(/Сумма: 1 500 000 → 450 000 UZS/);
+    expect(lastBody().text).not.toMatch(/переплата/);
+    await press('amd:yes');
+    expect((await prisma.contract.findUniqueOrThrow({ where: { id } })).amount.toFixed(2)).toBe('450000.00');
+    const list = (await get(mgr, `/api/contracts/${id}/amendments`)).body.items;
+    expect(list.map((x: any) => [x.number, x.amountBefore, x.amountAfter])).toEqual([['1', '1000000.00', '1500000.00'], ['2', '1500000.00', '450000.00']]);
+
+    // соглашение к договору, которого нет в реестре — предложения создать договор нет
+    await sendFile(await asDocx('ДОПОЛНИТЕЛЬНОЕ СОГЛАШЕНИЕ № 3', `к Договору № NOPE-${tag} от 01.01.2026`, `Поставщик "AMEND ${tag}" MCHJ ИНН ${inn}`, 'Общая сумма договора составляет 5 000 000 сум.'), 'доп3.docx');
+    expect(lastBody().text).toMatch(/это доп\. соглашение №3 к договору .* но такого договора в реестре не нашлось/i);
+    expect(JSON.stringify(lastBody().reply_markup ?? {})).not.toContain('newc');
+  });
+
   it('спецификация: существующая находится сразу; новой (№30 при №10–11) — предложение создать её; ИНН поставщика запоминается', async () => {
     const tag = uniq().toUpperCase(), no = `S131-${tag}`, inn = `39${String(Math.floor(Math.random() * 1e7)).padStart(7, '0')}`;
     const sup = await post(admin, '/api/suppliers').send({ name: `ООО "SPEC ${tag}"` });
@@ -1407,5 +1448,70 @@ describe('мгновенные обновления', () => {
     await done;
     expect(Number(got[1])).toBeGreaterThan(Number(got[0]));
     expect((await request(app.getHttpServer()).get('/api/sheet-sync/stream').timeout(3000)).status).toBe(401);
+  });
+});
+
+describe('доп. соглашения к договорам и спецификациям', () => {
+  const del = (sess: S, u: string) => sess.agent.delete(u).set('x-csrf-token', sess.csrf);
+  it('сумма меняется сразу; цепочка видна; ниже оплаченного — только с подтверждением; отмена последнего возвращает сумму; права', async () => {
+    const id = await contract(`AMD-${uniq()}`, '1000', '300');
+    expect((await post(viewer, `/api/contracts/${id}/amendments`).send({ amount: '1200' })).status).toBe(403);
+    const other = await user(admin, `amd-other-${uniq()}@example.test`, { role: 'MANAGER' });
+    expect((await post(other, `/api/contracts/${id}/amendments`).send({ amount: '1200' })).status).toBe(404);   // чужой договор менеджеру не виден
+    expect((await post(mgr, `/api/contracts/${id}/amendments`).send({})).status).toBe(400);
+    const a1 = await post(mgr, `/api/contracts/${id}/amendments`).send({ number: '1', date: '2026-12-20', delta: '+200', note: 'доп. объём' });
+    expect(a1.status, JSON.stringify(a1.body)).toBe(201);
+    expect(a1.body).toMatchObject({ amountBefore: '1000.00', amountAfter: '1200.00', overpaid: null });
+    let c = (await get(mgr, `/api/contracts/${id}`)).body;
+    expect(c).toMatchObject({ amount: '1200.00', debt: '900.00', state: 'PARTIAL' });
+    // меньше оплаченного (300) — 409 без подтверждения
+    const low = await post(mgr, `/api/contracts/${id}/amendments`).send({ number: '2', amount: '250' });
+    expect(low.status).toBe(409);
+    expect(low.body.message).toMatch(/переплата 50/);
+    const a2 = await post(mgr, `/api/contracts/${id}/amendments`).send({ number: '2', amount: '250', confirmOverpaid: true });
+    expect(a2.body).toMatchObject({ amountAfter: '250.00', overpaid: '50.00' });
+    expect((await get(mgr, `/api/contracts/${id}`)).body.state).toBe('OVERPAID');
+    const list = (await get(viewer, `/api/contracts/${id}/amendments`)).body.items;
+    expect(list.map((x: any) => [x.number, x.delta, x.canCancel])).toEqual([['1', '200.00', false], ['2', '-950.00', true]]);
+    // отменить можно только последнее
+    expect((await del(mgr, `/api/contracts/${id}/amendments/${a1.body.id}`)).status).toBe(400);
+    expect((await del(mgr, `/api/contracts/${id}/amendments/${a2.body.id}`)).body).toEqual({ amount: '1200.00' });
+    c = (await get(mgr, `/api/contracts/${id}`)).body;
+    expect(c.amount).toBe('1200.00');
+    expect((await get(mgr, `/api/contracts/${id}/amendments`)).body.items.map((x: any) => [x.number, !!x.cancelledAt, x.canCancel])).toEqual([['1', false, true], ['2', true, false]]);
+    expect(await prisma.auditLog.count({ where: { entityId: id, action: { in: ['contract.amendment', 'contract.amendment_cancel'] } } })).toBe(3);
+  });
+
+  it('страница «Загрузить договор»: файл доп. соглашения находит договор, договор из него не создаётся, сумма меняется и файл — в «Документах»', async () => {
+    const num = `WA-${uniq()}`;
+    const id = await contract(num, '100000000', '0', '399000777');
+    const zip = new JSZip();
+    zip.file('word/document.xml', `<w:document><w:body><w:p><w:r><w:t>ДОПОЛНИТЕЛЬНОЕ СОГЛАШЕНИЕ № 2 от 05.01.2027</w:t></w:r></w:p><w:p><w:r><w:t>к ДОГОВОРУ ПОСТАВКИ № ${num} от 01.12.2026</w:t></w:r></w:p>` +
+      `<w:p><w:r><w:t>ООО "WEB SUPPLIER" ИНН 399000777</w:t></w:r></w:p><w:p><w:r><w:t>1. Общая сумма договора составляет 125 000 000,50 сум.</w:t></w:r></w:p></w:body></w:document>`);
+    const r = await post(mgr, '/api/memos/read-file').field('mode', 'upload').attach('file', await zip.generateAsync({ type: 'nodebuffer' }), 'доп2.docx');
+    expect(r.status, JSON.stringify(r.body)).toBe(201);
+    expect(r.body.extracted).toMatchObject({ amendmentNo: '2', amendmentDate: '2027-01-05', contractNumber: num, amount: '125000000.50' });
+    expect(r.body.canCreate).toBe(false);
+    expect(r.body.candidates.map((c: any) => c.id)).toContain(id);
+    // ошибка в сумме — файл остаётся в ожидании, можно исправить и повторить
+    const bad = await post(mgr, '/api/memos/attach-file').send({ token: r.body.token, contractId: id, amendment: { number: '2', date: '2027-01-05' } });
+    expect(bad.status).toBe(400);
+    const ok = await post(mgr, '/api/memos/attach-file').send({ token: r.body.token, contractId: id, amendment: { number: '2', date: '2027-01-05', amount: '125000000.50' } });
+    expect(ok.status, JSON.stringify(ok.body)).toBe(201);
+    expect(ok.body.amendment).toMatchObject({ amountBefore: '100000000.00', amountAfter: '125000000.50' });
+    expect(ok.body.mismatch).toEqual([]);
+    const a = await prisma.contractAmendment.findFirstOrThrow({ where: { contractId: id } });
+    expect(a.documentId).toBe(ok.body.documentId);
+    expect((await prisma.contract.findUniqueOrThrow({ where: { id } })).amount.toFixed(2)).toBe('125000000.50');
+  });
+
+  it('распознавание доп. соглашения по тексту: номер, дата, изменение суммы; упоминание внутри договора — не соглашение', () => {
+    expect(docAmendment('ДОПОЛНИТЕЛЬНОЕ СОГЛАШЕНИЕ № 2 от 10.01.2027\nк Договору № 1520 от 13.08.2025\nОбщая сумма договора составляет 120 000 000 сум')).toEqual({ no: '2', date: '2027-01-10', delta: null });
+    expect(docAmendment('г. Ташкент\nДополнительное соглашение №3 к Спецификации № ЦАЦБ-004973\n«10» января 2027 г.\nУвеличить общую сумму спецификации на 20 000 000,00 сум')).toMatchObject({ no: '3', delta: '20000000.00' });
+    expect(docAmendment('Qo‘shimcha kelishuv № 1\nshartnoma № 77 ga\nSumma kamaytirilsin')).toMatchObject({ no: '1' });
+    expect(docAmendment('Қўшимча келишув\nшартнома № 5 га')).toMatchObject({ no: 'б/н' });
+    expect(docAmendment('ДОГОВОР ПОСТАВКИ № 15\nот 01.12.2026\nПоставщик\nПокупатель\n5. Все изменения оформляются дополнительным соглашением сторон.')).toBeNull();
+    const t = parseContractText('ДОПОЛНИТЕЛЬНОЕ СОГЛАШЕНИЕ № 1 от 15.12.2026\nк Спецификации № 7 к Договору № 1520 от 09.06.2026\n1. Уменьшить общую сумму спецификации на 1 200 000.00 сум.');
+    expect(t).toMatchObject({ amendmentNo: '1', amendmentDate: '2026-12-15', specNo: '7', contractNumber: '1520', amountDelta: '-1200000.00', amount: null });
   });
 });

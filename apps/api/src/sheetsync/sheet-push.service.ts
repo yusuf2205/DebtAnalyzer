@@ -97,7 +97,9 @@ export class SheetPushService {
       let row: ParsedRow | undefined = rowsByKey.get(c.identityKey);
       if (!row && c.sourceBatchId === null) {   // договор создан в приложении: ищем его строку (уже записанную, но ещё не «усыновлённую»)
         const keys = new Set(c.supplier.aliases.map((a) => a.exactKey));
-        row = res.rows.find((r) => !used.has(r) && r.supplierExactKey && keys.has(r.supplierExactKey) && r.contractNoRaw === c.number && sameMoney(r.amount, c.amount.toString()) && r.currency === c.currency);
+        // по строке, куда договор был записан (сумму потом могли поменять), или по номеру, сумме и валюте
+        row = res.rows.find((r) => !used.has(r) && r.supplierExactKey && keys.has(r.supplierExactKey) && c.sourceRow !== null && r.rowNumber === c.sourceRow && norm(r.contractNoRaw).replace(/\s+/g, ' ') === norm(c.number).replace(/\s+/g, ' '))
+          ?? res.rows.find((r) => !used.has(r) && r.supplierExactKey && keys.has(r.supplierExactKey) && norm(r.contractNoRaw).replace(/\s+/g, ' ') === norm(c.number).replace(/\s+/g, ' ') && sameMoney(r.amount, c.amount.toString()) && r.currency === c.currency);
       }
       if (!row) {
         // только созданные ПОСЛЕ включения записи и только в основную таблицу; уже записанный договор второй раз не добавляется
@@ -126,7 +128,12 @@ export class SheetPushService {
       if (norm(c.number) !== norm(row.contractNoRaw)) w('contractNo', 'Номер договора', c.number ?? '');
       if (!sameMoney(c.amount.toString(), row.amount)) w('amount', 'Сумма договора', Number(c.amount.toString()));
       if (c.currency !== row.currency && !o.skip?.has(`${c.id}:currency`)) w('currency', 'Валюта', c.currency);
-      if (!row.planNotes.length && norm(c.notes) !== norm(row.notes)) w('notes', 'Примечание', c.notes ?? '');
+      if (!row.planNotes.length && norm(c.notes) !== norm(row.notes)) {
+        // в ячейке шаблонный текст («Дата готовности производства:») — дописываем под ним, а не стираем
+        const raw = layout.fields.notes ? sheet.cell(row.rowNumber, layout.fields.notes) : null;
+        const tmpl = row.notes === null && raw && raw.kind === 'string' && !raw.formula ? norm(raw.value) : '';
+        w('notes', 'Примечание', tmpl && c.notes ? `${tmpl}\n${c.notes}` : c.notes ?? '');
+      }
       // пустая ячейка «Оплачено» тоже заполняется (первая оплата по договору), если в таблице есть эта колонка
       if (src.writePaid && layout.fields.paid !== undefined) {
         const t = paidTarget(c);
@@ -198,20 +205,18 @@ export class SheetPushService {
     }
     for (const c of append.slice(MAX_APPEND)) skip(c, 'Новая строка', `за один раз добавляется не больше ${MAX_APPEND} строк — остальные в следующий раз`);
 
-    // Заливка строк: только там, где состояние оплаты изменилось с прошлого раза (ручное оформление остальных строк не трогаем)
+    // Заливка строк по оплате: сверяется с фактическим цветом в таблице (строку могли переставить, вставить значения, сбросить
+    // оформление) — перекрашивается только то, что не совпадает; чужую (ручную) заливку неоплаченных строк не трогаем
+    const paints = contracts.flatMap((c) => { const row = rowOf.get(c.id); return row ? [{ id: c.id, row, want: paintOf(c) }] : []; });
+    const colorCol = F.contractNo ?? F.supplier ?? 1;
     const prev = (src.paidColors ?? {}) as Record<string, Paint>;
-    const paints = contracts.flatMap((c) => {
-      const row = rowOf.get(c.id); if (!row) return [];
-      const want = paintOf(c), had = prev[c.id] ?? null;
-      return want === had ? [] : [{ id: c.id, row, want }];
-    }).slice(0, MAX_PAINT);
 
-    if (!writes.length) { await this.paint(src, cred.refreshTokenEnc, sheet.colCount, paints, prev, rep); return; }
+    if (!writes.length) { await this.paint(src, cred.refreshTokenEnc, sheet.colCount, colorCol, paints, prev, rep); return; }
     // Стирание своих ошибочных копий под итогами в лимит не входит (оно строго по номеру, сумме и валюте договора)
     const planned = writes.filter((w) => w.label !== 'Стёрта ошибочная копия под итогами').length;
     if (planned > MAX_WRITES && !o.force) {
       rep.blocked = { planned, limit: MAX_WRITES };
-      await this.paint(src, cred.refreshTokenEnc, sheet.colCount, paints, prev, rep);
+      await this.paint(src, cred.refreshTokenEnc, sheet.colCount, colorCol, paints, prev, rep);
       return;
     }
 
@@ -233,24 +238,38 @@ export class SheetPushService {
       meta: { cells: writes.length, rowsAppended: appended.length, strayRowsCleared: cleared, paidSynced: rep.paidSynced, sample: writes.slice(0, 15).map((x) => `${x.contractNo ?? '—'}: ${x.label} → ${x.value === '' ? '(пусто)' : x.value}`) }, ip,
     });
     this.log.log(`Запись в таблицу ${src.id}: ячеек ${writes.length}, новых строк ${appended.length}, оплат ${rep.paidSynced}`);
-    await this.paint(src, cred.refreshTokenEnc, sheet.colCount, paints, prev, rep);
+    await this.paint(src, cred.refreshTokenEnc, sheet.colCount, colorCol, paints, prev, rep);
   }
 
-  /** Закрашивает строки договоров по оплате и запоминает, что закрашено (повторно та же строка не перекрашивается). */
-  private async paint(src: GoogleSource, refreshTokenEnc: string, cols: number, paints: { id: string; row: number; want: Paint | null }[], prev: Record<string, Paint>, rep: PushReport) {
-    if (!paints.length) return;
+  /** Закрашивает строки договоров по оплате там, где фактический цвет не совпадает, и запоминает, что закрашено. */
+  private async paint(src: GoogleSource, refreshTokenEnc: string, cols: number, colorCol: number, targets: { id: string; row: number; want: Paint | null }[], prev: Record<string, Paint>, rep: PushReport) {
+    if (!targets.length) return;
     const token = await this.client.accessToken(refreshTokenEnc);
+    const near = (a: { red: number; green: number; blue: number } | null, b: { red: number; green: number; blue: number }) => !!a && Math.abs(a.red - b.red) < 0.02 && Math.abs(a.green - b.green) < 0.02 && Math.abs(a.blue - b.blue) < 0.02;
+    const ours = (a: { red: number; green: number; blue: number } | null) => near(a, PAINT.PAID) || near(a, PAINT.PARTIAL);
+    let actual: Map<number, { red: number; green: number; blue: number } | null> | null = null;
+    try {
+      const rows = targets.map((t) => t.row);
+      actual = await this.client.columnColors(src.spreadsheetId, token, src.sheetName, colName(colorCol), Math.min(...rows), Math.max(...rows));
+    } catch (e) { this.log.warn(`Цвета строк не прочитаны (${(e as Error).message}) — сверка по сохранённому`); }
+    const need = targets.filter((t) => {
+      if (!actual) return t.want !== (prev[t.id] ?? null);
+      const a = actual.get(t.row) ?? null;
+      return t.want ? !near(a, PAINT[t.want]) : ours(a);   // неоплаченный: убираем только нашу заливку
+    }).slice(0, MAX_PAINT);
+    const next: Record<string, Paint> = {};
+    for (const t of targets) if (t.want) next[t.id] = t.want;
+    const same = JSON.stringify(next) === JSON.stringify(prev);
+    if (!need.length) { if (!same) await this.prisma.googleSource.update({ where: { id: src.id }, data: { paidColors: next } }); return; }
     let gid = src.sheetGid;
     if (!gid) {
       gid = await this.client.sheetGid(src, token).catch(() => null);
       if (gid) await this.prisma.googleSource.update({ where: { id: src.id }, data: { sheetGid: gid } }).catch(() => undefined);
     }
     if (!gid) { rep.skipped.push({ contract: null, field: 'Цвет строк', reason: `не удалось узнать лист «${src.sheetName}» — строки не закрашены` }); return; }
-    await this.client.paintRows(src.spreadsheetId, token, Number(gid), paints.map((p) => ({ row: p.row, cols, color: p.want ? PAINT[p.want] : null })));
-    const next = { ...prev };
-    for (const p of paints) { if (p.want) next[p.id] = p.want; else delete next[p.id]; }
+    await this.client.paintRows(src.spreadsheetId, token, Number(gid), need.map((p) => ({ row: p.row, cols, color: p.want ? PAINT[p.want] : null })));
     await this.prisma.googleSource.update({ where: { id: src.id }, data: { paidColors: next } });
-    rep.painted = paints.length;
-    this.log.log(`Таблица ${src.id}: закрашено строк по оплате ${paints.length}`);
+    rep.painted = need.length;
+    this.log.log(`Таблица ${src.id}: закрашено строк по оплате ${need.length}`);
   }
 }

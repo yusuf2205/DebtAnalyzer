@@ -15,7 +15,11 @@ type Extracted = {
   contractNumber: string | null; contractDate: string | null; specNo: string | null; specDate: string | null;
   supplierName: string | null; supplierInn: string | null; amount: string | null; currency: string | null;
   orderNo: string | null; goods: string | null; paymentTerms: { percent: number; label: string | null }[];
+  /** Документ — доп. соглашение: номер, дата, изменение суммы (если указано только оно) */
+  amendmentNo?: string | null; amendmentDate?: string | null; amountDelta?: string | null;
 };
+type AmendBody = { number: string | null; date: string | null; amount?: string; delta?: string; confirmOverpaid?: boolean };
+type Done = { id: string; number: string | null; supplier: string; created: boolean; mismatch: string[]; amendment?: { amountBefore: string; amountAfter: string; currency: string; overpaid: string | null } | null };
 type Candidate = { id: string; number: string | null; supplier: string; currency: string; amount: string; sure?: boolean };
 type Read = {
   extracted: Extracted; method: 'ai' | 'text' | 'none'; warning: string | null; token: string | null; candidates: Candidate[];
@@ -23,7 +27,7 @@ type Read = {
   executor?: { current: string | null; choices: string[] };
 };
 type Fields = { contractNumber: string; contractDate: string; specNo: string; specDate: string; supplierName: string; supplierInn: string; amount: string; currency: string; orderNo: string; goods: string; executor: string };
-type Item = { key: number; name: string; state: 'reading' | 'ready' | 'saving' | 'done' | 'error'; error?: string; read?: Read; f?: Fields; done?: { id: string; number: string | null; supplier: string; created: boolean; mismatch: string[] } };
+type Item = { key: number; name: string; state: 'reading' | 'ready' | 'saving' | 'done' | 'error'; error?: string; read?: Read; f?: Fields; done?: Done };
 
 const ACCEPT = '.pdf,.docx,.jpg,.jpeg,.png';
 /** «3 740 400,02» → «3740400.02» (пробелы, запятая); пусто — null. */
@@ -58,7 +62,7 @@ export default function UploadPage() {
   };
   const addFiles = async (files: FileList | File[]) => { for (const f of Array.from(files)) await readOne(f); };   // по очереди — как в боте
 
-  const save = async (it: Item, body: { create: true } | { contractId: string }) => {
+  const save = async (it: Item, body: { create: true } | { contractId: string; amendment?: AmendBody }) => {
     patch(it.key, { state: 'saving', error: undefined });
     const f = it.f!;
     try {
@@ -67,11 +71,14 @@ export default function UploadPage() {
         supplierName: f.supplierName, supplierInn: f.supplierInn.replace(/\s/g, ''), amount: normAmount(f.amount), currency: f.currency || null,
         orderNo: f.orderNo, goods: f.goods,
       } : undefined;
-      const r = await api<{ contract: { id: string; number: string | null; supplier: string }; mismatch: string[] }>('POST', '/memos/attach-file', {
+      const r = await api<{ contract: { id: string; number: string | null; supplier: string }; mismatch: string[]; amendment?: Done['amendment'] }>('POST', '/memos/attach-file', {
         token: it.read!.token, ...body, ...(fields ? { fields } : {}), ...('create' in body && f.executor.trim() ? { executor: f.executor.trim() } : {}),
       });
-      patch(it.key, { state: 'done', done: { ...r.contract, created: 'create' in body, mismatch: r.mismatch } });
+      patch(it.key, { state: 'done', done: { ...r.contract, created: 'create' in body, mismatch: r.mismatch, amendment: r.amendment ?? null } });
     } catch (e) {
+      // соглашение уменьшает сумму ниже оплаченного — спрашиваем и повторяем с подтверждением
+      const msg = (e as Error).message;
+      if ('amendment' in body && body.amendment && !body.amendment.confirmOverpaid && /переплата/.test(msg) && await confirmDialog(msg)) return save(it, { ...body, amendment: { ...body.amendment, confirmOverpaid: true } });
       // файл в системе ждёт 30 минут; если он устарел — загрузите заново
       patch(it.key, { state: 'ready', error: (e as Error).message });
     }
@@ -81,7 +88,7 @@ export default function UploadPage() {
     <div className="space-y-4 max-w-5xl">
       <div>
         <h1 className="text-xl font-semibold">Загрузить договор</h1>
-        <p className="muted text-sm">То же, что отправить файл боту в Telegram: система прочитает договор или спецификацию (номер, дату, поставщика, ИНН, сумму, график оплаты), вы проверите данные — и договор появится в реестре и в Google Таблице. Если договор уже есть — файл прикрепится к нему.</p>
+        <p className="muted text-sm">То же, что отправить файл боту в Telegram: система прочитает договор, спецификацию или доп. соглашение (номер, дату, поставщика, ИНН, сумму, график оплаты), вы проверите данные — и договор появится в реестре и в Google Таблице. Если договор уже есть — файл прикрепится к нему.</p>
       </div>
 
       <div className={`upload-drop ${drag ? 'is-drag' : ''}`} role="button" tabIndex={0} aria-label="Выбрать файлы для загрузки"
@@ -99,7 +106,7 @@ export default function UploadPage() {
   );
 }
 
-function UploadCard({ it, canCreate, onChange, onSave, onRemove }: { it: Item; canCreate: boolean; onChange: (f: Fields) => void; onSave: (b: { create: true } | { contractId: string }) => void; onRemove: () => void }) {
+function UploadCard({ it, canCreate, onChange, onSave, onRemove }: { it: Item; canCreate: boolean; onChange: (f: Fields) => void; onSave: (b: { create: true } | { contractId: string; amendment?: AmendBody }) => void; onRemove: () => void }) {
   const r = it.read, f = it.f;
   const set = (k: keyof Fields) => (e: { target: { value: string } }) => onChange({ ...f!, [k]: e.target.value });
   const busy = it.state === 'saving';
@@ -115,7 +122,8 @@ function UploadCard({ it, canCreate, onChange, onSave, onRemove }: { it: Item; c
     const d = it.done;
     return (
       <section className="panel p-4 space-y-2 upload-card-ok">{head}
-        <p className="b-ok font-semibold">{d.created ? '✅ Договор создан в реестре' : '✅ Файл прикреплён к договору'}: <Link className="underline" href={`/contracts/${d.id}`}>{d.number ?? 'без номера'}</Link> · {d.supplier}</p>
+        {d.amendment && <p className="b-ok font-semibold">✅ Доп. соглашение добавлено — сумма договора изменена: {money(d.amendment.amountBefore, d.amendment.currency)} → {money(d.amendment.amountAfter, d.amendment.currency)}{d.amendment.overpaid ? <span className="b-warn"> · переплата {money(d.amendment.overpaid, d.amendment.currency)}</span> : null}</p>}
+        <p className="b-ok font-semibold">{d.created ? '✅ Договор создан в реестре' : d.amendment ? '📎 Файл соглашения — в «Документах» договора' : '✅ Файл прикреплён к договору'}: <Link className="underline" href={`/contracts/${d.id}`}>{d.number ?? 'без номера'}</Link> · {d.supplier}</p>
         {d.created && <p className="muted text-sm">Он появится и в Google Таблице — новой строкой после последнего договора. Файл — в «Документах» договора.</p>}
         {d.mismatch.map((m) => <p key={m} className="b-warn">⚠ {m}</p>)}
         <div className="flex gap-2 flex-wrap"><Link className="btn btn-sm" href={`/contracts/${d.id}`}>Открыть договор</Link><Link className="btn btn-sm" href="/memos">Служебная записка на оплату →</Link></div>
@@ -123,6 +131,7 @@ function UploadCard({ it, canCreate, onChange, onSave, onRemove }: { it: Item; c
     );
   }
   if (!r || !f) return null;
+  if (r.extracted.amendmentNo) return <AmendmentCard it={it} head={head} onSave={onSave} canChange={canCreate} />;
   const miss = missing(f);
   const isSpec = !!f.specNo.trim();
   const sure = r.candidates.filter((c) => c.sure);
@@ -164,6 +173,55 @@ function UploadCard({ it, canCreate, onChange, onSave, onRemove }: { it: Item; c
         {canCreate && !r.takenByOther && miss.length > 0 && <span className="b-warn text-sm">Заполните: {miss.join(', ')}</span>}
         {!canCreate && <span className="muted text-sm">Создавать договоры может сотрудник с правом «Изменение договоров».</span>}
       </div>
+    </section>
+  );
+}
+
+const ruDate = (iso: string) => new Date(`${iso}T00:00:00Z`).toLocaleDateString('ru-RU', { timeZone: 'UTC' });
+/**
+ * Файл — доп. соглашение: новый договор из него не создаётся. Показываем найденный договор (или спецификацию) «было → станет»
+ * и меняем сумму сразу; можно поправить номер, дату и сумму или только прикрепить файл.
+ */
+function AmendmentCard({ it, head, onSave, canChange }: { it: Item; head: ReactNode; onSave: (b: { contractId: string; amendment?: AmendBody }) => void; canChange: boolean }) {
+  const x = it.read!.extracted, r = it.read!;
+  const [no, setNo] = useState(x.amendmentNo === 'б/н' ? '' : x.amendmentNo ?? '');
+  const [date, setDate] = useState(x.amendmentDate ?? '');
+  const [mode, setMode] = useState<'amount' | 'delta'>(x.amount || !x.amountDelta ? 'amount' : 'delta');
+  const [value, setValue] = useState(x.amount ?? x.amountDelta ?? '');
+  const busy = it.state === 'saving';
+  const v = normAmount(value) ?? '';
+  const valid = mode === 'amount' ? /^\d{1,18}(\.\d{1,2})?$/.test(v) && Number(v) > 0 : /^[+-]?\d{1,18}(\.\d{1,2})?$/.test(v) && Number(v) !== 0;
+  const target = (c: Candidate) => (valid ? (mode === 'amount' ? Number(v) : Number(c.amount) + Number(v)) : null);
+  const body = (): AmendBody => ({ number: no.trim() || null, date: date || null, ...(mode === 'amount' ? { amount: Number(v).toFixed(2) } : { delta: (Number(v) > 0 ? '+' : '') + Number(v).toFixed(2) }) });
+  const to = x.specNo ? `спецификации №${x.specNo}${x.contractNumber ? ` к договору №${x.contractNumber}` : ''}` : `договору №${x.contractNumber ?? '—'}`;
+  return (
+    <section className="panel p-4 space-y-3" aria-label="Доп. соглашение">{head}
+      <p className="font-semibold">📑 Доп. соглашение{x.amendmentNo && x.amendmentNo !== 'б/н' ? ` №${x.amendmentNo}` : ''}{x.amendmentDate ? ` от ${ruDate(x.amendmentDate)}` : ''} к {to}{x.supplierName ? ` · ${x.supplierName}` : ''}</p>
+      {r.warning && <p className="b-warn">⚠ {r.warning}</p>}
+      {it.error && <p className="b-err" role="alert">{it.error}</p>}
+      <fieldset className="grid sm:grid-cols-2 lg:grid-cols-4 gap-2" disabled={busy || !canChange}>
+        <L label="№ соглашения"><input className="input w-full" value={no} onChange={(e) => setNo(e.target.value)} placeholder="б/н" /></L>
+        <L label="Дата соглашения"><input className="input w-full" type="date" value={date} onChange={(e) => setDate(e.target.value)} /></L>
+        <L label="Что меняется"><select className="input w-full" value={mode} onChange={(e) => setMode(e.target.value as 'amount' | 'delta')}><option value="amount">Новая сумма договора</option><option value="delta">Изменение суммы (+/−)</option></select></L>
+        <L label={mode === 'amount' ? 'Новая сумма *' : 'На сколько * (−5000000 — уменьшить)'}><input className="input w-full tabular-nums" inputMode="decimal" aria-label="Новая сумма по соглашению" value={value} onChange={(e) => setValue(e.target.value)} /></L>
+      </fieldset>
+      {r.candidates.length > 0 ? (
+        <div className="space-y-2">
+          <p className="font-medium">{r.candidates.some((c) => c.sure) ? 'Договор найден в реестре:' : 'В реестре есть договор с этим номером, но поставщик другой. Если это он:'}</p>
+          {r.candidates.map((c) => { const t = target(c); return (
+            <div key={c.id} className="panel p-3 space-y-2">
+              <div className="flex justify-between gap-2 flex-wrap"><span>№{c.number ?? '—'} · {c.supplier}</span>
+                <span className="tabular-nums">{money(c.amount, c.currency)}{t !== null && <> → <b>{money(t.toFixed(2), c.currency)}</b></>}</span></div>
+              <div className="flex gap-2 flex-wrap">
+                {canChange && <button className="btn btn-primary" disabled={busy || t === null || t <= 0} onClick={() => onSave({ contractId: c.id, amendment: body() })}>{busy ? 'Сохраняю…' : t !== null ? `✅ Изменить сумму на ${money(t.toFixed(2), c.currency)}` : 'Укажите сумму'}</button>}
+                <button className="btn" disabled={busy} onClick={() => onSave({ contractId: c.id })}>📎 Только прикрепить файл</button>
+              </div>
+            </div>); })}
+          {!canChange && <p className="muted text-sm">Менять сумму договора может сотрудник с правом «Изменение договоров» — файл можно прикрепить.</p>}
+        </div>
+      ) : (
+        <p className="b-warn">Договор, к которому относится соглашение, в реестре не найден{r.takenByOther ? ' (он закреплён за другим сотрудником — обратитесь к администратору)' : ''}. Проверьте номер в файле или добавьте соглашение в карточке договора («＋ Доп. соглашение»).</p>
+      )}
     </section>
   );
 }

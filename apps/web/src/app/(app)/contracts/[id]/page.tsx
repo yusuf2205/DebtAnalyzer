@@ -12,6 +12,7 @@ import { DocLink } from '@/lib/doc-link';
 import { OriginBadge, PAY_KIND, PayBadge, Stat, StateBadge } from '@/lib/ui';
 import { alertDialog, confirmDialog } from '@/lib/dialogs';
 import { OwnerSelect, useOwners } from '@/lib/owner-select';
+import { AmendmentsBlock } from '@/lib/amendments';
 
 const MONTHS = ['янв', 'фев', 'мар', 'апр', 'май', 'июн', 'июл', 'авг', 'сен', 'окт', 'ноя', 'дек'];
 
@@ -72,6 +73,8 @@ export default function ContractPage() {
       </div>
       <div className="flex gap-3 items-center flex-wrap"><StateBadge state={c.state} /><OriginBadge c={c} />
         <span className="muted text-sm">Долг = {money(c.debtDetails.contractAmount)} − {money(c.debtDetails.openingPaid)} (начальная оплата) − {money(c.debtDetails.newApprovedPaid)} (подтверждённые платежи приложения). План на долг не влияет.</span></div>
+
+      <AmendmentsBlock contractId={id} currency={c.currency} amount={c.amount} paid={c.paid} manage={manage} onChanged={load} />
 
       {edit && <ContractEditor id={id} onClose={() => setEdit(false)} onSaved={() => { setEdit(false); load(); }} />}
 

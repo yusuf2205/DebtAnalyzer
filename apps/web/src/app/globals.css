@@ -489,3 +489,11 @@ tr[aria-selected='true'] td { background: var(--accent-soft); }
 .upload-drop:hover, .upload-drop:focus-visible, .upload-drop.is-drag { border-color: var(--accent); background: var(--accent-soft); outline: none; }
 .upload-card-ok { border-left: 4px solid var(--paid); }
 .upload-card-err { border-left: 4px solid var(--debt); }
+
+/* Доп. соглашения: цепочка «исходная сумма → соглашение №1 → №2» */
+.amd-chain { list-style: none; padding: 0; margin: 0; border-left: 2px solid var(--border); }
+.amd-chain > li { position: relative; padding: 3px 0 3px 14px; }
+.amd-chain > li::before { content: ''; position: absolute; left: -5px; top: 10px; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); }
+.amd-chain > li:first-child::before { background: var(--muted); }
+.amd-chain > li.amd-cancelled { opacity: .55; text-decoration: line-through; }
+.amd-chain > li.amd-cancelled::before { background: var(--debt); }
