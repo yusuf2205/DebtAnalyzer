@@ -10,6 +10,7 @@ import { contractSearchText } from '../common/fuzzy-search';
 const memoToday = () => new Intl.DateTimeFormat('en-CA', { timeZone: process.env.APP_TZ || 'Asia/Tashkent', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
 import { AuditService } from '../audit/audit.service';
 import { contractDebt, netPaidMap } from '../common/metrics';
+import { requestCoverage } from '../common/request-coverage';
 import { loadConfig } from '../config';
 import { PrismaService } from '../prisma/prisma.service';
 import { storeBuffer } from '../common/documents';
@@ -183,15 +184,30 @@ export class MemosService {
     return plans.map((p) => ({ contractId: p.contractId, number: p.contract.number, supplier: p.contract.supplier.name, amount: p.amount.toFixed(2), currency: p.currency, note: p.note }));
   }
 
-  /** Последние записки сотрудника. */
+  /** Последние записки сотрудника — со статусом заявки и тем, сколько по ней уже оплачено (платежи приложения и рост «Оплачено» в таблице). */
   async botMyMemos(userId: string, take = 5) {
-    const ms = await this.prisma.paymentMemo.findMany({ where: { createdById: userId }, orderBy: { createdAt: 'desc' }, take, include: { contract: { include: contractInclude }, lines: { select: { amount: true, currency: true } } } });
-    const reqs = await this.prisma.paymentRequest.findMany({ where: { id: { in: ms.map((m) => m.requestId).filter(Boolean) as string[] } }, select: { id: true, status: true } });
+    const ms = await this.prisma.paymentMemo.findMany({ where: { createdById: userId }, orderBy: { createdAt: 'desc' }, take, include: { contract: { include: contractInclude }, lines: { select: { amount: true, currency: true, requestId: true, contractId: true } } } });
+    const reqs = await this.prisma.paymentRequest.findMany({ where: { id: { in: ms.flatMap((m) => [m.requestId, ...m.lines.map((l) => l.requestId)]).filter(Boolean) as string[] } }, select: { id: true, status: true } });
     const st = new Map(reqs.map((r) => [r.id, r.status]));
+    const cover = await requestCoverage(this.prisma, ms.flatMap((m) => [m.contractId, ...m.lines.map((l) => l.contractId)]));
     return ms.map((m) => {
-      const sums = new Map<string, Prisma.Decimal>();
-      for (const x of [{ amount: m.amount, currency: m.currency }, ...m.lines]) sums.set(x.currency, (sums.get(x.currency) ?? new Prisma.Decimal(0)).plus(x.amount));
-      return { id: m.id, number: m.number, memoDate: m.memoDate, status: m.status, requestStatus: (m.requestId && st.get(m.requestId)) || null, supplier: m.contract.supplier.name, contractNo: m.contract.number, lines: 1 + m.lines.length, totals: [...sums].map(([currency, a]) => ({ currency, amount: a.toFixed(2) })), url: this.publicUrl(m.viewToken) };
+      const parts = [{ amount: m.amount, currency: m.currency, requestId: m.requestId }, ...m.lines];
+      const sums = new Map<string, Prisma.Decimal>(), paid = new Map<string, Prisma.Decimal>();
+      let all = parts.length > 0, any = false;
+      for (const x of parts) {
+        sums.set(x.currency, (sums.get(x.currency) ?? new Prisma.Decimal(0)).plus(x.amount));
+        const status = x.requestId ? st.get(x.requestId) : undefined;
+        const cv = x.requestId ? cover.get(x.requestId) : undefined;
+        const got = status === 'PAID' ? x.amount : new Prisma.Decimal(cv?.paid ?? 0);
+        if (got.gt(0)) { any = true; paid.set(x.currency, (paid.get(x.currency) ?? new Prisma.Decimal(0)).plus(got)); }
+        if (!(status === 'PAID' || cv?.state === 'PAID')) all = false;
+      }
+      const payState = all ? 'PAID' : any ? 'PARTIAL' : 'NONE';
+      return {
+        id: m.id, number: m.number, memoDate: m.memoDate, status: m.status, requestStatus: (m.requestId && st.get(m.requestId)) || null, supplier: m.contract.supplier.name, contractNo: m.contract.number, lines: 1 + m.lines.length,
+        totals: [...sums].map(([currency, a]) => ({ currency, amount: a.toFixed(2) })), payState,
+        paid: [...paid].map(([currency, a]) => ({ currency, amount: a.toFixed(2) })), url: this.publicUrl(m.viewToken),
+      };
     });
   }
 

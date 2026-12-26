@@ -1212,6 +1212,17 @@ describe('бот документов', () => {
     expect(texts().at(-1)).toMatch(/🗂 Ваши последние записки:[\s\S]*🖨 https:\/\/pf\.example\.test\/api\/memos\/p\//);
     void b;
   });
+
+  it('«Мои записки» в боте показывают оплату по заявке: частично — сколько из суммы, затем полностью', async () => {
+    const id = await contract(`BOTPAY-${uniq()}`, '1000', '0');
+    const memo = (await post(mgr, '/api/memos').send({ contractId: id, option: 'rest' })).body;
+    const mine = async () => (await app.get(MemosServiceRef()).botMyMemos(mgr.id, 50)).find((m) => m.number === memo.number)!;
+    expect((await mine()).payState).toBe('NONE');
+    await prisma.sheetChange.create({ data: { sourceId: 'test', contractId: id, kind: 'PAID', field: 'Оплачено', fromValue: '0.00', toValue: '400.00', at: new Date(Date.now() + 1000) } });
+    expect(await mine()).toMatchObject({ payState: 'PARTIAL', paid: [{ currency: 'UZS', amount: '400.00' }] });
+    await prisma.sheetChange.create({ data: { sourceId: 'test', contractId: id, kind: 'PAID', field: 'Оплачено', fromValue: '400.00', toValue: '1000.00', at: new Date(Date.now() + 2000) } });
+    expect((await mine()).payState).toBe('PAID');
+  });
 });
 
 describe('удаление договора (право «Удаление договоров»)', () => {
