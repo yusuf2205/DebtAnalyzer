@@ -4,7 +4,7 @@ import { api, money } from './api';
 import { Icon } from './icons';
 
 export const STATE: Record<string, [string, string]> = {
-  UNPAID: ['Не оплачен', 'b-err'], PARTIAL: ['Частично', 'b-mute'], PAID: ['Оплачен', 'b-ok'], OVERPAID: ['Переплата', 'b-info'],
+  UNPAID: ['Не оплачен', 'b-err'], PARTIAL: ['Частично', 'b-warn'], PAID: ['Оплачен', 'b-ok'], OVERPAID: ['Переплата', 'b-info'],
 };
 export const PAY_STATUS: Record<string, [string, string]> = {
   DRAFT: ['Черновик', 'b-mute'], PENDING: ['Ожидает подтверждения', 'b-warn'], APPROVED: ['Подтверждён', 'b-ok'], REJECTED: ['Отклонён', 'b-err'], CANCELLED: ['Отменён', 'b-mute'],

@@ -381,6 +381,8 @@ model GoogleSource {
   hookTokenHash   String?           @unique
   /// gid листа sheetName (для ссылки на строку договора); узнаётся сам и запоминается
   sheetGid        String?
+  /// Какие строки договоров приложение закрасило по оплате: { contractId: "PAID" | "PARTIAL" } — перекрашивается только то, что изменилось
+  paidColors      Json?
   lastSyncAt      DateTime?
   nextSyncAt      DateTime?
   /// CHANGES | UNCHANGED | ERROR

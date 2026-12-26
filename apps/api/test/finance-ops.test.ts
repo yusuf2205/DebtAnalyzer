@@ -153,6 +153,28 @@ describe('заявки на оплату и платёжный календар�
     expect((await post(fin, `/api/payment-requests/${r2.body.id}/reject`).send({ reason: 'нет денег' })).body).toMatchObject({ status: 'REJECTED', rejectReason: 'нет денег' });
     expect((await post(mgr, `/api/payment-requests/${r2.body.id}/cancel`)).body.status).toBe('CANCELLED');
   });
+
+  it('оплата по заявке видна сама: платежи приложения и рост «Оплачено» в таблице гасят заявки по очереди — частично, затем полностью', async () => {
+    const c = await newContract({ amount: '10000', currency: 'UZS' });
+    const due = iso(new Date(Date.now() + 3 * 86400_000));
+    const r1 = (await post(mgr, '/api/payment-requests').send({ contractId: c.id, amount: '3000', dueDate: due })).body;
+    const r2 = (await post(mgr, '/api/payment-requests').send({ contractId: c.id, amount: '2000', dueDate: due })).body;
+    const view = async () => new Map((await get(fin, `/api/payment-requests?contractId=${c.id}`)).body.items.map((x: any) => [x.id, [x.payState, x.paidAmount]]));
+    expect((await view()).get(r1.id)).toEqual(['NONE', '0.00']);
+    // бухгалтер отметил в таблице 1 000 — первая заявка оплачена частично
+    await prisma.sheetChange.create({ data: { sourceId: 'test', contractId: c.id, kind: 'PAID', field: 'Оплачено', fromValue: '0.00', toValue: '1000.00', at: new Date() } });
+    let v = await view();
+    expect(v.get(r1.id)).toEqual(['PARTIAL', '1000.00']);
+    expect(v.get(r2.id)).toEqual(['NONE', '0.00']);
+    // платёж приложения 2 500: первая закрыта, остаток 500 — на вторую
+    const p = await pay(mgr, c.id, { amount: '2500', submit: true });
+    expect((await post(fin, `/api/payments/${p.body.id}/approve`).send({})).status).toBe(201);
+    v = await view();
+    expect(v.get(r1.id)).toEqual(['PAID', '3000.00']);
+    expect(v.get(r2.id)).toEqual(['PARTIAL', '500.00']);
+    // то же — в служебных записках не ломается (поле pay есть у записок без заявок — null)
+    expect((await get(fin, `/api/memos?contractId=${c.id}`)).status).toBe(200);
+  });
 });
 
 /** Выписка банк-клиента: шапка над таблицей, колонки как в выгрузке, дебет/кредит раздельно. */

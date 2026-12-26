@@ -60,11 +60,12 @@ const COL: Record<string, number> = { project: 3, number: 4, supplier: 5, goods:
 const grid = new Map<number, Map<number, string | number>>(); // строка -> (столбец -> значение)
 const writes: { range: string; value: unknown }[] = [];
 const formulas = new Set<string>(); // «строка:столбец» — ячейки с формулой
+const paints: { row: number; sheetId: number; color: unknown }[] = []; // заливка строк (spreadsheets:batchUpdate)
 let readCount = 0;
 const put = (r: number, c: number, v: string | number | null) => { const row = grid.get(r) ?? new Map(); if (v === null || v === '') row.delete(c); else row.set(c, v); grid.set(r, row); };
 const cell = (r: number, c: number) => grid.get(r)?.get(c);
 function resetGrid(rows: { sup: string; no: string; amount: number; paid: number; cur: string; project?: string; exec?: string; w1?: number }[]) {
-  grid.clear(); writes.length = 0; formulas.clear();
+  grid.clear(); writes.length = 0; formulas.clear(); paints.length = 0;
   HEAD.forEach((h, i) => h && put(5, i + 1, h));
   put(3, COL.w1, 'Декабрь'); put(3, COL.w2, 'Декабрь'); put(4, COL.w1, 'W1'); put(4, COL.w2, 'W2');
   rows.forEach((x, i) => {
@@ -104,6 +105,13 @@ beforeAll(async () => {
           put(Number(m[2]), colNum(m[1]!), d.values[0][0]); writes.push({ range: d.range, value: d.values[0][0] });
         }
         res.writeHead(200, { 'content-type': 'application/json' }); return void res.end('{"totalUpdatedCells":1}');
+      }
+      if (u.pathname === `/v4/spreadsheets/${SHEET_ID}:batchUpdate` && req.method === 'POST') {
+        for (const q of JSON.parse(body).requests) {
+          const rc = q.repeatCell;
+          paints.push({ row: rc.range.startRowIndex + 1, sheetId: rc.range.sheetId, color: rc.cell.userEnteredFormat.backgroundColor ?? null });
+        }
+        res.writeHead(200, { 'content-type': 'application/json' }); return void res.end('{}');
       }
       res.writeHead(404); res.end();
     });
@@ -389,6 +397,29 @@ describe('живая синхронизация: приложение → таб
     await sync();
     expect(cell(6, COL.paid)).toBe(paidBefore);
     expect(Number((await admin.agent.get(`/api/contracts/${c.id}`)).body.debt)).toBe(debtApp + 100);
+  });
+
+  it('строки договоров закрашиваются по оплате: зелёная — оплачен, жёлтая — частично; перекрашивается только изменившееся', async () => {
+    const GREEN = { red: 0.851, green: 0.918, blue: 0.827 }, YELLOW = { red: 1, green: 0.949, blue: 0.8 };
+    const colorOf = (row: number) => [...paints].reverse().find((p) => p.row === row)?.color;
+    await sync();
+    const c = await contractBy('Л-1 от 01.03.2026');
+    const st = (await admin.agent.get(`/api/contracts/${c.id}`)).body;
+    expect(st.state).toBe('PARTIAL');
+    expect(c.sourceRow).toBe(6);
+    expect(colorOf(6)).toEqual(YELLOW);                                                    // оплачен частично — жёлтая
+    expect(paints.every((p) => p.sheetId === 1)).toBe(true);                               // нужный лист
+    paints.length = 0; await sync(); expect(paints).toHaveLength(0);                       // без изменений ничего не перекрашивается
+    // оплатили остаток — строка становится зелёной
+    const p = await post(admin, '/api/payments').send({ contractId: c.id, paymentDate: new Date().toISOString().slice(0, 10), amount: st.debt, idempotencyKey: randomUUID(), submit: true });
+    await post(fin, `/api/payments/${p.body.id}/approve`).send({});
+    await sync();
+    expect(colorOf(6)).toEqual(GREEN);
+    expect((await admin.agent.get(`/api/contracts/${c.id}`)).body.state).toBe('PAID');
+    // сторно — снова жёлтая
+    await post(fin, `/api/payments/${p.body.id}/reverse`).send({ reason: 'ошибка' });
+    await sync();
+    expect(colorOf(6)).toEqual(YELLOW);
   });
 
   it('защита: массовая запись (больше 200 ячеек) без подтверждения администратора не выполняется', async () => {

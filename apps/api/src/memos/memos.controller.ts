@@ -1,3 +1,4 @@
+import { requestCoverage } from '../common/request-coverage';
 import { BadRequestException, ConflictException, Body, Controller, Delete, ForbiddenException, Get, HttpCode, NotFoundException, Param, ParseUUIDPipe, Post, Put, Query, Res, StreamableFile, UploadedFile, UseInterceptors } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { readFile } from 'node:fs/promises';
@@ -43,14 +44,16 @@ export class MemosController {
     });
     const reqIds = items.flatMap((m) => [m.requestId, ...m.lines.map((l) => l.requestId)]).filter(Boolean) as string[];
     const reqs = new Map((await this.prisma.paymentRequest.findMany({ where: { id: { in: reqIds } }, select: { id: true, status: true } })).map((r) => [r.id, r.status]));
+    const cover = await requestCoverage(this.prisma, items.flatMap((m) => [m.contractId, ...m.lines.map((l) => l.contractId)]));
+    const pay = (id: string | null) => (id ? cover.get(id) ?? null : null);
     return {
       items: items.map((m) => ({
         id: m.id, number: m.number, memoDate: m.memoDate.toISOString().slice(0, 10), contract: { id: m.contract.id, number: m.contract.number }, supplier: m.contract.supplier,
         amount: m.amount.toFixed(2), currency: m.currency, percent: m.percent.toString(), stage: m.stage, stageLabel: STAGES[m.stage as Stage] ?? m.stage, note: m.note,
-        responsible: m.responsible, source: m.source, status: m.status, requestId: m.requestId, requestStatus: m.requestId ? reqs.get(m.requestId) ?? null : null,
+        responsible: m.responsible, source: m.source, status: m.status, requestId: m.requestId, requestStatus: m.requestId ? reqs.get(m.requestId) ?? null : null, pay: pay(m.requestId),
         createdAt: m.createdAt, viewUrl: this.memos.publicUrl(m.viewToken), mine: m.createdById === u.id, lines: m.lines.map((l) => ({
           position: l.position, contract: { id: l.contract.id, number: l.contract.number }, supplier: l.contract.supplier, amount: l.amount.toFixed(2), currency: l.currency,
-          note: l.note, requestStatus: l.requestId ? reqs.get(l.requestId) ?? null : null,
+          note: l.note, requestStatus: l.requestId ? reqs.get(l.requestId) ?? null : null, pay: pay(l.requestId),
         })),
       })),
     };

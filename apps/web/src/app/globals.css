@@ -137,6 +137,7 @@ select.input { padding-right: 28px; }
 .memo-row.memo-ok > td:first-child { box-shadow: inset 4px 0 0 var(--paid); }
 .memo-row.memo-bad > td { background: color-mix(in srgb, var(--debt) 7%, transparent); }
 .memo-row.memo-bad > td:first-child { box-shadow: inset 4px 0 0 var(--debt); }
+.memo-row.memo-part > td { background: color-mix(in srgb, var(--pending) 8%, transparent); }
 .memo-row.memo-part > td:first-child { box-shadow: inset 4px 0 0 var(--pending); }
 .memo-state { display: inline-flex; align-items: center; gap: 4px; padding: 1px 8px; border-radius: 999px; font-size: 11.5px; font-weight: 600; white-space: nowrap; }
 .memo-state.ok { background: var(--paid); color: #fff; }
@@ -145,7 +146,7 @@ select.input { padding-right: 28px; }
 @media (max-width: 767px) {
   .tbl:not(.tbl-keep) tr.memo-row.memo-ok { background: color-mix(in srgb, var(--paid) 9%, transparent); box-shadow: inset 4px 0 0 var(--paid); }
   .tbl:not(.tbl-keep) tr.memo-row.memo-bad { background: color-mix(in srgb, var(--debt) 7%, transparent); box-shadow: inset 4px 0 0 var(--debt); }
-  .tbl:not(.tbl-keep) tr.memo-row.memo-part { box-shadow: inset 4px 0 0 var(--pending); }
+  .tbl:not(.tbl-keep) tr.memo-row.memo-part { background: color-mix(in srgb, var(--pending) 8%, transparent); box-shadow: inset 4px 0 0 var(--pending); }
   .tbl:not(.tbl-keep) tr.memo-row > td { background: transparent; box-shadow: none; }
 }
 

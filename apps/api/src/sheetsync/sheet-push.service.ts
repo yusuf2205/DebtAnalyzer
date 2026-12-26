@@ -6,16 +6,21 @@ import { AuditService } from '../audit/audit.service';
 import { GoogleClient } from '../google/google-client.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { splitSupplierInn } from '../memos/memo-format';
+import { contractDebt, netPaidMap } from '../common/metrics';
 
 const MAX_WRITES = 200;        // больше за один раз без явного подтверждения администратора не пишем (защита при первом включении)
 const MAX_APPEND = 50;
+const MAX_PAINT = 500;
+/** Заливка строки договора по оплате: светло-зелёная — оплачен полностью, светло-жёлтая — частично (как «светло-зелёный 3» и «светло-жёлтый 3» в Google Таблицах) */
+const PAINT = { PAID: { red: 0.851, green: 0.918, blue: 0.827 }, PARTIAL: { red: 1, green: 0.949, blue: 0.8 } } as const;
+type Paint = keyof typeof PAINT;
 const norm = (v: unknown) => (v === null || v === undefined ? '' : String(v).trim());
 const sameMoney = (a: unknown, b: unknown) => { const x = norm(a), y = norm(b); if (!x && !y) return true; if (!x || !y) return dec(x || '0').eq(dec(y || '0')); return dec(x).eq(dec(y)); };
 const joinNotes = (r: ParsedRow) => [r.notes, ...r.planNotes].filter(Boolean).join('\n') || null;
 const colName = (n: number) => { let s = ''; while (n > 0) { const m = (n - 1) % 26; s = String.fromCharCode(65 + m) + s; n = Math.floor((n - 1) / 26); } return s; };
 
 export interface PushReport {
-  at: string; written: number; rowsAppended: number; paidSynced: number;
+  at: string; written: number; rowsAppended: number; paidSynced: number; painted?: number;
   skipped: { contract: string | null; field: string; reason: string }[];
   blocked?: { planned: number; limit: number };
   error?: string;
@@ -66,6 +71,13 @@ export class SheetPushService {
     const pay = src.writePaid ? await this.prisma.payment.findMany({ where: { status: 'APPROVED', reflectedInOpening: false, contractId: { in: contracts.map((c) => c.id) } } }) : [];
     const payBy = new Map<string, typeof pay>();
     for (const p of pay) payBy.set(p.contractId, [...(payBy.get(p.contractId) ?? []), p]);
+    // Состояние оплаты договора (с учётом всех подтверждённых платежей приложения) — для заливки строки
+    const net = await netPaidMap(this.prisma, contracts.map((c) => c.id));
+    const paintOf = (c: (typeof contracts)[number]): Paint | null => {
+      const st = contractDebt({ amount: c.amount, openingPaid: c.openingPaid, currency: c.currency, newPaid: net.get(c.id) }).state;
+      return st === 'PAID' || st === 'OVERPAID' ? 'PAID' : st === 'PARTIAL' ? 'PARTIAL' : null;
+    };
+    const rowOf = new Map<string, number>();
     const paidTarget = (c: (typeof contracts)[number]) => {
       const list = payBy.get(c.id) ?? [];
       return { total: list.reduce((a, p) => a.plus(p.signedAmount?.toString() ?? 0), dec(c.openingPaid.toString())), ids: list.map((p) => p.id) };
@@ -100,6 +112,7 @@ export class SheetPushService {
         continue;
       }
       used.add(row);
+      rowOf.set(c.id, row.rowNumber);
       const w = (key: keyof NonNullable<LayoutMapping['fields']>, label: string, value: string | number | null, extra?: Partial<Write>) => {
         const col = layout.fields[key];
         if (col === undefined) { skip(c, label, 'в таблице нет такой колонки'); return; }
@@ -114,7 +127,8 @@ export class SheetPushService {
       if (!sameMoney(c.amount.toString(), row.amount)) w('amount', 'Сумма договора', Number(c.amount.toString()));
       if (c.currency !== row.currency && !o.skip?.has(`${c.id}:currency`)) w('currency', 'Валюта', c.currency);
       if (!row.planNotes.length && norm(c.notes) !== norm(row.notes)) w('notes', 'Примечание', c.notes ?? '');
-      if (src.writePaid && row.openingPaid !== null) {
+      // пустая ячейка «Оплачено» тоже заполняется (первая оплата по договору), если в таблице есть эта колонка
+      if (src.writePaid && layout.fields.paid !== undefined) {
         const t = paidTarget(c);
         if (!sameMoney(t.total.toFixed(2), row.openingPaid)) w('paid', 'Оплачено', Number(t.total.toFixed(2)), { paid: { newPaid: t.total.toFixed(2), oldOpening: c.openingPaid.toFixed(2), paymentIds: t.ids } });
       }
@@ -180,14 +194,24 @@ export class SheetPushService {
         }
       }
       appended.push({ c, row });
+      rowOf.set(c.id, row);
     }
     for (const c of append.slice(MAX_APPEND)) skip(c, 'Новая строка', `за один раз добавляется не больше ${MAX_APPEND} строк — остальные в следующий раз`);
 
-    if (!writes.length) return;
+    // Заливка строк: только там, где состояние оплаты изменилось с прошлого раза (ручное оформление остальных строк не трогаем)
+    const prev = (src.paidColors ?? {}) as Record<string, Paint>;
+    const paints = contracts.flatMap((c) => {
+      const row = rowOf.get(c.id); if (!row) return [];
+      const want = paintOf(c), had = prev[c.id] ?? null;
+      return want === had ? [] : [{ id: c.id, row, want }];
+    }).slice(0, MAX_PAINT);
+
+    if (!writes.length) { await this.paint(src, cred.refreshTokenEnc, sheet.colCount, paints, prev, rep); return; }
     // Стирание своих ошибочных копий под итогами в лимит не входит (оно строго по номеру, сумме и валюте договора)
     const planned = writes.filter((w) => w.label !== 'Стёрта ошибочная копия под итогами').length;
     if (planned > MAX_WRITES && !o.force) {
       rep.blocked = { planned, limit: MAX_WRITES };
+      await this.paint(src, cred.refreshTokenEnc, sheet.colCount, paints, prev, rep);
       return;
     }
 
@@ -209,5 +233,24 @@ export class SheetPushService {
       meta: { cells: writes.length, rowsAppended: appended.length, strayRowsCleared: cleared, paidSynced: rep.paidSynced, sample: writes.slice(0, 15).map((x) => `${x.contractNo ?? '—'}: ${x.label} → ${x.value === '' ? '(пусто)' : x.value}`) }, ip,
     });
     this.log.log(`Запись в таблицу ${src.id}: ячеек ${writes.length}, новых строк ${appended.length}, оплат ${rep.paidSynced}`);
+    await this.paint(src, cred.refreshTokenEnc, sheet.colCount, paints, prev, rep);
+  }
+
+  /** Закрашивает строки договоров по оплате и запоминает, что закрашено (повторно та же строка не перекрашивается). */
+  private async paint(src: GoogleSource, refreshTokenEnc: string, cols: number, paints: { id: string; row: number; want: Paint | null }[], prev: Record<string, Paint>, rep: PushReport) {
+    if (!paints.length) return;
+    const token = await this.client.accessToken(refreshTokenEnc);
+    let gid = src.sheetGid;
+    if (!gid) {
+      gid = await this.client.sheetGid(src, token).catch(() => null);
+      if (gid) await this.prisma.googleSource.update({ where: { id: src.id }, data: { sheetGid: gid } }).catch(() => undefined);
+    }
+    if (!gid) { rep.skipped.push({ contract: null, field: 'Цвет строк', reason: `не удалось узнать лист «${src.sheetName}» — строки не закрашены` }); return; }
+    await this.client.paintRows(src.spreadsheetId, token, Number(gid), paints.map((p) => ({ row: p.row, cols, color: p.want ? PAINT[p.want] : null })));
+    const next = { ...prev };
+    for (const p of paints) { if (p.want) next[p.id] = p.want; else delete next[p.id]; }
+    await this.prisma.googleSource.update({ where: { id: src.id }, data: { paidColors: next } });
+    rep.painted = paints.length;
+    this.log.log(`Таблица ${src.id}: закрашено строк по оплате ${paints.length}`);
   }
 }

@@ -169,4 +169,21 @@ export class GoogleClient {
     if (res.status === 401 || res.status === 403) throw new GoogleAccessError('Нет права записи в таблицу: подключите Google-аккаунт с разрешением на запись.');
     if (!res.ok) throw new UnprocessableEntityException(`Google Sheets API не принял запись (ошибка ${res.status})`);
   }
+  /** Заливка строк (spreadsheets:batchUpdate, repeatCell): color — цвет 0..1, null — убрать заливку. Меняется только цвет фона, значения и прочее оформление — нет. */
+  async paintRows(id: string, accessToken: string, sheetId: number, rows: { row: number; cols: number; color: { red: number; green: number; blue: number } | null }[]): Promise<void> {
+    if (!rows.length) return;
+    const requests = rows.map((r) => ({
+      repeatCell: {
+        range: { sheetId, startRowIndex: r.row - 1, endRowIndex: r.row, startColumnIndex: 0, endColumnIndex: r.cols },
+        cell: { userEnteredFormat: r.color ? { backgroundColor: r.color } : {} },
+        fields: 'userEnteredFormat.backgroundColor',
+      },
+    }));
+    let res: Response;
+    try {
+      res = await fetch(`${this.cfg().google.apiBase}/v4/spreadsheets/${id}:batchUpdate`, { method: 'POST', headers: { authorization: `Bearer ${accessToken}`, 'content-type': 'application/json' }, signal: AbortSignal.timeout(60_000), body: JSON.stringify({ requests }) });
+    } catch { throw new UnprocessableEntityException('Не удалось связаться с Google Sheets API'); }
+    if (res.status === 401 || res.status === 403) throw new GoogleAccessError('Нет права записи в таблицу: подключите Google-аккаунт с разрешением на запись.');
+    if (!res.ok) throw new UnprocessableEntityException(`Google Sheets API не принял оформление (ошибка ${res.status})`);
+  }
 }

@@ -10,8 +10,8 @@ import { confirmDialog } from '@/lib/dialogs';
 type Memo = {
   id: string; number: string; memoDate: string; contract: { id: string; number: string | null }; supplier: { id: string; name: string };
   amount: string; currency: string; percent: string; stage: string; stageLabel: string; note: string; responsible: string; source: string;
-  status: 'ACTIVE' | 'CANCELLED'; requestStatus: string | null; viewUrl: string; mine: boolean;
-  lines: { position: number; contract: { id: string; number: string | null }; supplier: { id: string; name: string }; amount: string; currency: string; note: string; requestStatus: string | null }[];
+  status: 'ACTIVE' | 'CANCELLED'; requestStatus: string | null; pay: Pay | null; viewUrl: string; mine: boolean;
+  lines: { position: number; contract: { id: string; number: string | null }; supplier: { id: string; name: string }; amount: string; currency: string; note: string; requestStatus: string | null; pay: Pay | null }[];
 };
 type Created = { number: string; viewUrl: string; addedLine?: number | null; id?: string };
 /** В эту записку добавляется ещё один договор */
@@ -30,17 +30,28 @@ type ReadResult = {
 type Tg = { botConfigured: boolean; aiConfigured: boolean; botUsername: string | null; links: { id: string; username: string | null; createdAt: string }[] };
 type Template = { prefix: string; startNumber: number; addressee: string[]; intro: string; signers: { title: string; name: string }[]; copiesPerPage: 1 | 2 | 3; ownInn: string };
 
+/** Сколько по заявке записки уже оплачено: платежи приложения и рост «Оплачено» в Google Таблице */
+type Pay = { paid: string; state: 'NONE' | 'PARTIAL' | 'PAID' };
 const REQ: Record<string, [string, string]> = { REQUESTED: ['на согласовании', 'b-warn'], APPROVED: ['согласована', 'b-ok'], REJECTED: ['отклонена', 'b-err'], PAID: ['оплачена', 'b-ok'], CANCELLED: ['отменена', 'b-mute'] };
 /** Итог по записке: все заявки согласованы/оплачены — «согласована» (зелёная), есть отклонённые — красная, часть согласована — жёлтая полоса. */
 const memoState = (m: Memo): { cls: string; badge: [string, string] | null } => {
   if (m.status === 'CANCELLED') return { cls: '', badge: null };
   const st = [m.requestStatus, ...m.lines.map((l) => l.requestStatus)];
-  if (st.every((x) => x === 'PAID')) return { cls: 'memo-ok', badge: ['✓ Оплачена', 'ok'] };
+  const pays = [m.pay, ...m.lines.map((l) => l.pay)];
+  if (st.every((x, i) => x === 'PAID' || pays[i]?.state === 'PAID')) return { cls: 'memo-ok', badge: ['✓ Оплачена', 'ok'] };
+  if (pays.some((p) => p && p.state !== 'NONE')) return { cls: 'memo-part', badge: ['Оплачена частично', 'part'] };
   if (st.every((x) => x === 'APPROVED' || x === 'PAID')) return { cls: 'memo-ok', badge: ['✓ Согласована', 'ok'] };
   if (st.some((x) => x === 'REJECTED')) return { cls: 'memo-bad', badge: ['✕ Отклонена', 'bad'] };
   if (st.some((x) => x === 'APPROVED' || x === 'PAID')) return { cls: 'memo-part', badge: ['Согласована частично', 'part'] };
   return { cls: '', badge: null };
 };
+/** Под статусом заявки: сколько уже оплачено (видно и до того, как финансист отметит заявку оплаченной) */
+function PayNote({ pay, amount, currency, status }: { pay: Pay | null; amount: string; currency: string; status: string | null }) {
+  if (!pay || status === 'PAID' || status === 'CANCELLED' || status === 'REJECTED') return null;
+  if (pay.state === 'PAID') return <div className="text-xs b-ok font-semibold">✓ оплачено</div>;
+  if (pay.state === 'PARTIAL') return <div className="text-xs b-warn font-semibold" title="Платежи приложения и рост «Оплачено» в Google Таблице после заявки">оплачено {money(pay.paid, currency)} из {money(amount, currency)}</div>;
+  return null;
+}
 const ruDate = (iso: string) => new Date(`${iso}T00:00:00Z`).toLocaleDateString('ru-RU', { timeZone: 'UTC' });
 const pct = (p: string | number) => String(Number(p));
 
@@ -320,7 +331,7 @@ export default function MemosPage() {
                   <td>{m.supplier.name}</td>
                   <td className="text-right tabular-nums whitespace-nowrap font-semibold">{money(m.amount, m.currency)}</td>
                   <td>{m.note}{m.status === 'CANCELLED' && <span className="badge b-err ml-1">отменена</span>}</td>
-                  <td><span className={`badge ${rt}`}>{rl}</span></td>
+                  <td><span className={`badge ${rt}`}>{rl}</span><PayNote pay={m.pay} amount={m.amount} currency={m.currency} status={m.requestStatus} /></td>
                   <td className="whitespace-nowrap text-right">
                     <a className="btn" style={{ padding: '2px 10px' }} href={`/api/memos/${m.id}/pdf`} target="_blank" rel="noreferrer">Печать</a>{' '}
                     {m.status === 'ACTIVE' && m.mine && can('payments.create') && <button className="btn" style={{ padding: '2px 10px' }} title="Добавить в эту записку ещё один договор" onClick={() => { setAppendTo({ id: m.id, number: m.number }); setAdding(true); }}>+ Договор</button>}{' '}
@@ -335,7 +346,7 @@ export default function MemosPage() {
                     <td>{l.supplier.name}</td>
                     <td className="text-right tabular-nums whitespace-nowrap font-semibold">{money(l.amount, l.currency)}</td>
                     <td>{l.note}</td>
-                    <td><span className={`badge ${lt}`}>{ll}</span></td><td />
+                    <td><span className={`badge ${lt}`}>{ll}</span><PayNote pay={l.pay} amount={l.amount} currency={l.currency} status={l.requestStatus} /></td><td />
                   </tr>); })}
                 </Fragment>);
             })}</tbody>

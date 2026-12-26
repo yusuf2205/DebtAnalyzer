@@ -1,3 +1,4 @@
+import { requestCoverage } from '../common/request-coverage';
 import { BadRequestException, Body, ConflictException, Controller, ForbiddenException, Get, NotFoundException, Param, ParseUUIDPipe, Patch, Post, Query } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { z } from 'zod';
@@ -30,7 +31,8 @@ export class RequestsController {
   private async view(items: Full[]) {
     const ids = [...new Set(items.flatMap((r) => [r.createdById, r.decidedById, r.paidById]).filter(Boolean) as string[])];
     const name = new Map((await this.prisma.user.findMany({ where: { id: { in: ids } }, select: { id: true, name: true } })).map((u) => [u.id, u.name]));
-    const net = await netPaidMap(this.prisma, [...new Set(items.map((r) => r.contractId))]);
+    const cids = [...new Set(items.map((r) => r.contractId))];
+    const [net, cover] = await Promise.all([netPaidMap(this.prisma, cids), requestCoverage(this.prisma, cids)]);
     return items.map((r) => {
       // Состояние договора — чтобы по заявке было видно, сколько всего, сколько уже оплачено и что останется после оплаты
       const d = contractDebt({ amount: r.contract.amount, openingPaid: r.contract.openingPaid, currency: r.contract.currency, newPaid: net.get(r.contractId) });
@@ -39,6 +41,8 @@ export class RequestsController {
       amount: r.amount.toFixed(2), currency: r.currency, dueDate: r.dueDate.toISOString().slice(0, 10), comment: r.comment, status: r.status,
       createdBy: { id: r.createdById, name: name.get(r.createdById) ?? null }, createdAt: r.createdAt,
       decidedBy: r.decidedById ? { id: r.decidedById, name: name.get(r.decidedById) ?? null } : null, decidedAt: r.decidedAt, rejectReason: r.rejectReason,
+      // сколько по заявке уже оплачено (платежи приложения и рост «Оплачено» в таблице после её создания)
+      paidAmount: cover.get(r.id)?.paid ?? '0.00', payState: cover.get(r.id)?.state ?? 'NONE',
       paidAt: r.paidAt, paidBy: r.paidById ? { id: r.paidById, name: name.get(r.paidById) ?? null } : null, paymentId: r.paymentId, paidNote: r.paidNote,
       };
     });

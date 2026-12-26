@@ -11,6 +11,7 @@ import { confirmDialog, promptDialog } from '@/lib/dialogs';
 type Req = {
   id: string; contract: { id: string; number: string | null; status: string; amount?: string; paid?: string; debt?: string }; supplier: { id: string; name: string }; amount: string; currency: string; dueDate: string; comment: string | null; status: string;
   createdBy: { id: string; name: string | null }; decidedBy: { name: string | null } | null; rejectReason: string | null; paidNote: string | null; paymentId: string | null;
+  paidAmount?: string; payState?: 'NONE' | 'PARTIAL' | 'PAID';
 };
 type Sum = { byCurrency: { currency: string; amount: string }[]; totalUzs: string; uzsComplete: boolean };
 type Cal = { today: string; days: { date: string; items: Req[]; approved: Sum; all: Sum }[]; overdue: Sum & { items: Req[] }; totals: { approved: Sum; requested: Sum }; awaiting: number };
@@ -97,6 +98,8 @@ function ReqRow({ r, onDone, today: todayIso }: { r: Req; onDone: () => void; to
 
       <div className="req-tags">
         <span className={`badge ${tone}`}>{label}</span>
+        {r.status !== 'PAID' && r.payState === 'PAID' && <span className="badge b-ok" title="Сумма заявки уже оплачена: платежи приложения и рост «Оплачено» в Google Таблице после заявки">✓ оплачено — отметьте заявку</span>}
+        {r.status !== 'PAID' && r.payState === 'PARTIAL' && <span className="badge b-warn" title="Платежи приложения и рост «Оплачено» в Google Таблице после заявки">оплачено частично: {money(r.paidAmount!, r.currency)} из {money(r.amount, r.currency)}</span>}
         <span className={`req-tag ${open && late > 0 ? 'req-tag-bad' : open && late === 0 ? 'req-tag-warn' : ''}`} title={`Оплатить до ${fmtDate(r.dueDate)}`}>
           <Icon name="calendar" size={14} />{due}{open && late !== 0 && <span className="muted"> · {fmtDate(r.dueDate)}</span>}
         </span>
