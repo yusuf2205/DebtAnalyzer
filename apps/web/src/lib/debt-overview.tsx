@@ -30,17 +30,25 @@ export function DebtOverview({ d }: { d: any }) {
   const [rows, setRows] = useState<any>(null);
   const [edit, setEdit] = useState<string | null>(null);
   const [tick, setTick] = useState(0);
+  // Свёрнут по умолчанию; выбор запоминается в браузере
+  const [open, setOpen] = useState(false);
+  useEffect(() => { setOpen(localStorage.getItem('pf.debtOverview') === 'open'); }, []);
+  const toggle = (o: boolean) => { setOpen(o); localStorage.setItem('pf.debtOverview', o ? 'open' : 'closed'); };
   useLiveRefresh(() => setTick((t) => t + 1));
   useEffect(() => {
+    if (!open) return;
     const [s, dir] = sort.split(':');
     const t = setTimeout(() => api('GET', `/contracts?status=ACTIVE&state=OPEN&sort=${s}&dir=${dir}&pageSize=${limit}${cur ? `&currency=${cur}` : ''}${q.trim() ? `&q=${encodeURIComponent(q.trim())}` : ''}`).then(setRows).catch(() => {}), q ? 250 : 0);
     return () => clearTimeout(t);
-  }, [cur, q, sort, limit, tick]);
+  }, [cur, q, sort, limit, tick, open]);
 
   const k = d.kpi, byCur: any[] = k.byCurrency;
   const maxUsd = Math.max(1, ...byCur.map((c) => Number(c.usd?.debt ?? 0)));
   return (
-    <section className="space-y-4" aria-label="Обзор задолженности">
+    <details className="panel p-4 debt-ov" open={open} onToggle={(e) => { const o = (e.currentTarget as HTMLDetailsElement).open; if (o !== open) toggle(o); }}>
+      <summary className="font-semibold">Обзор задолженности в USD и договоры с долгом {d.kpi.totalUsd.debt != null && <span className="muted font-normal text-sm">· долг {usd(d.kpi.totalUsd.debt)}</span>}</summary>
+      {open && (
+    <section className="space-y-4 mt-4" aria-label="Обзор задолженности">
       <div className="grid lg:grid-cols-2 gap-4">
         <div className="panel p-5 flex flex-col gap-4">
           <div className="flex justify-between items-start"><span className="muted text-xs font-semibold tracking-wider">ИТОГОВАЯ ЗАДОЛЖЕННОСТЬ (В ПЕРЕСЧЁТЕ НА USD)</span><Icon name="payments" size={17} /></div>
@@ -96,6 +104,7 @@ export function DebtOverview({ d }: { d: any }) {
       </div>
       {rows && rows.total > rows.items.length && <button className="btn" onClick={() => setLimit(limit + 30)}>Показать ещё ({rows.total - rows.items.length})</button>}
       {edit && <ContractEditor id={edit} onClose={() => setEdit(null)} onSaved={() => { setEdit(null); setTick((t) => t + 1); }} />}
-    </section>
+    </section>)}
+    </details>
   );
 }

@@ -70,22 +70,6 @@ export default function DashboardPage() {
   return (
     <div className="space-y-5 max-w-7xl">
       <DataQualityBanner />
-      <section className="hero">
-        {d?.plant && <div className="deco hidden sm:block" title={PLANT_RULE_TEXT}><Plant plant={d.plant} /></div>}
-        <p className="muted text-sm">{new Date().toLocaleDateString('ru-RU', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}</p>
-        <h1>{greeting(me?.name || 'коллега')}</h1>
-        <p className="muted mt-1 max-w-xl hidden sm:block">Главное по задолженности перед поставщиками: сколько должны, сколько уже оплачено и что требует внимания.</p>
-        {d && <p className="text-sm mt-2 sm:mt-3"><b>{d.kpi.contracts}</b> <span className="muted">договоров</span> · <b>{d.kpi.suppliers}</b> <span className="muted">контрагентов</span>{!can('contracts.all') && <span className="muted"> · только ваши договоры</span>}</p>}
-        {d && !can('contracts.all') && <p className="text-sm mt-1"><SheetLinks className="underline" title="Все договоры — в Google Таблице (откроется в новой вкладке)" /></p>}
-        {d?.plant && (
-          <div className="mt-2 sm:mt-3 flex items-start gap-2 text-xs sm:text-sm max-w-xl" title={PLANT_RULE_TEXT}>
-            <span className={`badge ${d.plant.mood === 'healthy' ? 'b-ok' : d.plant.mood === 'thirsty' ? 'b-warn' : 'b-err'}`}>{STAGE_NAME[d.plant.stage as PlantStage]} · {MOOD_NAME[d.plant.mood as PlantMood]}</span>
-            <span className="muted">{d.plant.message}</span>
-          </div>)}
-      </section>
-      {error && <p role="alert" className="b-err">{error}</p>}
-      {d && <DebtOverview d={d} />}
-
       {/* Одна строка: «Фильтры» и (на телефоне) переключатель показателей; панель фильтров — под строкой */}
       <div className="flex gap-1.5 items-center overflow-x-auto">
         <button type="button" className={`chip shrink-0 ${filtersOpen ? 'chip-on' : ''}`} aria-expanded={filtersOpen} onClick={() => setFiltersOpen((o) => !o)}>Фильтры{activeFilters > 0 && <span className="badge b-ok" style={{ padding: '0 8px' }}>{activeFilters}</span>}</button>
@@ -123,6 +107,24 @@ export default function DashboardPage() {
           <UpcomingPanel d={d} />
         </div>
 
+      </>)}
+      <section className="hero">
+        {d?.plant && <div className="deco hidden sm:block" title={PLANT_RULE_TEXT}><Plant plant={d.plant} /></div>}
+        <p className="muted text-sm">{new Date().toLocaleDateString('ru-RU', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}</p>
+        <h1>{greeting(me?.name || 'коллега')}</h1>
+        <p className="muted mt-1 max-w-xl hidden sm:block">Главное по задолженности перед поставщиками: сколько должны, сколько уже оплачено и что требует внимания.</p>
+        {d && <p className="text-sm mt-2 sm:mt-3"><b>{d.kpi.contracts}</b> <span className="muted">договоров</span> · <b>{d.kpi.suppliers}</b> <span className="muted">контрагентов</span>{!can('contracts.all') && <span className="muted"> · только ваши договоры</span>}</p>}
+        {d && !can('contracts.all') && <p className="text-sm mt-1"><SheetLinks className="underline" title="Все договоры — в Google Таблице (откроется в новой вкладке)" /></p>}
+        {d?.plant && (
+          <div className="mt-2 sm:mt-3 flex items-start gap-2 text-xs sm:text-sm max-w-xl" title={PLANT_RULE_TEXT}>
+            <span className={`badge ${d.plant.mood === 'healthy' ? 'b-ok' : d.plant.mood === 'thirsty' ? 'b-warn' : 'b-err'}`}>{STAGE_NAME[d.plant.stage as PlantStage]} · {MOOD_NAME[d.plant.mood as PlantMood]}</span>
+            <span className="muted">{d.plant.message}</span>
+          </div>)}
+      </section>
+      {error && <p role="alert" className="b-err">{error}</p>}
+      {d && <DebtOverview d={d} />}
+
+      {d && (<>
         <details className="panel p-4">
           <summary className="font-semibold">Подробный анализ</summary>
           <div className="space-y-4 mt-4">

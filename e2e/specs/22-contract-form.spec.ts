@@ -48,7 +48,12 @@ test.describe('Форма договора, фильтр «оплачено/до
 
     // Главная: обзор задолженности в USD и таблица договоров с долгом
     await m.page.goto('/dashboard');
+    // Главное — вверху: плитки и «Требуют внимания» над приветствием; обзор в USD свёрнут, пока его не откроют (выбор запоминается)
+    const y = async (l: import('@playwright/test').Locator) => (await l.boundingBox())!.y;
+    expect(await y(m.page.getByText('Текущая задолженность').first())).toBeLessThan(await y(m.page.getByRole('heading', { level: 1 })));
     const ov = m.page.getByRole('region', { name: 'Обзор задолженности' });
+    await expect(ov).toHaveCount(0);
+    await m.page.getByText('Обзор задолженности в USD и договоры с долгом').click();
     await expect(ov.getByText('ИТОГОВАЯ ЗАДОЛЖЕННОСТЬ (В ПЕРЕСЧЁТЕ НА USD)')).toBeVisible();
     await ov.getByLabel('Поиск договоров с долгом').fill(tag);
     const row = ov.getByRole('row').filter({ hasText: `VODIY ${tag}` });
