@@ -17,6 +17,7 @@ export function middleware(req: NextRequest) {
     "worker-src 'self'",   // служебный скрипт sw.js (запасная страница без связи)
     "manifest-src 'self'",
     "object-src 'none'",
+    "frame-src blob:",   // готовая служебная записка (PDF, загруженный самим сайтом) показывается в окне для печати
     "base-uri 'self'",
     "form-action 'self'",
     // мини-приложение Telegram (/tg) в веб-версии Telegram открывается во фрейме web.telegram.org

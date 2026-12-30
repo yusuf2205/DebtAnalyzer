@@ -1,12 +1,14 @@
 'use client';
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { api, ApiError, money } from './api';
 import { useLiveRefresh } from './live';
 import { PeekShell, Row, Tile } from './peek-shell';
 import { useSession } from './session';
 import { PAY_KIND, PayBadge, Requisites, StateBadge } from './ui';
 import { confirmDialog, promptDialog } from '@/lib/dialogs';
+import { SupplierMemo } from './supplier-memo';
 
 const num = (v: any) => Number(v ?? 0);
 const dt = (v: string) => new Date(v).toLocaleDateString('ru-RU');
@@ -31,6 +33,8 @@ export function SupplierPeek({ id, onClose }: { id: string; onClose: () => void 
   const { data: s, error } = useLoad(`/suppliers/${id}`);
   const { data: pays } = useLoad<any>(`/payments?supplierId=${id}&pageSize=5`);
   const contracts: any[] = s ? [...s.contracts].filter((c) => c.status === 'ACTIVE').sort((a, b) => num(b.debt) - num(a.debt)) : [];
+  const [memo, setMemo] = useState(false);   // окно «Служебная записка на оплату»
+  const owed = contracts.filter((c) => num(c.debt) > 0);
 
   return (
     <PeekShell label="Краткая карточка контрагента" focusKey={id} onClose={onClose}
@@ -76,11 +80,13 @@ export function SupplierPeek({ id, onClose }: { id: string; onClose: () => void 
           <dl className="text-sm"><Row k="Написаний названия" v={String(s.aliases.length)} /></dl>
           <div className="flex gap-2 flex-wrap pt-1">
             <Link href={`/suppliers/${id}`} className="btn btn-primary">Открыть полностью</Link>
+            {can('payments.create') && owed.length > 0 && <button type="button" className="btn btn-primary" onClick={() => setMemo(true)}>📝 Служебная записка на оплату</button>}
             {can('contracts.manage') && s.status === 'ACTIVE' && <Link href={`/contracts/new?supplierId=${id}`} className="btn">Новый договор</Link>}
             <Link href={`/contracts?supplierId=${id}`} className="btn">Все договоры</Link>
             <Link className="btn" href={`/suppliers/${id}/statement`}>Акт сверки</Link>
           </div>
         </div>)}
+      {memo && s && createPortal(<SupplierMemo supplier={s.name} contracts={owed.map((c) => ({ id: c.id, number: c.number, currency: c.currency, debt: String(c.debt) }))} onClose={() => setMemo(false)} />, document.body)}
     </PeekShell>
   );
 }
