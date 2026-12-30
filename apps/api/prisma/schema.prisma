@@ -82,6 +82,8 @@ model User {
   memoNextSeq        Int?
   /// false — пользователь пришёл через регистрацию в Telegram и ещё не задавал пароль для сайта (задаётся один раз в мини-приложении)
   sitePasswordSet    Boolean     @default(true)
+  /// Удалён администратором: не входит, не виден в списке, email освобождён; имя остаётся в истории операций
+  deletedAt          DateTime?
   contractsCreated   Contract[]  @relation("ContractCreatedBy")
 }
 

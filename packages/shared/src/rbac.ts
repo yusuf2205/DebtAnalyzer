@@ -30,7 +30,7 @@ export const ROLE_PERMISSIONS: Record<Role, readonly Permission[]> = {
   SUPER_ADMIN: PERMISSIONS,
   // ADMIN управляет системой и пользователями, но не подтверждает платежи (разделение обязанностей) и не управляет ролями.
   // Удаление договоров — только SUPER_ADMIN; другим ролям его выдаёт SUPER_ADMIN в «Роли и права».
-  ADMIN: PERMISSIONS.filter((p) => p !== 'payments.approve' && p !== 'payments.reverse' && p !== 'roles.manage' && p !== 'sheets.changes' && p !== 'contracts.delete'),
+  ADMIN: PERMISSIONS.filter((p) => p !== 'payments.approve' && p !== 'payments.reverse' && p !== 'roles.manage' && p !== 'sheets.changes'),
   FINANCE: [...VIEW, 'payments.create', 'payments.approve', 'payments.reverse', 'fx.manage', 'import.run', 'import.commit', 'reconciliation.resolve', 'plans.manage', 'audit.view'],
   // Менеджер видит только свои договоры (созданные им на сайте или через бота) и договоры без исполнителя — без 'contracts.all'.
   // Отчёты, курсы валют, сверка, качество данных и импорт менеджеру не показываются.
@@ -70,7 +70,7 @@ export const PERMISSION_GROUPS: { key: string; title: string; items: { perm: Per
     { perm: 'contracts.all', label: 'Видит все договоры', hint: 'Без этого права — только свои договоры (созданные им на сайте или через Telegram) и договоры без исполнителя; импорт, сверка и изменения таблицы недоступны' },
     { perm: 'contracts.manage', label: 'Создание и изменение договоров' },
     { perm: 'contracts.archive', label: 'Архивирование договоров' },
-    { perm: 'contracts.delete', label: 'Удаление договоров', hint: 'Безвозвратно. По умолчанию — только у суперадмина. Только договоры без платежей и без согласованных заявок; записки по договору удаляются вместе с ним' },
+    { perm: 'contracts.delete', label: 'Удаление договоров', hint: 'Безвозвратно. По умолчанию — у суперадмина и администратора. Только договоры без платежей и без согласованных заявок; записки по договору удаляются вместе с ним' },
   ] },
   { key: 'payments', title: 'Платежи', items: [
     { perm: 'payments.view', label: 'Просмотр платежей' },

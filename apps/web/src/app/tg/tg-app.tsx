@@ -769,7 +769,7 @@ interface Log { id: string; at: string; userEmail: string | null; action: string
 const ACTION: Record<string, string> = {
   'auth.login': 'вход', 'auth.logout': 'выход', 'auth.login_failed': 'неудачный вход', 'payment.create': 'платёж создан', 'payment.approve': 'платёж подтверждён', 'payment.reject': 'платёж отклонён',
   'request.create': 'заявка создана', 'request.approve': 'заявка согласована', 'request.reject': 'заявка отклонена', 'contract.create': 'договор создан', 'contract.update': 'договор изменён',
-  'fx.confirm': 'курс подтверждён', 'fx.create': 'курс введён', 'user.update': 'пользователь изменён', 'user.create': 'пользователь создан', 'memo.create': 'записка создана',
+  'fx.confirm': 'курс подтверждён', 'fx.create': 'курс введён', 'user.update': 'пользователь изменён', 'user.create': 'пользователь создан', 'user.delete': 'пользователь удалён', 'memo.create': 'записка создана',
 };
 function Audit() {
   const [items, setItems] = useState<Log[]>([]), [next, setNext] = useState<string | null>(null), [err, setErr] = useState(''), [loading, setLoading] = useState(true);

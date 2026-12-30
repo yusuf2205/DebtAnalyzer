@@ -1276,7 +1276,7 @@ describe('бот документов', () => {
 });
 
 describe('удаление договора (право «Удаление договоров»)', () => {
-  it('по умолчанию — только у суперадмина (не у администратора и менеджера); записки удаляются вместе с договором; с платежами — нельзя', async () => {
+  it('по умолчанию — у суперадмина и администратора (не у менеджера); записки удаляются вместе с договором; с платежами — нельзя', async () => {
     const del = (sess: S, u: string) => sess.agent.delete(u).set('x-csrf-token', sess.csrf);
     const id = await contract(`DEL-${uniq()}`, '1000000', '0');
     const memo = (await post(mgr, '/api/memos').send({ contractId: id, option: 'rest' })).body;
@@ -1284,10 +1284,9 @@ describe('удаление договора (право «Удаление до�
     expect((await get(mgr, `/api/contracts/${id}/delete-check`)).status).toBe(403);
     expect((await del(mgr, `/api/contracts/${id}`)).status).toBe(403);
     const adm = await user(admin, `memo-adm-${uniq()}@example.test`, { role: 'ADMIN' });
-    expect((await del(adm, `/api/contracts/${id}`)).status).toBe(403);
-    const chk = (await get(admin, `/api/contracts/${id}/delete-check`)).body;
+    const chk = (await get(adm, `/api/contracts/${id}/delete-check`)).body;
     expect(chk).toMatchObject({ blockers: [], memos: [memo.number], requests: 1 });
-    const r = await del(admin, `/api/contracts/${id}`);
+    const r = await del(adm, `/api/contracts/${id}`);
     expect(r.status, JSON.stringify(r.body)).toBe(200);
     expect(await prisma.contract.count({ where: { id } })).toBe(0);
     expect(await prisma.paymentMemo.count({ where: { number: memo.number } })).toBe(0);
@@ -1302,6 +1301,47 @@ describe('удаление договора (право «Удаление до�
     const r2 = await del(admin, `/api/contracts/${id2}`);
     expect(r2.status).toBe(409); expect(r2.body.message).toMatch(/Удалить нельзя: по договору есть платежи.*архив/);
     expect(await prisma.contract.count({ where: { id: id2 } })).toBe(1);
+
+    // Массово: удаляются только те, что можно; остальные — с причиной
+    const id3 = await contract(`DEL-${uniq()}`, '1000000', '0');
+    expect((await post(mgr, '/api/contracts/bulk').send({ action: 'delete', ids: [id3] })).status).toBe(403);
+    const b = await post(adm, '/api/contracts/bulk').send({ action: 'delete', ids: [id2, id3] });
+    expect(b.status, JSON.stringify(b.body)).toBe(201);
+    expect(b.body).toMatchObject({ updated: 1, skipped: 1, blocked: [{ id: id2, reason: expect.stringMatching(/есть платежи/) }] });
+    expect(await prisma.contract.count({ where: { id: { in: [id2, id3] } } })).toBe(1);
+  });
+});
+
+describe('удаление пользователя', () => {
+  it('не входит, исчезает из списка, email свободен, имя остаётся в истории; договоры передаются другому; себя и последнего суперадмина — нельзя; админ не трогает суперадмина', async () => {
+    const del = (sess: S, u: string) => sess.agent.delete(u).set('x-csrf-token', sess.csrf);
+    const adm = await user(admin, `udel-adm-${uniq()}@example.test`, { role: 'ADMIN' });
+    const email = `udel-mgr-${uniq()}@example.test`;
+    const m = await user(admin, email, { role: 'MANAGER' });
+    const heir = await user(admin, `udel-heir-${uniq()}@example.test`, { role: 'MANAGER' });
+    const sid = (await post(admin, '/api/suppliers').send({ name: `TESTOV UDEL ${uniq()}` })).body.id;
+    const c = await post(m, '/api/contracts').send({ supplierId: sid, number: `UD-${uniq()}`, amount: '1000', currency: 'UZS', openingPaid: '0' });
+    expect(c.status, JSON.stringify(c.body)).toBe(201);
+    await prisma.telegramLink.create({ data: { userId: m.id, telegramUserId: BigInt(Date.now()) * 10n + 7n, chatId: 1n } });
+
+    expect((await get(mgr, `/api/users/${m.id}/delete-check`)).status).toBe(403);
+    expect((await del(adm, `/api/users/${adm.id}`)).status).toBe(400);   // себя — нельзя
+    const root = await prisma.user.findFirstOrThrow({ where: { role: 'SUPER_ADMIN', deletedAt: null } });
+    expect((await del(adm, `/api/users/${root.id}`)).status).toBe(403);   // админ — не суперадмина
+    expect((await get(adm, `/api/users/${m.id}/delete-check`)).body).toMatchObject({ contracts: 1 });
+
+    const r = await del(adm, `/api/users/${m.id}`).send({ transferTo: heir.id });
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
+    expect(r.body).toMatchObject({ ok: true, contracts: 1 });
+    expect((await get(m, '/api/auth/me')).status).toBe(401);                       // сеансы закрыты
+    expect((await login(email, PW + '2')).status).toBe(401);                       // войти нельзя
+    expect(((await get(adm, '/api/users')).body as { id: string }[]).some((x) => x.id === m.id)).toBe(false);
+    expect(await prisma.contract.findUniqueOrThrow({ where: { id: c.body.id } })).toMatchObject({ createdById: heir.id });
+    expect(await prisma.telegramLink.count({ where: { userId: m.id } })).toBe(0);
+    expect(await prisma.user.findUniqueOrThrow({ where: { id: m.id } })).toMatchObject({ name: expect.stringContaining('udel-mgr'), isActive: false });
+    expect(await prisma.auditLog.count({ where: { action: 'user.delete', entityId: m.id } })).toBe(1);
+    expect((await post(adm, '/api/users').send({ email, name: 'Новый', role: 'MANAGER', password: PW })).status).toBe(201);   // email свободен
+    expect((await del(adm, `/api/users/${m.id}`)).status).toBe(404);               // уже удалён
   });
 });
 

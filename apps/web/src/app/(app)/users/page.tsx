@@ -6,6 +6,7 @@ import { useLiveRefresh } from '@/lib/live';
 import { api } from '@/lib/api';
 import { useSession } from '@/lib/session';
 import { promptDialog } from '@/lib/dialogs';
+import { Modal } from '@/lib/ui';
 
 type RolesList = { builtin: { key: Role; label: string }[]; custom: { id: string; name: string; permissions: string[] }[] };
 /** Значение выпадающего списка: встроенная роль — её ключ; настраиваемая — «custom:<id>». */
@@ -19,6 +20,7 @@ export default function UsersPage() {
   const [rolesList, setRolesList] = useState<RolesList | null>(null);
   const [error, setError] = useState('');
   const [f, setF] = useState({ email: '', name: '', role: 'VIEWER', password: '' });
+  const [removing, setRemoving] = useState<any>(null);   // окно удаления пользователя
   const load = () => Promise.all([api<any[]>('GET', '/users'), api<RolesList>('GET', '/roles')]).then(([u, r]) => { setUsers(u); setRolesList(r); }).catch((e) => setError(e.message));
   useEffect(() => { load(); }, []);
   useLiveRefresh(load);
@@ -58,6 +60,7 @@ export default function UsersPage() {
             <td className="whitespace-nowrap">{manage && u.id !== me?.id && (u.role !== 'SUPER_ADMIN' || isSuper) && <>
               <button className="btn" onClick={() => act(() => api('PATCH', `/users/${u.id}`, { isActive: !u.isActive }))}>{u.isActive ? 'Отключить' : 'Включить'}</button>
               <button className="btn ml-1" onClick={async () => { const pw = await promptDialog(`Временный пароль для ${u.email} (от 8 символов). Пользователь сменит его при входе; все его сеансы будут закрыты, блокировка снята.`); if (pw) act(() => api('POST', `/users/${u.id}/reset-password`, { password: pw })); }}>Сбросить пароль</button>
+              <button className="btn ml-1" style={{ color: 'var(--debt)' }} onClick={() => setRemoving(u)}>Удалить</button>
             </>}</td></tr>))}</tbody></table></div>
       {manage && (
         <form className="panel p-4 grid sm:grid-cols-2 md:grid-cols-5 gap-3 items-end" onSubmit={(e: FormEvent) => { e.preventDefault(); act(async () => { await api('POST', '/users', { email: f.email, name: f.name, password: f.password, ...roleBody(f.role) }); setF({ email: '', name: '', role: 'VIEWER', password: '' }); }); }}>
@@ -67,6 +70,41 @@ export default function UsersPage() {
           <input className="input" type="password" autoComplete="new-password" placeholder="Временный пароль (от 8 символов)" required minLength={8} value={f.password} onChange={(e) => setF({ ...f, password: e.target.value })} />
           <button className="btn btn-primary">Создать</button>
         </form>)}
+      {removing && <RemoveUser user={removing} users={(users ?? []).filter((x) => x.isActive && x.id !== removing.id)} onClose={() => setRemoving(null)} onDone={() => { setRemoving(null); load(); }} />}
     </div>
+  );
+}
+
+/** Удаление пользователя: что с ним связано, кому передать его договоры. */
+function RemoveUser({ user, users, onClose, onDone }: { user: any; users: any[]; onClose: () => void; onDone: () => void }) {
+  const [info, setInfo] = useState<{ contracts: number; telegram: number } | null>(null);
+  const [to, setTo] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  useEffect(() => { api<any>('GET', `/users/${user.id}/delete-check`).then(setInfo).catch((e) => setError(e.message)); }, [user.id]);
+  const go = async () => {
+    setBusy(true); setError('');
+    try { await api('DELETE', `/users/${user.id}`, { transferTo: to || null }); onDone(); } catch (e) { setError((e as Error).message); setBusy(false); }
+  };
+  return (
+    <Modal title={`Удалить пользователя ${user.name}?`} onClose={onClose}>
+      <div className="space-y-3 text-sm">
+        <p><b>{user.name}</b> <span className="muted">({user.email})</span> больше не сможет войти ни на сайт, ни в Telegram-бота и исчезнет из списка. Email освободится — можно завести нового пользователя с тем же адресом.</p>
+        <p className="muted">Имя останется в истории: в платежах, заявках, записках и журнале — данные не теряются.</p>
+        {!info ? <p className="muted">{error || 'Загрузка…'}</p> : (<>
+          {info.telegram > 0 && <p>Привязка к Telegram будет снята.</p>}
+          {info.contracts > 0 ? (
+            <label className="block space-y-1"><span>Его договоры (<b>{info.contracts}</b>) передать сотруднику:</span>
+              <select className="input w-full" aria-label="Кому передать договоры" value={to} onChange={(e) => setTo(e.target.value)}>
+                <option value="">Никому — останутся у админов и финансов</option>
+                {users.map((x) => <option key={x.id} value={x.id}>{x.name} ({x.email})</option>)}
+              </select></label>
+          ) : <p className="muted">Договоров, закреплённых за ним, нет.</p>}
+        </>)}
+        {error && info && <p role="alert" className="b-err">{error}</p>}
+        <div className="flex justify-end gap-2"><button className="btn" onClick={onClose}>Отмена</button>
+          <button className="btn btn-primary" style={{ background: 'var(--debt)', borderColor: 'var(--debt)' }} disabled={!info || busy} onClick={go}>Удалить пользователя</button></div>
+      </div>
+    </Modal>
   );
 }

@@ -11,7 +11,7 @@ import { ColumnChooser, SavedViews, useColumns, type Col } from '@/lib/list-tool
 import { api, money } from '@/lib/api';
 import { useSession } from '@/lib/session';
 import { CURRENCIES, ExportLink, MobileFilters, OriginBadge, PagerBar, qs, SearchField, usePageSize, StateBadge, Th, TotalsStrip } from '@/lib/ui';
-import { confirmDialog } from '@/lib/dialogs';
+import { confirmDialog, alertDialog } from '@/lib/dialogs';
 import { SheetLinks } from '@/lib/sheet-links';
 
 const COLS: Col[] = [
@@ -26,7 +26,8 @@ function Contracts() {
   const cols = useColumns('contracts', COLS);
   const canArchive = can('contracts.archive'), canManage = can('contracts.manage');
   const canAssign = canManage && can('contracts.all');   // назначить договор сотруднику — он увидит его у себя
-  const bulkAllowed = canArchive || canManage;
+  const canDelete = can('contracts.delete');
+  const bulkAllowed = canArchive || canManage || canDelete;
   const sp = useSearchParams();
   const [peek, setPeek] = useState<string | null>(null); // открытая краткая панель договора
   const [adding, setAdding] = useState(false);
@@ -55,12 +56,16 @@ function Contracts() {
   }, [query, tick]);
   useEffect(() => { setSel(new Set()); }, [query]); // другая страница или фильтр — выбор сбрасывается
 
-  async function runBulk(action: 'archive' | 'restore' | 'executor' | 'origin' | 'origin-accept' | 'owner', ask?: string, extra?: Record<string, unknown>) {
+  async function runBulk(action: 'archive' | 'restore' | 'executor' | 'origin' | 'origin-accept' | 'owner' | 'delete', ask?: string, extra?: Record<string, unknown>) {
     if (ask && !await confirmDialog(ask)) return;
     setBusy(true); setError(''); setNotice('');
     try {
-      const r = await api<{ updated: number; skipped: number }>('POST', '/contracts/bulk', { action, ids: [...sel], ...(extra ?? {}) });
-      setNotice(`Изменено: ${r.updated}${r.skipped ? `, пропущено: ${r.skipped} (уже в нужном состоянии или в архиве)` : ''}`);
+      const r = await api<{ updated: number; skipped: number; blocked?: { number: string | null; reason: string }[] }>('POST', '/contracts/bulk', { action, ids: [...sel], ...(extra ?? {}) });
+      if (action === 'delete') {
+        const b = r.blocked ?? [];
+        setNotice(`Удалено договоров: ${r.updated}`);
+        if (b.length) await alertDialog(`Не удалены (${b.length}) — отправьте их в архив:\n\n${b.slice(0, 15).map((x) => `• №${x.number ?? '—'}: ${x.reason}`).join('\n')}${b.length > 15 ? `\n… и ещё ${b.length - 15}` : ''}`);
+      } else setNotice(`Изменено: ${r.updated}${r.skipped ? `, пропущено: ${r.skipped} (уже в нужном состоянии или в архиве)` : ''}`);
       setSel(new Set()); setBulkExecutor(''); setTick((t) => t + 1);
     } catch (e) { setError((e as Error).message); } finally { setBusy(false); }
   }
@@ -111,6 +116,7 @@ function Contracts() {
           {sel.size > 0 && (<>
             {canArchive && f.status !== 'ARCHIVED' && <button className="btn" disabled={busy} onClick={() => runBulk('archive', 'Отправить в архив выбранные договоры (' + sel.size + ')? Они исчезнут из списков и итогов, но сохранятся в системе.')}>В архив</button>}
             {canArchive && f.status !== 'ACTIVE' && <button className="btn" disabled={busy} onClick={() => runBulk('restore')}>Восстановить</button>}
+            {canDelete && <button className="btn" style={{ color: 'var(--debt)' }} disabled={busy} onClick={() => runBulk('delete', `Удалить выбранные договоры (${sel.size}) безвозвратно?\n\nВместе с ними удалятся их заявки, служебные записки и файлы. Договоры с платежами или согласованными заявками не удаляются — их можно только отправить в архив. Договоры из Google Таблицы снова появятся, если строки остались в таблице.`)}>Удалить</button>}
             {canManage && (
               <form className="flex gap-1.5 items-center" onSubmit={(e) => { e.preventDefault(); runBulk('executor', `Назначить исполнителя «${bulkExecutor.trim() || '—'}» выбранным договорам (${sel.size})?`, { executor: bulkExecutor.trim() || null }); }}>
                 <input className="input" style={{ padding: '4px 10px' }} list="bulk-executors" placeholder="Исполнитель" value={bulkExecutor} onChange={(e) => setBulkExecutor(e.target.value)} aria-label="Исполнитель для выбранных" />

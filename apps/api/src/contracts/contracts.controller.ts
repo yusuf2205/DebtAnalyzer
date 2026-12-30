@@ -261,13 +261,13 @@ export class ContractsController {
   @RequirePermission('contracts.view')
   async bulk(@CurrentUser() u: AuthUser, @Body() body: unknown, @ClientIp() ip: string | null) {
     const d = parse(z.object({
-      action: z.enum(['archive', 'restore', 'executor', 'origin', 'origin-accept', 'owner']),
+      action: z.enum(['archive', 'restore', 'executor', 'origin', 'origin-accept', 'owner', 'delete']),
       ids: z.array(z.string().uuid()).min(1, 'Выберите хотя бы один договор').max(500, 'Не больше 500 договоров за раз'),
       executor: z.string().trim().max(100).nullable().optional(),
       origin: z.enum(['LOCAL', 'FOREIGN']).nullable().optional(),
       ownerId: z.string().uuid().nullable().optional(),
     }).strict(), body);
-    const need = d.action === 'archive' || d.action === 'restore' ? 'contracts.archive' : 'contracts.manage';
+    const need = d.action === 'delete' ? 'contracts.delete' : d.action === 'archive' || d.action === 'restore' ? 'contracts.archive' : 'contracts.manage';
     if (!u.permissions.includes(need)) throw new ForbiddenException('Недостаточно прав для этого действия');
     // Назначить договор сотруднику (он увидит его у себя) — только тем, кто сам видит все договоры
     if (d.action === 'owner') {
@@ -281,9 +281,18 @@ export class ContractsController {
     const rows = await this.prisma.contract.findMany({ where: scoped(u, { id: { in: ids } }), include: { supplier: { select: { name: true, taxId: true } } } });
     const byId = new Map(rows.map((r) => [r.id, r]));
     let updated = 0, skipped = 0;
+    const blocked: { id: string; number: string | null; reason: string }[] = [];
     for (const id of ids) {
       const c = byId.get(id);
       if (!c) { skipped++; continue; }
+      if (d.action === 'delete') {
+        // Безвозвратно — только договоры без платежей и согласованных заявок; остальные пропускаются с причиной
+        const info = await this.deleteInfo(id);
+        if (info.blockers.length) { blocked.push({ id, number: c.number, reason: info.blockers.join('; ') }); skipped++; continue; }
+        await this.purge(u, id, info, ip, true);
+        updated++;
+        continue;
+      }
       if (d.action === 'origin' || d.action === 'origin-accept') {
         // «Принять предложения»: только там, где значение ещё не подтверждено и предложение есть
         const next = d.action === 'origin' ? (d.origin ?? null) : (c.origin ? null : this.originInfo(c).originSuggested);
@@ -310,7 +319,7 @@ export class ContractsController {
       }
       updated++;
     }
-    return { updated, skipped };
+    return { updated, skipped, ...(d.action === 'delete' ? { blocked } : {}) };
   }
 
   /** Можно ли удалить договор и что удалится вместе с ним (для окна подтверждения). */
@@ -332,6 +341,12 @@ export class ContractsController {
     await assertContractVisible(this.prisma, u, id);
     const info = await this.deleteInfo(id);
     if (info.blockers.length) throw new ConflictException(`Удалить нельзя: ${info.blockers.join('; ')}. Отправьте договор в архив.`);
+    await this.purge(u, id, info, ip);
+    return { ok: true };
+  }
+
+  /** Удаление договора без проверок (их делает вызывающий): записки, заявки, документы; ссылки обнуляются; запись в журнал. */
+  private async purge(u: AuthUser, id: string, info: Awaited<ReturnType<ContractsController['deleteInfo']>>, ip: string | null, bulk = false) {
     const before = await this.prisma.contract.findUniqueOrThrow({ where: { id } });
     await this.prisma.$transaction(async (tx) => {
       await tx.paymentMemo.deleteMany({ where: { contractId: id } });
@@ -342,8 +357,7 @@ export class ContractsController {
       await tx.bankLine.updateMany({ where: { contractId: id }, data: { contractId: null } });
       await tx.contract.delete({ where: { id } });   // план удаляется каскадом
     });
-    await this.audit.log({ userId: u.id, userEmail: u.email, action: 'contract.delete', entity: 'Contract', entityId: id, before, meta: { memos: info.memos, requests: info.requests, documents: info.documents }, ip });
-    return { ok: true };
+    await this.audit.log({ userId: u.id, userEmail: u.email, action: 'contract.delete', entity: 'Contract', entityId: id, before, meta: { memos: info.memos, requests: info.requests, documents: info.documents, ...(bulk ? { bulk: true } : {}) }, ip });
   }
 
   private async deleteInfo(id: string) {
