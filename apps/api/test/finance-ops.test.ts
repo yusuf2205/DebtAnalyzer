@@ -152,6 +152,30 @@ describe('заявки на оплату и платёжный календар�
     expect((await post(fin, `/api/payment-requests/${r2.body.id}/reject`).send({})).status).toBe(400);
     expect((await post(fin, `/api/payment-requests/${r2.body.id}/reject`).send({ reason: 'нет денег' })).body).toMatchObject({ status: 'REJECTED', rejectReason: 'нет денег' });
     expect((await post(mgr, `/api/payment-requests/${r2.body.id}/cancel`)).body.status).toBe('CANCELLED');
+
+    // «Оплачено» без выбранного платежа — платёж создаётся сам; подтверждается сразу, если это можно
+    const mk = async (amount: string) => { const x = (await post(mgr, '/api/payment-requests').send({ contractId: c.id, amount, dueDate: due })).body; expect((await post(fin, `/api/payment-requests/${x.id}/approve`)).status).toBe(201); return x.id as string; };
+    const r3 = await mk('20000');
+    const p3 = await post(admin, `/api/payment-requests/${r3}/paid`).send({ note: 'п/п 15' });
+    expect(p3.status, JSON.stringify(p3.body)).toBe(201);
+    expect(p3.body.status).toBe('PAID');
+    const pay3 = await prisma.payment.findUniqueOrThrow({ where: { id: p3.body.paymentId } });
+    expect(pay3).toMatchObject({ status: 'APPROVED', kind: 'PAYMENT', currency: 'UZS' });
+    expect(pay3.amount.toFixed(2)).toBe('20000.00');
+    expect((await get(viewer, `/api/contracts/${c.id}`)).body.debt).toBe('80000.00');   // сразу в «Оплачено»
+    // согласовал и отметил один и тот же финансист — платёж ждёт второго подтверждения
+    const r4 = await mk('1000');
+    const p4 = await post(fin, `/api/payment-requests/${r4}/paid`).send({ note: 'оплачено' });
+    expect((await prisma.payment.findUniqueOrThrow({ where: { id: p4.body.paymentId } })).status).toBe('PENDING');
+    // у менеджера нет права подтверждать
+    const r5 = await mk('1000');
+    const p5 = await post(mgr, `/api/payment-requests/${r5}/paid`).send({ note: 'оплачено' });
+    expect((await prisma.payment.findUniqueOrThrow({ where: { id: p5.body.paymentId } })).status).toBe('PENDING');
+    expect((await get(viewer, `/api/contracts/${c.id}`)).body.debt).toBe('80000.00');
+    // переплата — тоже ждёт подтверждения
+    const r6 = await mk('90000');
+    const p6 = await post(admin, `/api/payment-requests/${r6}/paid`).send({ note: 'оплачено' });
+    expect((await prisma.payment.findUniqueOrThrow({ where: { id: p6.body.paymentId } })).status).toBe('PENDING');
   });
 
   it('оплата по заявке видна сама: платежи приложения и рост «Оплачено» в таблице гасят заявки по очереди — частично, затем полностью', async () => {

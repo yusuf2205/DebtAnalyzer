@@ -68,7 +68,7 @@ function ReqRow({ r, onDone, today: todayIso }: { r: Req; onDone: () => void; to
     try { await api('POST', `/payment-requests/${r.id}/${path}`, body); onDone(); } catch (e) { setError((e as Error).message); } finally { setBusy(false); }
   };
   const reject = async () => { const reason = await promptDialog('Причина отклонения:'); if (reason) act('reject', { reason }); };
-  const paid = async () => { const note = await promptDialog('Оплачено. Чем (номер платёжки, «видно в таблице» и т. п.):', 'оплачено'); if (note) act('paid', { note }); };
+  const paid = async () => { const note = await promptDialog('Оплачено. Будет создан платёж на сумму заявки сегодняшней датой — он сразу войдёт в «Оплачено» (если нужно второе подтверждение — появится в «Платежах»). Чем оплачено (номер платёжки и т. п.):', 'оплачено'); if (note) act('paid', { note }); };
   const mine = me?.id === r.createdBy.id;
   const [label, tone] = ST[r.status] ?? [r.status, ''];
   const open = r.status === 'REQUESTED' || r.status === 'APPROVED';

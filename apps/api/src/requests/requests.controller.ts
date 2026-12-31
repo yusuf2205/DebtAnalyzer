@@ -12,6 +12,7 @@ import type { AuthUser } from '../common/types';
 import { parse } from '../common/zod';
 import { PrismaService } from '../prisma/prisma.service';
 import { MemoNotifyService } from '../memos/memo-notify.service';
+import { PeriodService } from '../period/period.service';
 
 const money2 = z.string().regex(/^\d{1,20}(\.\d{1,2})?$/, 'Сумма: число не более чем с 2 знаками после запятой').refine((s) => Number(s) > 0, 'Сумма должна быть больше нуля');
 const dateStr = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine((s) => !Number.isNaN(Date.parse(s)), 'Некорректная дата');
@@ -23,11 +24,12 @@ type Full = Prisma.PaymentRequestGetPayload<{ include: typeof include }>;
 /**
  * Заявки на оплату и платёжный календарь: менеджер просит оплатить сумму по договору к дате, финансист согласует,
  * после оплаты заявка связывается с платежом (или отмечается оплаченной через таблицу/банк). Видно, сколько денег
- * нужно на каждый день вперёд. На задолженность заявка не влияет — меняет её только подтверждённый платёж.
+ * нужно на каждый день вперёд. На задолженность влияет только подтверждённый платёж: «Оплачено» без выбранного платежа
+ * само создаёт платёж на сумму заявки (подтверждённый сразу, если это можно, иначе — ждёт подтверждения в «Платежах»).
  */
 @Controller('payment-requests')
 export class RequestsController {
-  constructor(private prisma: PrismaService, private audit: AuditService, private analytics: AnalyticsService, private memoNotify: MemoNotifyService) {}
+  constructor(private prisma: PrismaService, private audit: AuditService, private analytics: AnalyticsService, private memoNotify: MemoNotifyService, private period: PeriodService) {}
 
   private async view(items: Full[]) {
     const ids = [...new Set(items.flatMap((r) => [r.createdById, r.decidedById, r.paidById]).filter(Boolean) as string[])];
@@ -177,9 +179,55 @@ export class RequestsController {
       if (!['PENDING', 'APPROVED'].includes(p.status) || p.kind !== 'PAYMENT') throw new BadRequestException('Платёж должен быть оплатой, подтверждённой или ожидающей подтверждения');
       if (await this.prisma.paymentRequest.findFirst({ where: { paymentId: p.id, id: { not: id } } })) throw new ConflictException('Этот платёж уже закрывает другую заявку');
     }
-    await this.move(id, ['APPROVED'], { status: 'PAID', paidAt: new Date(), paidById: u.id, paymentId: d.paymentId ?? null, paidNote: d.note || null });
-    await this.audit.log({ userId: u.id, userEmail: u.email, action: 'request.paid', entity: 'PaymentRequest', entityId: id, after: { status: 'PAID', paymentId: d.paymentId ?? null, note: d.note ?? null }, ip });
+    if (d.paymentId) {
+      await this.move(id, ['APPROVED'], { status: 'PAID', paidAt: new Date(), paidById: u.id, paymentId: d.paymentId, paidNote: d.note || null });
+      await this.audit.log({ userId: u.id, userEmail: u.email, action: 'request.paid', entity: 'PaymentRequest', entityId: id, after: { status: 'PAID', paymentId: d.paymentId, note: d.note ?? null }, ip });
+    } else {
+      await this.payFromRequest(u, r, d.note!, ip);
+    }
     void this.memoNotify.requestChanged(id, 'paid', { id: u.id, name: u.name }); // автору записки — в Telegram (в фоне)
     return (await this.view([await this.one(id, u)]))[0];
+  }
+
+  /**
+   * «Оплачено» без выбранного платежа: создаём платёж на сумму заявки сегодняшней датой и сразу подтверждаем, если можно —
+   * у пользователя есть право подтверждать, и подтверждает не тот же человек, что согласовал заявку (суперадмину можно),
+   * период открыт, документ не обязателен, нет переплаты. Иначе платёж ждёт подтверждения в «Платежах».
+   */
+  private async payFromRequest(u: AuthUser, r: Full, note: string, ip: string | null) {
+    const day = todayIso();
+    await this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM "Contract" WHERE id = ${r.contractId} FOR UPDATE`;
+      const c = await tx.contract.findUniqueOrThrow({ where: { id: r.contractId } });
+      if (c.status !== 'ACTIVE') throw new BadRequestException('Договор в архиве');
+      if (r.currency !== c.currency) throw new BadRequestException('Валюта заявки не совпадает с валютой договора');
+      const flip = await tx.paymentRequest.updateMany({ where: { id: r.id, status: 'APPROVED' }, data: { status: 'PAID', paidAt: new Date(), paidById: u.id, paidNote: note } });
+      if (flip.count !== 1) throw new ConflictException('Статус заявки уже изменён — обновите страницу');
+      const p = await tx.payment.create({
+        data: { contractId: c.id, paymentDate: new Date(day), amount: r.amount, currency: r.currency, kind: 'PAYMENT', status: 'PENDING', submittedAt: new Date(), createdById: u.id,
+          idempotencyKey: `request:${r.id}`, comment: `Оплата по заявке на оплату: ${note}`.slice(0, 1000) },
+      });
+      await tx.paymentRequest.update({ where: { id: r.id }, data: { paymentId: p.id } });
+      await this.audit.log({ userId: u.id, userEmail: u.email, action: 'payment.create', entity: 'Payment', entityId: p.id, after: p, meta: { fromRequest: r.id }, ip }, tx);
+      // Можно ли подтвердить сразу
+      let why: string | null = null;
+      if (!u.permissions.includes('payments.approve')) why = 'нет права подтверждать платежи';
+      else if (u.role !== 'SUPER_ADMIN' && r.decidedById === u.id) why = 'заявку согласовал тот же пользователь';
+      else if (await this.period.assertOpen([day], 'Платёж', tx).then(() => false, () => true)) why = 'период закрыт';
+      else {
+        const policy = (await tx.appSetting.findUnique({ where: { key: 'paymentPolicy' } }))?.value as { requireDocument?: boolean } | null | undefined;
+        if (policy?.requireDocument) why = 'по правилам нужен документ';
+      }
+      if (!why) {
+        const agg = await tx.payment.aggregate({ _sum: { signedAmount: true }, where: { contractId: c.id, status: 'APPROVED', reflectedInOpening: false } });
+        const over = dec(c.openingPaid.toString()).plus(agg._sum.signedAmount?.toString() ?? 0).plus(r.amount.toString()).minus(c.amount.toString());
+        if (over.gt(0)) why = `переплата ${money(over).toFixed(2)} ${c.currency}`;
+      }
+      if (!why) {
+        await tx.payment.update({ where: { id: p.id }, data: { status: 'APPROVED', approvedById: u.id, approvedAt: new Date(), signedAmount: r.amount } });
+        await this.audit.log({ userId: u.id, userEmail: u.email, action: 'payment.approve', entity: 'Payment', entityId: p.id, before: { status: 'PENDING' }, after: { status: 'APPROVED', signedAmount: r.amount.toFixed(2) }, meta: { selfApproved: true, fromRequest: r.id, contractId: c.id }, ip }, tx);
+      }
+      await this.audit.log({ userId: u.id, userEmail: u.email, action: 'request.paid', entity: 'PaymentRequest', entityId: r.id, after: { status: 'PAID', paymentId: p.id, note, paymentStatus: why ? 'PENDING' : 'APPROVED', pendingReason: why }, ip }, tx);
+    });
   }
 }
