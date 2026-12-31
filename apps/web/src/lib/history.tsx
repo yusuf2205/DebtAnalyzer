@@ -57,3 +57,13 @@ export function HistoryList({ items, empty = 'Записей нет' }: { items:
     </ul>
   );
 }
+
+/** Журнал в карточке: по умолчанию свёрнут, раскрывается по клику на заголовок (число записей видно сразу). */
+export function HistorySection({ title = 'Журнал изменений', items }: { title?: string; items: any[] }) {
+  return (
+    <details className="panel p-4">
+      <summary className="font-semibold cursor-pointer select-none">{title} <span className="muted font-normal text-sm">({items.length})</span></summary>
+      <div className="mt-2"><HistoryList items={items} /></div>
+    </details>
+  );
+}

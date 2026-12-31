@@ -3,7 +3,7 @@ import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, money } from '@/lib/api';
-import { HistoryList } from '@/lib/history';
+import { HistorySection } from '@/lib/history';
 import { useLiveRefresh } from '@/lib/live';
 import { SheetChangesBlock } from '@/lib/sheet-changes';
 import { useSession } from '@/lib/session';
@@ -125,10 +125,7 @@ export default function ContractPage() {
           {c.sheet && <> · <a className="underline" href={c.sheet.url} target="_blank" rel="noreferrer">Строка {c.sheet.row} в Google Таблице ↗</a></>}</p>
       </section>
 
-      <section className="panel p-4 space-y-2">
-        <h2 className="font-semibold">Журнал изменений</h2>
-        <HistoryList items={c.history} />
-      </section>
+      <HistorySection items={c.history} />
     </div>
   );
 }

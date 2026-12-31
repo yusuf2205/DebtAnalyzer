@@ -3,7 +3,7 @@ import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, ApiError, money } from '@/lib/api';
-import { HistoryList } from '@/lib/history';
+import { HistorySection } from '@/lib/history';
 import { useLiveRefresh } from '@/lib/live';
 import { useSession } from '@/lib/session';
 import { PAY_KIND, PayBadge } from '@/lib/ui';
@@ -116,10 +116,7 @@ export default function PaymentPage() {
           {!p.documents.length && <li className="muted">Документов нет.</li>}</ul>
       </section>
 
-      <section className="panel p-4 space-y-2">
-        <h2 className="font-semibold">Журнал операций</h2>
-        <HistoryList items={p.history} />
-      </section>
+      <HistorySection title="Журнал операций" items={p.history} />
     </div>
   );
 }

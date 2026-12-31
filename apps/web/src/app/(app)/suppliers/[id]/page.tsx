@@ -3,7 +3,7 @@ import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import { useCallback, useEffect, useState } from 'react';
 import { api, money } from '@/lib/api';
-import { HistoryList } from '@/lib/history';
+import { HistorySection } from '@/lib/history';
 import { useLiveRefresh } from '@/lib/live';
 import { confirmDialog } from '@/lib/dialogs';
 import { useSession } from '@/lib/session';
@@ -101,10 +101,7 @@ export default function SupplierPage() {
             {payments?.items.length === 0 && <tr><td colSpan={5} className="muted">Платежей в приложении пока нет</td></tr>}</tbody></table></div>
       </section>
 
-      <section className="panel p-4 space-y-2">
-        <h2 className="font-semibold">Журнал изменений</h2>
-        <HistoryList items={s.history} />
-      </section>
+      <HistorySection items={s.history} />
     </div>
   );
 }
