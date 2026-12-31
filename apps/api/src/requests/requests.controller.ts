@@ -11,6 +11,7 @@ import { contractDebt, netPaidMap } from '../common/metrics';
 import type { AuthUser } from '../common/types';
 import { parse } from '../common/zod';
 import { PrismaService } from '../prisma/prisma.service';
+import { MemoNotifyService } from '../memos/memo-notify.service';
 
 const money2 = z.string().regex(/^\d{1,20}(\.\d{1,2})?$/, 'Сумма: число не более чем с 2 знаками после запятой').refine((s) => Number(s) > 0, 'Сумма должна быть больше нуля');
 const dateStr = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine((s) => !Number.isNaN(Date.parse(s)), 'Некорректная дата');
@@ -26,7 +27,7 @@ type Full = Prisma.PaymentRequestGetPayload<{ include: typeof include }>;
  */
 @Controller('payment-requests')
 export class RequestsController {
-  constructor(private prisma: PrismaService, private audit: AuditService, private analytics: AnalyticsService) {}
+  constructor(private prisma: PrismaService, private audit: AuditService, private analytics: AnalyticsService, private memoNotify: MemoNotifyService) {}
 
   private async view(items: Full[]) {
     const ids = [...new Set(items.flatMap((r) => [r.createdById, r.decidedById, r.paidById]).filter(Boolean) as string[])];
@@ -138,6 +139,7 @@ export class RequestsController {
     if (r.contract.status !== 'ACTIVE') throw new BadRequestException('Договор в архиве');
     await this.move(id, ['REQUESTED'], { status: 'APPROVED', decidedById: u.id, decidedAt: new Date() });
     await this.audit.log({ userId: u.id, userEmail: u.email, action: 'request.approve', entity: 'PaymentRequest', entityId: id, after: { status: 'APPROVED' }, ip });
+    void this.memoNotify.requestChanged(id, 'approved', { id: u.id, name: u.name }); // автору записки — в Telegram (в фоне)
     return (await this.view([await this.one(id, u)]))[0];
   }
 
@@ -148,6 +150,7 @@ export class RequestsController {
     await this.one(id, u);
     await this.move(id, ['REQUESTED', 'APPROVED'], { status: 'REJECTED', decidedById: u.id, decidedAt: new Date(), rejectReason: reason });
     await this.audit.log({ userId: u.id, userEmail: u.email, action: 'request.reject', entity: 'PaymentRequest', entityId: id, after: { status: 'REJECTED' }, meta: { reason }, ip });
+    void this.memoNotify.requestChanged(id, 'rejected', { id: u.id, name: u.name }, reason); // автору записки — в Telegram (в фоне)
     return (await this.view([await this.one(id, u)]))[0];
   }
 
@@ -176,6 +179,7 @@ export class RequestsController {
     }
     await this.move(id, ['APPROVED'], { status: 'PAID', paidAt: new Date(), paidById: u.id, paymentId: d.paymentId ?? null, paidNote: d.note || null });
     await this.audit.log({ userId: u.id, userEmail: u.email, action: 'request.paid', entity: 'PaymentRequest', entityId: id, after: { status: 'PAID', paymentId: d.paymentId ?? null, note: d.note ?? null }, ip });
+    void this.memoNotify.requestChanged(id, 'paid', { id: u.id, name: u.name }); // автору записки — в Telegram (в фоне)
     return (await this.view([await this.one(id, u)]))[0];
   }
 }

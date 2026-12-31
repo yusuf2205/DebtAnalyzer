@@ -28,7 +28,7 @@ type ReadResult = {
   extracted: Extracted; method: 'ai' | 'text' | 'none'; warning: string | null; contract: PickedContract | null; documentId: string | null; mismatch: string[];
   token: string | null; candidates: (PickedContract & { amount: string; sure?: boolean })[]; canCreate?: boolean; takenByOther?: boolean;
 };
-type Tg = { botConfigured: boolean; aiConfigured: boolean; botUsername: string | null; links: { id: string; username: string | null; createdAt: string }[] };
+type Tg = { botConfigured: boolean; aiConfigured: boolean; botUsername: string | null; links: { id: string; username: string | null; createdAt: string }[]; reminders: boolean };
 type Template = { prefix: string; startNumber: number; addressee: string[]; intro: string; signers: { title: string; name: string }[]; copiesPerPage: 1 | 2 | 3; ownInn: string };
 
 /** Сколько по заявке записки уже оплачено: платежи приложения и рост «Оплачено» в Google Таблице */
@@ -196,12 +196,18 @@ function TelegramPanel() {
   if (!tg) return null;
   const link = async () => { try { setCode(await api('POST', '/memos/telegram/link')); } catch (e) { setError((e as Error).message); } };
   const unlink = async (id: string) => { if (!await confirmDialog('Отвязать этот Telegram?')) return; try { await api('DELETE', `/memos/telegram/${id}`); load(); } catch (e) { setError((e as Error).message); } };
+  const toggleReminders = async (enabled: boolean) => { try { await api('PUT', '/memos/telegram/reminders', { enabled }); setTg({ ...tg, reminders: enabled }); } catch (e) { setError((e as Error).message); } };
   return (
     <section className="panel p-4 space-y-2 text-sm">
       <h2 className="font-semibold">Telegram-бот документов</h2>
       {!tg.botConfigured ? <p className="muted">{admin ? 'Бот не настроен на сервере (нужен DOC_BOT_TOKEN — см. docs/RUNBOOK.md). ' : 'Бот пока не подключён. '}Записки можно создавать здесь.</p> : (<>
         <p className="muted">Пришлите боту договор (PDF, Word или фото) — он найдёт договор, посчитает сумму и пришлёт готовую записку со ссылкой для печати.{!tg.aiConfigured && (admin ? ' Сканы и фото читаются только при подключённом ИИ (ANTHROPIC_API_KEY); без него — PDF с текстом и Word.' : ' Лучше присылать PDF или Word: сканы и фото пока не читаются.')}</p>
         {tg.links.length > 0 && <ul>{tg.links.map((l) => <li key={l.id} className="flex items-center gap-2">✅ Привязан{l.username ? ` @${l.username}` : ''} <button className="btn" style={{ padding: '1px 8px' }} onClick={() => unlink(l.id)}>Отвязать</button></li>)}</ul>}
+        {tg.links.length > 0 && (
+          <label className="flex items-start gap-2 cursor-pointer">
+            <input type="checkbox" className="mt-1" checked={tg.reminders} onChange={(e) => toggleReminders(e.target.checked)} />
+            <span><b>{tg.reminders ? '🔔' : '🔕'} Утренние напоминания в Telegram</b> <span className="muted">— по будням в 9:00 бот пишет, что просрочено и что по плану на этой неделе по вашим договорам, с кнопкой «Записка». Нечего напомнить — не пишет. В боте: /remind.</span></span>
+          </label>)}
         {code ? (
           <p>{code.deepLink ? <>Откройте ссылку в Telegram: <a href={code.deepLink} target="_blank" rel="noreferrer">{code.deepLink}</a> и нажмите «Start».</> : <>Отправьте боту команду: <code>/start {code.code}</code></>} <span className="muted">Код действует 15 минут.</span></p>
         ) : <button className="btn" onClick={link}>{tg.links.length ? 'Подключить ещё один Telegram' : 'Подключить Telegram'}</button>}
@@ -244,17 +250,74 @@ function TemplateEditor({ onClose }: { onClose: () => void }) {
   );
 }
 
+const isoDay = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+
+/** Выгрузка записок за период: Excel (строка на каждый договор записки) или все записки одним PDF. */
+function ExportMemos({ onClose }: { onClose: () => void }) {
+  const now = new Date();
+  const [from, setFrom] = useState(isoDay(new Date(now.getFullYear(), now.getMonth(), 1)));
+  const [to, setTo] = useState(isoDay(now));
+  const [status, setStatus] = useState<'ALL' | 'ACTIVE' | 'CANCELLED'>('ALL');
+  const [busy, setBusy] = useState('');
+  const [error, setError] = useState('');
+  const preset = (f: Date, t: Date) => { setFrom(isoDay(f)); setTo(isoDay(t)); };
+  const run = async (format: 'xlsx' | 'pdf') => {
+    setBusy(format); setError('');
+    try {
+      const res = await fetch(`/api/memos/export?${new URLSearchParams({ from, to, status, format })}`, { credentials: 'same-origin' });
+      if (!res.ok) { const j = await res.json().catch(() => null); throw new Error(j?.message ?? `Ошибка ${res.status}`); }
+      const url = URL.createObjectURL(await res.blob());
+      const a = document.createElement('a');
+      a.href = url; a.download = `Служебные записки ${from.split('-').reverse().join('.')}–${to.split('-').reverse().join('.')}.${format}`;
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 30_000);
+    } catch (e) { setError((e as Error).message); } finally { setBusy(''); }
+  };
+  return (
+    <Modal title="Выгрузить служебные записки за период" onClose={onClose}>
+      <div className="flex gap-2 flex-wrap text-sm">
+        <button className="btn chip" onClick={() => preset(new Date(now.getFullYear(), now.getMonth(), 1), now)}>Этот месяц</button>
+        <button className="btn chip" onClick={() => preset(new Date(now.getFullYear(), now.getMonth() - 1, 1), new Date(now.getFullYear(), now.getMonth(), 0))}>Прошлый месяц</button>
+        <button className="btn chip" onClick={() => preset(new Date(now.getFullYear(), Math.floor(now.getMonth() / 3) * 3, 1), now)}>Этот квартал</button>
+        <button className="btn chip" onClick={() => preset(new Date(now.getFullYear(), 0, 1), now)}>Этот год</button>
+      </div>
+      <div className="grid grid-cols-2 gap-3">
+        <label className="text-sm">С даты<input type="date" className="input w-full" value={from} onChange={(e) => setFrom(e.target.value)} aria-label="С даты" /></label>
+        <label className="text-sm">По дату<input type="date" className="input w-full" value={to} onChange={(e) => setTo(e.target.value)} aria-label="По дату" /></label>
+      </div>
+      <label className="text-sm block">Какие записки
+        <select className="input w-full" value={status} onChange={(e) => setStatus(e.target.value as typeof status)} aria-label="Какие записки">
+          <option value="ALL">Все</option><option value="ACTIVE">Только действующие</option><option value="CANCELLED">Только отменённые</option>
+        </select>
+      </label>
+      <p className="muted text-xs">Excel — строка на каждый договор записки: номер, дата, поставщик, сумма, заявка, сколько оплачено, итог по валютам. PDF — все записки подряд одним файлом (по одному экземпляру), до 300 записок.</p>
+      {error && <p role="alert" className="b-err text-sm">{error}</p>}
+      <div className="flex gap-2 justify-end">
+        <button className="btn" disabled={!!busy || !from || !to} onClick={() => run('pdf')}>{busy === 'pdf' ? 'Готовлю PDF…' : '📄 PDF одним файлом'}</button>
+        <button className="btn btn-primary" disabled={!!busy || !from || !to} onClick={() => run('xlsx')}>{busy === 'xlsx' ? 'Готовлю Excel…' : '📊 Excel'}</button>
+      </div>
+    </Modal>
+  );
+}
+
 export default function MemosPage() {
   const { can } = useSession();
   const [items, setItems] = useState<Memo[] | null>(null);
   const [adding, setAdding] = useState(false);
   const [initial, setInitial] = useState<PickedContract | null>(null);
   const [editing, setEditing] = useState(false);
+  const [exporting, setExporting] = useState(false);
   const [mine, setMine] = useState(false);
   const [created, setCreated] = useState<Created | null>(null);
   const [appendTo, setAppendTo] = useState<AppendTo | null>(null);
   const [error, setError] = useState('');
-  const load = useCallback(() => { api<{ items: Memo[] }>('GET', '/memos').then((r) => { setItems(r.items); setError(''); }).catch((e) => setError(e.message)); }, []);
+  // ?q=<номер> — из быстрого поиска: показываем только найденные записки
+  const [query, setQuery] = useState<string | null>(null);
+  useEffect(() => { const v = new URLSearchParams(window.location.search).get('q'); setQuery(v && v.trim().length >= 2 ? v.trim() : ''); }, []);
+  const load = useCallback(() => {
+    if (query === null) return;
+    api<{ items: Memo[] }>('GET', `/memos${query ? `?q=${encodeURIComponent(query)}` : ''}`).then((r) => { setItems(r.items); setError(''); }).catch((e) => setError(e.message));
+  }, [query]);
   useEffect(() => { load(); }, [load]);
   useLiveRefresh(load);
   // /memos?contract=<id> — со страницы договора: окно записки открывается сразу с этим договором
@@ -280,6 +343,7 @@ export default function MemosPage() {
           <p className="muted">Записка на оплату по договору: сумма считается по графику договора или остатку, вместе с запиской создаётся заявка на оплату. Печать — 3 экземпляра на листе A4.</p>
         </div>
         <div className="flex gap-2">
+          <button className="btn" onClick={() => setExporting(true)}>⬇ Выгрузить за период</button>
           {can('payments.create') && <button className="btn" onClick={() => setMine(true)}>Мои данные</button>}
           {can('settings.manage') && <button className="btn" onClick={() => setEditing(true)}>Бланк</button>}
           {can('payments.create') && <button className="btn btn-primary" onClick={() => setAdding(true)}>+ Записка</button>}
@@ -290,7 +354,9 @@ export default function MemosPage() {
         <a href={created.viewUrl} target="_blank" rel="noreferrer">Открыть для печати</a>
         {created.id && <button className="btn" style={{ padding: '2px 10px' }} onClick={() => { setAppendTo({ id: created.id!, number: created.number }); setAdding(true); }}>➕ Добавить ещё договор</button>}</p>}
       {error && <p role="alert" className="b-err">{error}</p>}
-      {can('payments.create') && <TelegramPanel />}
+      {query && <p role="status" className="panel p-3 flex gap-3 items-center flex-wrap text-sm"><span>Найдено по «<b>{query}</b>»: {items?.length ?? '…'}</span>
+        <button className="btn" style={{ padding: '2px 10px' }} onClick={() => { window.history.replaceState(null, '', '/memos'); setItems(null); setQuery(''); }}>Показать все записки</button></p>}
+      {can('payments.create') && !query && <TelegramPanel />}
       <section className="panel p-4">
         {!items ? <p className="muted">Загрузка…</p> : !items.length ? <p className="muted">Записок пока нет.</p> : (
           <table className="tbl tbl-fit memo-tbl">
@@ -346,6 +412,7 @@ export default function MemosPage() {
       {adding && <NewMemo initial={initial} appendTo={appendTo} onDone={(m) => { setCreated(m); load(); }} onClose={() => { setAdding(false); setInitial(null); setAppendTo(null); }} />}
       {editing && <TemplateEditor onClose={() => setEditing(false)} />}
       {mine && <MyMemoData onClose={() => setMine(false)} />}
+      {exporting && <ExportMemos onClose={() => setExporting(false)} />}
     </div>
   );
 }

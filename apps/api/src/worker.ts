@@ -99,6 +99,15 @@ async function main() {
   const docBot = ctx.get(DocBotService);
   void docBot.run();
 
+  // Личные напоминания менеджерам (бот документов): по будням в 9:00 по времени офиса — просроченное и план недели по своим договорам.
+  // Каждый включает и выключает их сам: /remind в боте или «Служебные записки» → «Telegram» на сайте.
+  await boss.createQueue('bot-reminders');
+  await boss.schedule('bot-reminders', '0 9 * * 1-5', undefined, { tz: process.env.APP_TIMEZONE || 'Asia/Tashkent' });
+  await boss.work('bot-reminders', async () => {
+    try { const r = await docBot.sendReminders(); console.log(`[worker] bot-reminders: отправлено ${r.sent}, нечего напомнить ${r.skipped}`); }
+    catch (e) { console.error('[worker] bot-reminders', (e as Error).message); }
+  });
+
   console.log('[worker] запущен');
   const stop = async () => { docBot.stop(); await boss.stop({ graceful: true }); await ctx.close(); process.exit(0); };
   process.on('SIGTERM', stop); process.on('SIGINT', stop);

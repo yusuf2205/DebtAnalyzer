@@ -4,6 +4,7 @@ import { useParams, useRouter } from 'next/navigation';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, money } from '@/lib/api';
 import { HistorySection } from '@/lib/history';
+import { ContractComments } from '@/lib/comments';
 import { useLiveRefresh } from '@/lib/live';
 import { SheetChangesBlock } from '@/lib/sheet-changes';
 import { useSession } from '@/lib/session';
@@ -125,6 +126,7 @@ export default function ContractPage() {
           {c.sheet && <> · <a className="underline" href={c.sheet.url} target="_blank" rel="noreferrer">Строка {c.sheet.row} в Google Таблице ↗</a></>}</p>
       </section>
 
+      <ContractComments contractId={id} />
       <HistorySection items={c.history} />
     </div>
   );

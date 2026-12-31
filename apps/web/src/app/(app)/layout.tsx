@@ -43,6 +43,9 @@ export default function AppLayout({ children }: { children: ReactNode }) {
   // При открытии меню раскрыта только категория текущей страницы
   useEffect(() => { if (open) setOpenGroups(new Set(ALL_NAV.filter((n) => path.startsWith(n.href)).map((n) => n.group))); }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
   const [searching, setSearching] = useState(false);
+  const [searchInit, setSearchInit] = useState(''); // что уже набрано в поле шапки — переносится в окно поиска
+  const openSearch = (initial = '') => { setSearchInit(initial); setSearching(true); };
+  const [big, setBig] = useState(false); // крупный шрифт (запоминается в браузере)
   const [creating, setCreating] = useState(false);
   const sheet = useSheetSummary();
   const dq = useDataQualitySummary();   // значок «строки реестра не загружены»   // значок «новых изменений из таблицы» (только у тех, у кого есть право)
@@ -58,6 +61,12 @@ export default function AppLayout({ children }: { children: ReactNode }) {
     document.documentElement.classList.toggle('light', !dark && saved === 'light');
   }, [dark, themeReady]);
   const toggle = () => { const n = !dark; setDark(n); try { localStorage.setItem('pf-theme', n ? 'dark' : 'light'); } catch {} };
+  useEffect(() => { try { setBig(localStorage.getItem('pf-font') === 'big'); } catch {} }, []);
+  const toggleBig = () => {
+    const n = !big; setBig(n);
+    document.documentElement.classList.toggle('font-big', n);
+    try { if (n) localStorage.setItem('pf-font', 'big'); else localStorage.removeItem('pf-font'); } catch {}
+  };
 
   // Быстрый поиск: Ctrl/Cmd+K или «/» вне полей ввода.
   useEffect(() => {
@@ -66,7 +75,7 @@ export default function AppLayout({ children }: { children: ReactNode }) {
       const typing = !!el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable);
       // По физической клавише (code), а не по символу: на русской раскладке «K» даёт «л», и браузер перехватил бы Ctrl+K для своего поиска
       const isK = e.code === 'KeyK', isSlash = e.code === 'Slash' && !e.shiftKey;
-      if (((e.ctrlKey || e.metaKey) && isK) || (isSlash && !typing && !e.ctrlKey && !e.metaKey)) { e.preventDefault(); setSearching(true); }
+      if (((e.ctrlKey || e.metaKey) && isK) || (isSlash && !typing && !e.ctrlKey && !e.metaKey)) { e.preventDefault(); setSearchInit(''); setSearching(true); }
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
@@ -140,6 +149,7 @@ export default function AppLayout({ children }: { children: ReactNode }) {
       <InstallButton />
       <Link href="/change-password" title="Сменить пароль" className="btn whitespace-nowrap"><Icon name="key" size={16} /><span className="nl-label">Сменить пароль</span></Link>
       <button className="btn whitespace-nowrap" title={dark ? 'Светлая тема' : 'Тёмная тема'} onClick={toggle}><Icon name={dark ? 'sun' : 'moon'} size={16} /><span className="nl-label">{dark ? 'Светлая тема' : 'Тёмная тема'}</span></button>
+      <button className="btn whitespace-nowrap" title={big ? 'Обычный шрифт' : 'Крупный шрифт'} aria-pressed={big} onClick={toggleBig}><span aria-hidden="true" className="font-semibold" style={{ width: 16, textAlign: 'center' }}>{big ? 'A' : 'A+'}</span><span className="nl-label">{big ? 'Обычный шрифт' : 'Крупный шрифт'}</span></button>
       <button className="btn whitespace-nowrap" title="Выйти" onClick={logout}><Icon name="logout" size={16} /><span className="nl-label">Выйти</span></button>
     </>
   );
@@ -149,7 +159,7 @@ export default function AppLayout({ children }: { children: ReactNode }) {
       <header className="md:hidden sticky top-0 z-30 flex items-center justify-between gap-2 px-3 py-2 border-b safe-top" style={{ borderColor: 'var(--border)', background: 'var(--panel)' }}>
         <Brand />
         <div className="flex gap-1.5">
-        <button className="btn" style={{ padding: '7px 10px' }} onClick={() => setSearching(true)} aria-label="Поиск"><Icon name="search" size={20} /></button>
+        <button className="btn" style={{ padding: '7px 10px' }} onClick={() => openSearch()} aria-label="Поиск"><Icon name="search" size={20} /></button>
         <button ref={openRef} className="btn" style={{ padding: '7px 10px' }} onClick={() => setOpen(true)} aria-label="Открыть меню" aria-expanded={open} aria-controls="mobile-menu"><Icon name="menu" size={20} /></button>
         </div>
       </header>
@@ -167,7 +177,6 @@ export default function AppLayout({ children }: { children: ReactNode }) {
       {/* Компьютер: постоянная боковая панель */}
       <aside className="rail hidden md:flex md:w-[76px] lg:w-64 md:h-screen md:sticky md:top-0 md:shrink-0 md:border-r p-4 flex-col gap-1 items-stretch overflow-y-auto" style={{ borderColor: 'var(--border)', background: 'var(--panel)' }}>
         <div className="mb-3"><Brand /></div>
-        <button type="button" className="search-field mb-3 text-left" style={{ cursor: 'text' }} onClick={() => setSearching(true)} aria-label="Открыть поиск (Ctrl+K)"><Icon name="search" size={18} /><span className="flex-1 nl-label">Поиск…</span><kbd className="text-xs nl-label">Ctrl K</kbd></button>
         <nav className="flex flex-col gap-0.5 flex-1" aria-label="Разделы">{navLinks}</nav>
         <div className="mt-3 pt-3 border-t flex flex-col gap-2 items-stretch shrink-0" style={{ borderColor: 'var(--border)' }}>{account}</div>
       </aside>
@@ -195,8 +204,18 @@ export default function AppLayout({ children }: { children: ReactNode }) {
               </Link>))}
           </div>
         </div>)}
-      {searching && <GlobalSearch nav={NAV} onClose={() => setSearching(false)} />}
-      <main ref={mainRef} className="flex-1 p-4 md:p-8 min-w-0 max-w-[1600px] max-md:pb-28">{children}</main>
+      {searching && <GlobalSearch nav={NAV} initial={searchInit} onClose={() => setSearching(false)} />}
+      <div className="flex-1 min-w-0 flex flex-col">
+        {/* Компьютер: шапка с поиском по всему сайту — договоры, контрагенты, ИНН, товар, записки, платежи */}
+        <div className="topbar hidden md:flex">
+          <button type="button" className="search-field topbar-search" onClick={() => openSearch()} aria-label="Поиск по сайту (Ctrl+K)">
+            <Icon name="search" size={18} />
+            <span className="flex-1 text-left truncate topbar-ph">Поиск: договор, контрагент, ИНН, товар, служебная записка, платёж…</span>
+            <kbd className="text-xs">Ctrl K</kbd>
+          </button>
+        </div>
+        <main ref={mainRef} className="flex-1 p-4 md:p-8 md:pt-5 min-w-0 max-w-[1600px] max-md:pb-28">{children}</main>
+      </div>
     </div>
   );
 }

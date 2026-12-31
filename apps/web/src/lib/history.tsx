@@ -3,7 +3,7 @@ import { money } from './api';
 
 const ACTIONS: Record<string, string> = {
   'contract.create': 'Договор создан', 'contract.update': 'Договор изменён', 'contract.update_financial': 'Изменены сумма или валюта', 'contract.archive': 'Отправлен в архив', 'contract.restore': 'Восстановлен из архива', 'contract.owner': 'Назначен сотруднику', 'contract.amendment': 'Доп. соглашение — сумма изменена', 'contract.amendment_cancel': 'Доп. соглашение отменено',
-  'contract.document_add': 'Добавлен документ', 'contract.document_remove': 'Удалён документ',
+  'contract.document_add': 'Добавлен документ', 'contract.document_remove': 'Удалён документ', 'contract.comment_add': 'Добавлен комментарий', 'contract.comment_remove': 'Удалён комментарий',
   'plan.create': 'Создан плановый платёж', 'plan.update': 'План изменён', 'plan.move': 'План перенесён', 'plan.split': 'План разделён', 'plan.delete': 'План удалён',
   'payment.create': 'Платёж создан', 'payment.update': 'Платёж изменён', 'payment.submit': 'Отправлен на подтверждение', 'payment.approve': 'Платёж подтверждён', 'payment.reject': 'Платёж отклонён',
   'payment.cancel': 'Платёж отменён', 'payment.reverse': 'Платёж сторнирован', 'payment.correct': 'Платёж исправлен', 'payment.document_add': 'Добавлен документ', 'payment.document_remove': 'Удалён документ',
@@ -13,7 +13,7 @@ const ACTIONS: Record<string, string> = {
 };
 const FIELDS: Record<string, string> = {
   number: 'Номер', amount: 'Сумма', currency: 'Валюта', executor: 'Исполнитель', project: 'Проект', goods: 'Товар', notes: 'Примечание', origin: 'Тип', status: 'Статус', contractDate: 'Дата договора',
-  name: 'Название', taxId: 'ИНН', paymentDate: 'Дата платежа', bankDocument: 'Банковский документ', transactionNo: 'Номер транзакции', comment: 'Комментарий',
+  text: 'Текст', name: 'Название', taxId: 'ИНН', paymentDate: 'Дата платежа', bankDocument: 'Банковский документ', transactionNo: 'Номер транзакции', comment: 'Комментарий',
 };
 const VALUES: Record<string, Record<string, string>> = {
   origin: { LOCAL: 'местный', FOREIGN: 'зарубежный' }, status: { ACTIVE: 'активен', ARCHIVED: 'в архиве', DRAFT: 'черновик', PENDING: 'ждёт подтверждения', APPROVED: 'подтверждён', REJECTED: 'отклонён', CANCELLED: 'отменён' },

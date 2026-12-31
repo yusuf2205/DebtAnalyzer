@@ -16,6 +16,7 @@ import { sendXlsx } from '../common/xlsx';
 import { parse } from '../common/zod';
 import { PeriodService } from '../period/period.service';
 import { PrismaService } from '../prisma/prisma.service';
+import { MemoNotifyService } from '../memos/memo-notify.service';
 import { fuzzyContractIds } from '../common/fuzzy-search';
 
 const money2 = z.string().regex(/^\d{1,20}(\.\d{1,2})?$/, 'Сумма: число не более чем с 2 знаками после запятой').refine((s) => Number(s) > 0, 'Сумма должна быть больше нуля');
@@ -45,7 +46,7 @@ export const signedFor = (kind: 'PAYMENT' | 'REFUND', amount: Prisma.Decimal | s
 
 @Controller('payments')
 export class PaymentsController {
-  constructor(private prisma: PrismaService, private audit: AuditService, private period: PeriodService) {}
+  constructor(private prisma: PrismaService, private audit: AuditService, private period: PeriodService, private memoNotify: MemoNotifyService) {}
 
   // ---- представление ----
   private async enrich(items: PaymentFull[]) {
@@ -265,6 +266,8 @@ export class PaymentsController {
       await this.audit.log({ userId: u.id, userEmail: u.email, action: 'payment.approve', entity: 'Payment', entityId: id, before: { status: 'PENDING' }, after: { status: 'APPROVED', signedAmount: signed.toFixed(2) }, meta: { selfApproved: self, overpaid: over.gt(0) ? money(over).toFixed(2) : null, contractId: c.id }, ip }, tx);
       return upd;
     });
+    // Автору служебной записки с открытой заявкой по этому договору — «поступила оплата» (в фоне)
+    if (result.kind === 'PAYMENT') void this.memoNotify.paymentApproved(result.contractId, result.amount.toFixed(2), result.currency, { id: u.id, name: u.name });
     return (await this.enrich([await this.one(result.id, u)]))[0];
   }
 

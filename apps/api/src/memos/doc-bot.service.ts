@@ -12,6 +12,7 @@ import { DEFAULT_WEEK_BOUNDS, validateBounds, weekOfDate, weekRange, type Week, 
 import { contractTitle, fmtAmount, fmtDateRu, fmtPercent, shownContractNo } from './memo-format';
 import { MEMO_MAX_LINES, MemosService, type MemoChoice } from './memos.service';
 import { AccessService, type Approver } from './access.service';
+import { ReminderService } from './reminder.service';
 
 type TgUser = { id: number; username?: string; first_name?: string };
 type TgMessage = {
@@ -20,7 +21,7 @@ type TgMessage = {
   photo?: { file_id: string; file_size?: number; width: number; height: number }[];
 };
 type TgUpdate = { update_id: number; message?: TgMessage; callback_query?: { id: string; from: TgUser; data?: string; message?: TgMessage } };
-type Button = { text: string; callback_data: string } | { text: string; web_app: { url: string } };
+type Button = { text: string; callback_data: string } | { text: string; web_app: { url: string } } | { text: string; url: string };
 
 /** Черновик в диалоге: найденные договоры, выбранный договор, данные из файла, ожидание своего ввода. */
 interface ChatState {
@@ -68,6 +69,7 @@ const HELP = [
   '/debt поставщик — долг поставщику по валютам (без названия — общий долг)',
   '/week — что запланировано к оплате на эту неделю (/week next — на следующую)',
   '/memos — мои последние служебные записки и их статус',
+  '/remind — утренние напоминания о платежах по моим договорам: включить или выключить',
   '/me — мои ФИО, телефон и номер записок',
   '/exec — сменить «Исполнителя», которого я ставлю в новые договоры',
   '/cancel — отменить текущее действие',
@@ -80,6 +82,7 @@ export const BOT_COMMANDS = [
   { command: 'debt', description: 'Долг поставщику (без названия — общий)' },
   { command: 'week', description: 'Платежи по плану на эту неделю' },
   { command: 'memos', description: 'Мои служебные записки' },
+  { command: 'remind', description: 'Утренние напоминания: включить или выключить' },
   { command: 'me', description: 'Мои ФИО, телефон, номер записок' },
   { command: 'exec', description: 'Сменить «Исполнителя» для новых договоров' },
   { command: 'cancel', description: 'Отменить текущее действие' },
@@ -99,7 +102,7 @@ type BotUser = { id: string; email: string; name: string; permissions: readonly 
 export class DocBotService {
   private log = new Logger('DocBot');
   private stopped = false;
-  constructor(private prisma: PrismaService, private memos: MemosService, private auth: AuthService, private audit: AuditService, private access: AccessService, private amendments: AmendmentsService) {}
+  constructor(private prisma: PrismaService, private memos: MemosService, private auth: AuthService, private audit: AuditService, private access: AccessService, private amendments: AmendmentsService, private reminders: ReminderService) {}
 
   private cfg(): Config { return loadConfig(); }
   private base() { const c = this.cfg(); return `${(c.NODE_ENV === 'test' && c.DOC_BOT_API_BASE) || 'https://api.telegram.org'}`; }
@@ -130,6 +133,63 @@ export class DocBotService {
     const j = (await r.json().catch(() => null)) as { ok?: boolean; result?: T; description?: string } | null;
     if (!r.ok || !j?.ok) throw new Error(`Telegram ${method}: ${j?.description ?? `HTTP ${r.status}`}`);
     return j.result as T;
+  }
+
+  /**
+   * Сообщение сотруднику во все его подключённые Telegram (статус служебной записки и т. п.). Ошибки не выбрасываются:
+   * уведомление не должно ломать действие, которое его вызвало. Возвращает, скольким чатам отправлено.
+   */
+  async notifyUser(userId: string, text: string, buttons?: Button[][]): Promise<number> {
+    if (!this.configured()) return 0;
+    const links = await this.prisma.telegramLink.findMany({ where: { userId }, select: { chatId: true } });
+    let sent = 0;
+    for (const l of links) {
+      try { await this.send(Number(l.chatId), text, buttons); sent++; } catch (e) { this.log.warn(`уведомление → ${userId}: ${(e as Error).message}`); }
+    }
+    return sent;
+  }
+
+  /** Утренние напоминания: каждому, у кого они включены и есть что напомнить. */
+  async sendReminders(): Promise<{ sent: number; skipped: number }> {
+    if (!this.configured()) return { sent: 0, skipped: 0 };
+    let sent = 0, skipped = 0;
+    for (const l of await this.reminders.recipients()) {
+      try {
+        const user = await this.auth.userWithPermissions(l.userId);
+        if (!user || !user.permissions.includes('payments.create')) { skipped++; continue; }
+        const msg = await this.reminderMessage(user);
+        if (!msg) { skipped++; continue; }
+        await this.send(Number(l.chatId), msg.text, msg.buttons);
+        sent++;
+      } catch (e) { this.log.warn(`напоминание → ${l.userId}: ${(e as Error).message}`); }
+    }
+    return { sent, skipped };
+  }
+
+  private async reminderMessage(user: { id: string; name: string }) {
+    const r = await this.reminders.build(user.id);
+    const text = this.reminders.text(user.name, r);
+    if (!text) return null;
+    const buttons: Button[][] = this.reminders.buttons(r).map((x) => [{ text: `📝 Записка: №${shownContractNo(x.number).slice(0, 20) || '—'} · ${x.supplier.slice(0, 25)}`, callback_data: `memo:${x.contractId}` }]);
+    buttons.push([{ text: '🔕 Выключить напоминания', callback_data: 'rem:off' }]);
+    return { text, buttons };
+  }
+
+  /** /remind и кнопки rem:on / rem:off / rem:now — сотрудник сам включает и выключает напоминания. */
+  private async remind(chatId: number, user: BotUser, action: 'show' | 'on' | 'off' | 'now') {
+    if (action === 'on' || action === 'off') {
+      await this.prisma.user.update({ where: { id: user.id }, data: { botReminders: action === 'on' } });
+      await this.audit.log({ userId: user.id, userEmail: user.email, action: 'telegram.reminders', entity: 'User', entityId: user.id, after: { botReminders: action === 'on' }, meta: { via: 'bot' } });
+    }
+    if (action === 'now') {
+      const msg = await this.reminderMessage(user);
+      return msg ? this.send(chatId, msg.text, msg.buttons) : this.send(chatId, '✅ Напоминать нечего: просроченных платежей и платежей по плану на эту неделю по вашим договорам нет.');
+    }
+    const on = (await this.prisma.user.findUnique({ where: { id: user.id }, select: { botReminders: true } }))?.botReminders ?? false;
+    const head = action === 'on' ? '🔔 Напоминания включены.' : action === 'off' ? '🔕 Напоминания выключены. Включить снова — /remind.' : on ? '🔔 Напоминания включены.' : '🔕 Напоминания выключены.';
+    return this.send(chatId, `${head}
+По будням в 9:00 я присылаю, что просрочено и что по плану на этой неделе по вашим договорам (если есть что напомнить). Включить или выключить можно и на сайте: «Служебные записки» → «Telegram».`,
+      [[on ? { text: '🔕 Выключить', callback_data: 'rem:off' } : { text: '🔔 Включить', callback_data: 'rem:on' }, { text: '👀 Показать сейчас', callback_data: 'rem:now' }]]);
   }
 
   private send(chatId: number, text: string, buttons?: Button[][]) {
@@ -235,6 +295,7 @@ export class DocBotService {
         return await this.send(chatId, app ? '📱 Приложение: поиск договоров, долги, план недели, мои записки, папки поставщиков в Google Drive, «Исполнитель».' : 'Приложение недоступно: на сервере не задан адрес сайта (APP_BASE_URL с https).', app ? [[{ text: '📱 Открыть приложение', web_app: { url: app } }]] : undefined);
       }
       if (text === '/cancel') { await this.setState(chatId, { step: 'idle' }); return await this.send(chatId, 'Отменено.'); }
+      if (/^\/remind(?:@\w+)?$/i.test(text)) return await this.remind(chatId, user, 'show');
       const cmd = /^\/(find|debt|week|memos)(?:@\w+)?(?:\s+([\s\S]*))?$/i.exec(text);
       if (cmd) return await this.command(chatId, user, cmd[1]!.toLowerCase(), (cmd[2] ?? '').trim());
       if (text) return await this.onText(chatId, user, text);
@@ -661,6 +722,7 @@ export class DocBotService {
       if (!w) return this.send(chatId, 'Эта кнопка уже не действует.');
       return this.planAt(chatId, user, st, w);
     }
+    if (/^rem:(on|off|now)$/.test(data)) return this.remind(chatId, user, data.slice(4) as 'on' | 'off' | 'now');
     if (data.startsWith('memo:')) {
       const id = data.slice(5);
       if (!/^[0-9a-f-]{36}$/i.test(id)) return;

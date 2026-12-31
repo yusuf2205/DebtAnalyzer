@@ -5,8 +5,10 @@ import { FileInterceptor } from '@nestjs/platform-express';
 import { readFile } from 'node:fs/promises';
 import type { Response } from 'express';
 import { randomInt } from 'node:crypto';
+import { Prisma } from '@prisma/client';
 import { z } from 'zod';
-import { supplierMatchKey } from '@pf/shared';
+import { supplierMatchKey, swapLayout } from '@pf/shared';
+import { sendXlsx } from '../common/xlsx';
 import { AuditService } from '../audit/audit.service';
 import { ClientIp, CurrentUser, Public, RequirePermission } from '../auth/decorators';
 import { assertContractVisible, scoped } from '../common/contract-scope';
@@ -37,10 +39,16 @@ export class MemosController {
   @Get()
   @RequirePermission('payments.view')
   async list(@CurrentUser() u: AuthUser, @Query() raw: Record<string, string>) {
-    const q = parse(z.object({ contractId: z.string().uuid().optional(), limit: z.coerce.number().int().min(1).max(1000).default(300) }), raw);
+    const q = parse(z.object({ contractId: z.string().uuid().optional(), q: z.string().trim().max(100).optional(), limit: z.coerce.number().int().min(1).max(1000).default(300) }), raw);
     const cSel = { select: { id: true, number: true, supplier: { select: { id: true, name: true } } } } as const;
+    // Поиск (быстрый поиск в шапке): номер записки, номер договора или поставщик — в том числе в другой раскладке
+    const terms = q.q && q.q.length >= 2 ? [...new Set([q.q, swapLayout(q.q)])] : [];
+    const text: Prisma.PaymentMemoWhereInput = terms.length ? { OR: terms.flatMap((t): Prisma.PaymentMemoWhereInput[] => [
+      { number: { contains: t, mode: 'insensitive' } }, { contract: { number: { contains: t, mode: 'insensitive' } } }, { contract: { supplier: { name: { contains: t, mode: 'insensitive' } } } },
+      { lines: { some: { contract: { OR: [{ number: { contains: t, mode: 'insensitive' } }, { supplier: { name: { contains: t, mode: 'insensitive' } } }] } } } },
+    ]) } : {};
     const items = await this.prisma.paymentMemo.findMany({
-      where: { ...(q.contractId ? { OR: [{ contractId: q.contractId }, { lines: { some: { contractId: q.contractId } } }] } : {}), contract: scoped(u) }, orderBy: { createdAt: 'desc' }, take: q.limit,
+      where: { AND: [q.contractId ? { OR: [{ contractId: q.contractId }, { lines: { some: { contractId: q.contractId } } }] } : {}, text, { contract: scoped(u) }] }, orderBy: { createdAt: 'desc' }, take: q.limit,
       include: { contract: cSel, lines: { orderBy: { position: 'asc' }, include: { contract: cSel } } },
     });
     const reqIds = items.flatMap((m) => [m.requestId, ...m.lines.map((l) => l.requestId)]).filter(Boolean) as string[];
@@ -58,6 +66,61 @@ export class MemosController {
         })),
       })),
     };
+  }
+
+  /**
+   * Выгрузка записок за период (по дате записки): Excel — строка на каждый договор записки (номер, поставщик, сумма,
+   * заявка, сколько оплачено); PDF — все записки одним файлом, по одному экземпляру. Только записки, которые пользователь видит.
+   */
+  @Get('export')
+  @RequirePermission('payments.view')
+  async export(@Query() raw: Record<string, string>, @Res() res: Response, @CurrentUser() u: AuthUser, @ClientIp() ip: string | null) {
+    const day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Дата в формате ГГГГ-ММ-ДД').refine((x) => !Number.isNaN(Date.parse(x)), 'Некорректная дата');
+    const q = parse(z.object({ from: day, to: day, status: z.enum(['ALL', 'ACTIVE', 'CANCELLED']).default('ALL'), format: z.enum(['xlsx', 'pdf']).default('xlsx') })
+      .refine((x) => x.from <= x.to, 'Дата «с» позже даты «по»'), raw);
+    const where: Prisma.PaymentMemoWhereInput = { memoDate: { gte: new Date(q.from), lte: new Date(q.to) }, ...(q.status !== 'ALL' ? { status: q.status } : {}), contract: scoped(u) };
+    const max = q.format === 'pdf' ? 300 : 5000;
+    const n = await this.prisma.paymentMemo.count({ where });
+    if (!n) throw new BadRequestException('За этот период записок нет');
+    if (n > max) throw new BadRequestException(`За период ${n} записок — это больше ${max}. Выберите период короче.`);
+    const period = `${q.from.split('-').reverse().join('.')}–${q.to.split('-').reverse().join('.')}`;
+    await this.audit.log({ userId: u.id, userEmail: u.email, action: 'export.memos', entity: 'PaymentMemo', meta: { ...q, rows: n }, ip });
+    if (q.format === 'pdf') {
+      const ids = (await this.prisma.paymentMemo.findMany({ where, orderBy: [{ memoDate: 'asc' }, { createdAt: 'asc' }], select: { id: true } })).map((m) => m.id);
+      const buf = await this.memos.archivePdf(ids, `Служебные записки ${period}`);
+      pdfHeaders(res, `Служебные записки ${period}.pdf`, false);
+      res.end(buf);
+      return;
+    }
+    const cSel = { select: { number: true, contractDate: true, project: true, supplier: { select: { name: true, taxId: true } } } } as const;
+    const memos = await this.prisma.paymentMemo.findMany({ where, orderBy: [{ memoDate: 'asc' }, { createdAt: 'asc' }], include: { contract: cSel, lines: { orderBy: { position: 'asc' }, include: { contract: cSel } } } });
+    const parts = memos.flatMap((m) => [
+      { m, position: 1, contractId: m.contractId, contract: m.contract, amount: m.amount, currency: m.currency, percent: m.percent, stage: m.stage, note: m.note, orderNo: m.orderNo, requestId: m.requestId },
+      ...m.lines.map((l) => ({ m, position: l.position, contractId: l.contractId, contract: l.contract, amount: l.amount, currency: l.currency, percent: l.percent, stage: l.stage, note: l.note, orderNo: l.orderNo, requestId: l.requestId })),
+    ]);
+    const reqs = new Map((await this.prisma.paymentRequest.findMany({ where: { id: { in: parts.map((p) => p.requestId).filter(Boolean) as string[] } }, select: { id: true, status: true } })).map((r) => [r.id, r.status]));
+    const cover = await requestCoverage(this.prisma, parts.map((p) => p.contractId));
+    const authors = new Map((await this.prisma.user.findMany({ where: { id: { in: [...new Set(memos.map((m) => m.createdById))] } }, select: { id: true, name: true } })).map((x) => [x.id, x.name]));
+    const REQ: Record<string, string> = { REQUESTED: 'ждёт согласования', APPROVED: 'согласована', REJECTED: 'отклонена', PAID: 'оплачена', CANCELLED: 'отменена' };
+    const rows = parts.map((p) => {
+      const st = p.requestId ? reqs.get(p.requestId) : undefined;
+      return {
+        number: p.m.number, date: p.m.memoDate, memoStatus: p.m.status === 'CANCELLED' ? 'отменена' : 'действует', position: p.position,
+        supplier: p.contract.supplier.name, inn: p.contract.supplier.taxId ?? '', contract: shownContractNo(p.contract.number), contractDate: p.contract.contractDate, orderNo: p.orderNo ?? p.contract.project ?? '',
+        amount: p.amount.toFixed(2), currency: p.currency, percent: Number(p.percent), stage: STAGES[p.stage as Stage] ?? p.stage, note: p.note,
+        request: st ? REQ[st] ?? st : '—', paid: p.requestId ? (st === 'PAID' ? p.amount.toFixed(2) : cover.get(p.requestId)?.paid ?? '0.00') : null,
+        responsible: p.m.responsible.replace(/\n/g, ', '), author: authors.get(p.m.createdById) ?? '', source: p.m.source === 'BOT' ? 'Telegram' : 'сайт',
+      };
+    });
+    const totals = new Map<string, number>();
+    for (const r of rows) if (r.memoStatus === 'действует') totals.set(r.currency, (totals.get(r.currency) ?? 0) + Number(r.amount));
+    await sendXlsx(res, `Служебные записки ${period}.xlsx`, 'Служебные записки', [
+      { header: 'Записка', key: 'number', width: 14 }, { header: 'Дата', key: 'date', width: 11, type: 'date' }, { header: 'Статус записки', key: 'memoStatus', width: 13 }, { header: 'Строка', key: 'position', width: 7, type: 'int' },
+      { header: 'Поставщик', key: 'supplier', width: 34 }, { header: 'ИНН', key: 'inn', width: 12 }, { header: 'Договор', key: 'contract', width: 18 }, { header: 'Дата договора', key: 'contractDate', width: 12, type: 'date' },
+      { header: '№ заказа / проект', key: 'orderNo', width: 18 }, { header: 'Сумма', key: 'amount', width: 16, type: 'money' }, { header: 'Валюта', key: 'currency', width: 8 }, { header: '%', key: 'percent', width: 7 },
+      { header: 'Этап', key: 'stage', width: 13 }, { header: 'Примечание', key: 'note', width: 30 }, { header: 'Заявка', key: 'request', width: 17 }, { header: 'Оплачено', key: 'paid', width: 16, type: 'money' },
+      { header: 'Ответственный', key: 'responsible', width: 26 }, { header: 'Создал', key: 'author', width: 20 }, { header: 'Источник', key: 'source', width: 10 },
+    ], rows, [...totals].map(([currency, sum]) => ({ number: 'Итого (действующие)', amount: sum.toFixed(2), currency })));
   }
 
   /** Расчёт для формы: сколько оплачено, остаток, график и варианты суммы. */
@@ -282,7 +345,18 @@ export class MemosController {
     return {
       botConfigured: this.bot.configured(), aiConfigured: !!c.ANTHROPIC_API_KEY, botUsername: await this.bot.botUsername(),
       links: links.map((l) => ({ id: l.telegramUserId.toString(), username: l.username, createdAt: l.createdAt })),
+      reminders: (await this.prisma.user.findUnique({ where: { id: u.id }, select: { botReminders: true } }))?.botReminders ?? false,
     };
+  }
+
+  /** Личные утренние напоминания в Telegram — включает и выключает сам сотрудник (то же, что /remind в боте). */
+  @Put('telegram/reminders')
+  @RequirePermission('payments.view')
+  async reminders(@CurrentUser() u: AuthUser, @Body() body: unknown, @ClientIp() ip: string | null) {
+    const { enabled } = parse(z.object({ enabled: z.boolean() }).strict(), body);
+    await this.prisma.user.update({ where: { id: u.id }, data: { botReminders: enabled } });
+    await this.audit.log({ userId: u.id, userEmail: u.email, action: 'telegram.reminders', entity: 'User', entityId: u.id, after: { botReminders: enabled }, meta: { via: 'web' }, ip });
+    return { reminders: enabled };
   }
 
   @Post('telegram/link')

@@ -16,7 +16,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { storeBuffer } from '../common/documents';
 import { extractContract, type Extracted, type ExtractResult, type FileKind } from './contract-extract';
 import { amountInWords, checkMemoName, checkPhone, contractNoKeys, DEFAULT_TEMPLATE, parseMemoStart, shownContractNo, type MemoProfile, fmtAmount, fmtDateRu, memoNote, normContractNo, parseCustom, STAGES, suggest, type MemoTemplate, type PaymentTerm, type Stage, type Suggestion, numberHasDate, splitSupplierInn, specOf, memoContractCell } from './memo-format';
-import { renderMemoPdf, type MemoRow } from './memo-pdf';
+import { renderMemoPdf, renderMemosArchivePdf, type MemoPrint, type MemoRow } from './memo-pdf';
 import { GoogleClient } from '../google/google-client.service';
 import { DriveDocsService } from '../system/drive-docs.service';
 
@@ -571,6 +571,18 @@ export class MemosService {
   }
 
   async pdf(memoId: string) {
+    const { print, number } = await this.printData(memoId);
+    return { buf: await renderMemoPdf(print, await this.template()), filename: `${number}.pdf` };
+  }
+
+  /** Записки за период одним PDF (по одному экземпляру, подряд). */
+  async archivePdf(memoIds: string[], title: string) {
+    const prints: MemoPrint[] = [];
+    for (const id of memoIds) prints.push((await this.printData(id)).print);
+    return renderMemosArchivePdf(prints, await this.template(), title);
+  }
+
+  private async printData(memoId: string): Promise<{ print: MemoPrint; number: string }> {
     const { memo: m, rows } = await this.memoRows(memoId);
     const currencies = new Set(rows.map((r) => r.currency));
     const mixed = currencies.size > 1;
@@ -584,14 +596,14 @@ export class MemosService {
       };
     });
     const totals = this.totals(rows);
-    const buf = await renderMemoPdf({
+    const print: MemoPrint = {
       number: m.number, date: fmtDateRu(m.memoDate.toISOString().slice(0, 10)), rows: printRows,
       amountTitle: mixed ? 'Сумма оплаты' : AMOUNT_TITLE[m.currency] ?? `Сумма оплаты (${m.currency})`,
       responsible: m.responsible, cancelled: m.status === 'CANCELLED',
       totals: rows.length > 1 ? totals.map(([cur, sum]) => `Итого${mixed ? ` в ${CUR_SHORT[cur] ?? cur}` : ''}: ${fmtAmount(sum.toString())} ${CUR_SHORT[cur] ?? cur}`) : [],
       words: totals.map(([cur, sum]) => amountInWords(sum.toString(), cur)),
-    }, await this.template());
-    return { buf, filename: `${m.number}.pdf` };
+    };
+    return { print, number: m.number };
   }
 
   /**

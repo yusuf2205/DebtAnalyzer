@@ -42,8 +42,57 @@ const COLS = [
  * Если записка с несколькими договорами не помещается в треть листа, экземпляров на листе становится меньше.
  */
 export function renderMemoPdf(m: MemoPrint, t: MemoTemplate): Promise<Buffer> {
+  return renderPdf(`Служебная записка ${m.number}`, (doc) => {
+    const { copy, W, H } = layout(doc, m, t);
+    // Сколько экземпляров помещается на лист: не больше, чем в бланке
+    const need = copy(0, false);
+    let copies: number = t.copiesPerPage;
+    const topPad = (n: number) => (n === 3 ? 18 : 30);
+    while (copies > 1 && need + topPad(copies) + 6 > H / copies) copies--;
+    const slot = H / copies;
+    // Строк в записке не больше 8 (MEMO_MAX_LINES) — один экземпляр всегда помещается на лист A4
+    for (let k = 0; k < copies; k++) {
+      const top = k * slot;
+      copy(top + topPad(copies), true);
+      if (m.cancelled) {
+        doc.save().rotate(-18, { origin: [W / 2, top + slot / 2] }).font('B').fontSize(40).fillColor('#c00').opacity(0.25)
+          .text('ОТМЕНЕНА', 0, top + slot / 2 - 20, { width: W, align: 'center', lineBreak: false }).restore();
+        doc.opacity(1).fillColor('#000');
+      }
+      // Линия отреза между экземплярами
+      if (k < copies - 1) doc.save().moveTo(12, top + slot).lineTo(W - 12, top + slot).dash(4, { space: 4 }).lineWidth(0.4).strokeColor('#888').stroke().undash().restore();
+    }
+  });
+}
+
+/**
+ * Архив записок за период одним PDF: каждая записка — один экземпляр, записки идут подряд (сколько поместится на лист),
+ * между ними линия; отменённые помечены «ОТМЕНЕНА».
+ */
+export function renderMemosArchivePdf(list: MemoPrint[], t: MemoTemplate, title: string): Promise<Buffer> {
+  return renderPdf(title, (doc) => {
+    const top = 24, gap = 12;
+    let y = top;
+    list.forEach((m, i) => {
+      const { copy, W, H } = layout(doc, m, t);
+      const need = copy(0, false);
+      if (i > 0 && y + need > H - top) { doc.addPage(); y = top; }
+      copy(y, true);
+      if (m.cancelled) {
+        doc.save().rotate(-12, { origin: [W / 2, y + need / 2] }).font('B').fontSize(30).fillColor('#c00').opacity(0.25)
+          .text('ОТМЕНЕНА', 0, y + need / 2 - 15, { width: W, align: 'center', lineBreak: false }).restore();
+        doc.opacity(1).fillColor('#000');
+      }
+      y += need + gap / 2;
+      if (i < list.length - 1) doc.save().moveTo(12, y).lineTo(W - 12, y).dash(4, { space: 4 }).lineWidth(0.4).strokeColor('#888').stroke().undash().restore();
+      y += gap / 2;
+    });
+  });
+}
+
+function renderPdf(title: string, draw: (doc: PDFKit.PDFDocument) => void): Promise<Buffer> {
   return new Promise((resolve, reject) => {
-    const doc = new PDFDocument({ size: 'A4', margin: 0, info: { Title: `Служебная записка ${m.number}`, Author: 'Procurement Finance' } });
+    const doc = new PDFDocument({ size: 'A4', margin: 0, info: { Title: title, Author: 'Procurement Finance' } });
     doc.registerFont('R', FONT('DejaVuSerif.ttf'));
     doc.registerFont('B', FONT('DejaVuSerif-Bold.ttf'));
     doc.registerFont('I', FONT('DejaVuSerif-Italic.ttf'));
@@ -51,7 +100,13 @@ export function renderMemoPdf(m: MemoPrint, t: MemoTemplate): Promise<Buffer> {
     doc.on('data', (c: Buffer) => chunks.push(c));
     doc.on('end', () => resolve(Buffer.concat(chunks)));
     doc.on('error', reject);
+    try { draw(doc); } catch (e) { reject(e); return; }
+    doc.end();
+  });
+}
 
+/** Вёрстка одной записки: copy(top, draw) рисует экземпляр с верхней точки top (draw=false — только измеряет высоту). */
+function layout(doc: PDFKit.PDFDocument, m: MemoPrint, t: MemoTemplate) {
     const W = doc.page.width, H = doc.page.height, X = 30, CW = W - 2 * X;
     const cols = COLS.map((c) => ({ ...c, title: c.title === 'Сумма оплаты' ? m.amountTitle : c.title }));
     const scale = CW / cols.reduce((a, c) => a + c.w, 0);
@@ -122,24 +177,5 @@ export function renderMemoPdf(m: MemoPrint, t: MemoTemplate): Promise<Buffer> {
       return y - top;
     };
 
-    // Сколько экземпляров помещается на лист: не больше, чем в бланке
-    const need = copy(0, false);
-    let copies: number = t.copiesPerPage;
-    const topPad = (n: number) => (n === 3 ? 18 : 30);
-    while (copies > 1 && need + topPad(copies) + 6 > H / copies) copies--;
-    const slot = H / copies;
-    // Строк в записке не больше 8 (MEMO_MAX_LINES) — один экземпляр всегда помещается на лист A4
-    for (let k = 0; k < copies; k++) {
-      const top = k * slot;
-      copy(top + topPad(copies), true);
-      if (m.cancelled) {
-        doc.save().rotate(-18, { origin: [W / 2, top + slot / 2] }).font('B').fontSize(40).fillColor('#c00').opacity(0.25)
-          .text('ОТМЕНЕНА', 0, top + slot / 2 - 20, { width: W, align: 'center', lineBreak: false }).restore();
-        doc.opacity(1).fillColor('#000');
-      }
-      // Линия отреза между экземплярами
-      if (k < copies - 1) doc.save().moveTo(12, top + slot).lineTo(W - 12, top + slot).dash(4, { space: 4 }).lineWidth(0.4).strokeColor('#888').stroke().undash().restore();
-    }
-    doc.end();
-  });
+    return { copy, W, H };
 }

@@ -142,8 +142,11 @@ describe('M6: дашборд', () => {
   });
 
   it('горизонт предстоящих платежей ограничивает выборку', async () => {
-    const d = await dash(`supplierId=${S}&horizon=1`);
-    expect(d.upcoming.byCurrency).toEqual([]);
+    // В горизонт 1 день попадают только недели, начинающиеся не позже завтрашнего дня (31 декабря это уже W1 января следующего года)
+    const d = await dash(`supplierId=${S}&horizon=1`), far = await dash(`supplierId=${S}&horizon=365`);
+    const limit = new Date(Date.now() + 86400_000).toISOString().slice(0, 10);
+    for (const x of d.upcoming.items) expect(x.from <= limit).toBe(true);
+    expect(d.upcoming.items.length).toBeLessThanOrEqual(far.upcoming.items.length);
   });
 
   it('переплаты отдельным блоком', async () => {

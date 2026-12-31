@@ -60,19 +60,19 @@ enum PlanSource {
 }
 
 model User {
-  id                 String      @id @default(uuid())
-  email              String      @unique
+  id                 String            @id @default(uuid())
+  email              String            @unique
   name               String
   passwordHash       String
   role               Role // встроенная роль; у пользователя с настраиваемой ролью здесь VIEWER (запасное значение), права берутся из customRole
   customRoleId       String?
-  customRole         CustomRole? @relation(fields: [customRoleId], references: [id], onDelete: Restrict)
-  isActive           Boolean     @default(true)
-  mustChangePassword Boolean     @default(false)
-  failedLogins       Int         @default(0)
+  customRole         CustomRole?       @relation(fields: [customRoleId], references: [id], onDelete: Restrict)
+  isActive           Boolean           @default(true)
+  mustChangePassword Boolean           @default(false)
+  failedLogins       Int               @default(0)
   lockedUntil        DateTime?
-  createdAt          DateTime    @default(now())
-  updatedAt          DateTime    @updatedAt
+  createdAt          DateTime          @default(now())
+  updatedAt          DateTime          @updatedAt
   sessions           Session[]
   /// Служебные записки: ФИО и рабочий телефон для поля «Ответственный» (спрашиваются один раз)
   memoName           String?
@@ -81,10 +81,13 @@ model User {
   memoPrefix         String?
   memoNextSeq        Int?
   /// false — пользователь пришёл через регистрацию в Telegram и ещё не задавал пароль для сайта (задаётся один раз в мини-приложении)
-  sitePasswordSet    Boolean     @default(true)
+  sitePasswordSet    Boolean           @default(true)
   /// Удалён администратором: не входит, не виден в списке, email освобождён; имя остаётся в истории операций
   deletedAt          DateTime?
-  contractsCreated   Contract[]  @relation("ContractCreatedBy")
+  /// Личные напоминания в Telegram (бот документов): по утрам — просроченные и плановые платежи по своим договорам. Включает/выключает сам сотрудник
+  botReminders       Boolean           @default(true)
+  contractsCreated   Contract[]        @relation("ContractCreatedBy")
+  contractComments   ContractComment[]
 }
 
 /// Настраиваемая роль: набор прав, который отмечает SUPER_ADMIN. Удалить роль с назначенными пользователями нельзя.
@@ -166,32 +169,32 @@ model SupplierAlias {
 }
 
 model Contract {
-  id            String             @id @default(uuid())
+  id            String              @id @default(uuid())
   supplierId    String
-  supplier      Supplier           @relation(fields: [supplierId], references: [id])
+  supplier      Supplier            @relation(fields: [supplierId], references: [id])
   project       String?
   number        String?
-  contractDate  DateTime?          @db.Date
+  contractDate  DateTime?           @db.Date
   goods         String?
-  amount        Decimal            @db.Decimal(24, 2)
+  amount        Decimal             @db.Decimal(24, 2)
   currency      CurrencyCode
   /// Базовый (подтверждённый) начальный оплаченный остаток. Меняется только через сверку.
-  openingPaid   Decimal            @db.Decimal(24, 2)
+  openingPaid   Decimal             @db.Decimal(24, 2)
   /// Последнее импортированное значение «Оплачено» (для обнаружения изменений в источнике).
-  sourcePaid    Decimal?           @db.Decimal(24, 2)
+  sourcePaid    Decimal?            @db.Decimal(24, 2)
   executor      String?
   /// Кто завёл договор на сайте или через Telegram (null — из Google Таблицы/импорта). Менеджер без права «Видит все договоры» видит свои и договоры без исполнителя.
   createdById   String?
-  createdBy     User?              @relation("ContractCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  createdBy     User?               @relation("ContractCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
   notes         String?
   origin        ContractOrigin?
-  status        EntityStatus       @default(ACTIVE)
+  status        EntityStatus        @default(ACTIVE)
   /// Ключ идентичности строки источника (поставщик|договор|товар#n)
-  identityKey   String             @unique
+  identityKey   String              @unique
   sourceBatchId String?
   sourceRow     Int?
-  createdAt     DateTime           @default(now())
-  updatedAt     DateTime           @updatedAt
+  createdAt     DateTime            @default(now())
+  updatedAt     DateTime            @updatedAt
   plans         PlanEntry[]
   documents     ContractDocument[]
   payments      Payment[]
@@ -199,6 +202,7 @@ model Contract {
   memos         PaymentMemo[]
   memoLines     PaymentMemoLine[]
   amendments    ContractAmendment[]
+  comments      ContractComment[]
   /// График оплаты из файла договора: [{ percent, label }] (заполняется при разборе договора ботом/в приложении)
   paymentTerms  Json?
 
@@ -210,6 +214,20 @@ model Contract {
 }
 
 /// Доп. соглашение к договору или спецификации: меняет сумму (сразу). Сумма договора = последняя amountAfter; цепочка видна в карточке.
+/// Комментарии сотрудников к договору («поставщик просил перенести на 15-е»): автор и дата; удаляет автор или администратор (запись остаётся в журнале)
+model ContractComment {
+  id         String    @id @default(uuid())
+  contractId String
+  contract   Contract  @relation(fields: [contractId], references: [id], onDelete: Cascade)
+  userId     String
+  user       User      @relation(fields: [userId], references: [id])
+  text       String
+  createdAt  DateTime  @default(now())
+  deletedAt  DateTime?
+
+  @@index([contractId, createdAt])
+}
+
 model ContractAmendment {
   id            String    @id @default(uuid())
   contractId    String

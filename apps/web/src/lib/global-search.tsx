@@ -9,11 +9,11 @@ import { useSession } from './session';
 export type NavItem = { href: string; label: string; perm: Permission; icon: IconName };
 type Hit = { key: string; group: string; title: string; sub?: string; right?: string; href: string; icon: IconName };
 
-/** Быстрый поиск (Ctrl+K или «/»): разделы, договоры и контрагенты; ↑↓ — выбор, Enter — открыть, Esc — закрыть. */
-export function GlobalSearch({ nav, onClose }: { nav: NavItem[]; onClose: () => void }) {
+/** Быстрый поиск (поле в шапке, Ctrl+K или «/»): договоры, контрагенты, служебные записки, платежи и разделы; ↑↓ — выбор, Enter — открыть, Esc — закрыть. */
+export function GlobalSearch({ nav, onClose, initial = '' }: { nav: NavItem[]; onClose: () => void; initial?: string }) {
   const router = useRouter();
   const { can } = useSession();
-  const [q, setQ] = useState('');
+  const [q, setQ] = useState(initial);
   const [remote, setRemote] = useState<Hit[]>([]);
   const [loading, setLoading] = useState(false);
   const [active, setActive] = useState(0);
@@ -35,14 +35,18 @@ export function GlobalSearch({ nav, onClose }: { nav: NavItem[]; onClose: () => 
     setLoading(true);
     const timer = setTimeout(async () => {
       const enc = encodeURIComponent(t);
-      const [cs, ss] = await Promise.all([
+      const [cs, ss, ms, ps] = await Promise.all([
         can('contracts.view') ? api<any>('GET', `/contracts?q=${enc}&pageSize=6&status=ALL`).catch(() => null) : null,
         can('suppliers.view') ? api<any>('GET', `/suppliers?q=${enc}&pageSize=5&status=ACTIVE`).catch(() => null) : null,
+        can('payments.view') ? api<any>('GET', `/memos?q=${enc}&limit=4`).catch(() => null) : null,
+        can('payments.view') ? api<any>('GET', `/payments?q=${enc}&pageSize=4`).catch(() => null) : null,
       ]);
       if (!alive) return;
       const hits: Hit[] = [
         ...(cs?.items ?? []).map((c: any): Hit => ({ key: `c:${c.id}`, group: 'Договоры', title: c.number ?? 'Без номера', sub: c.supplier?.name, right: Number(c.debt) ? `долг ${money(c.debt)} ${c.currency}` : c.currency, href: `/contracts/${c.id}`, icon: 'contracts' })),
         ...(ss?.items ?? []).map((s: any): Hit => ({ key: `s:${s.id}`, group: 'Контрагенты', title: s.name, sub: `договоров: ${s.contracts}`, href: `/suppliers/${s.id}`, icon: 'suppliers' })),
+        ...(ms?.items ?? []).map((m: any): Hit => ({ key: `m:${m.id}`, group: 'Служебные записки', title: `${m.number} от ${m.memoDate.split('-').reverse().join('.')}${m.status === 'CANCELLED' ? ' · отменена' : ''}`, sub: `${m.supplier?.name ?? ''} · №${m.contract?.number ?? '—'}${m.lines?.length ? ` и ещё ${m.lines.length}` : ''}`, right: `${money(m.amount)} ${m.currency}`, href: `/memos?q=${encodeURIComponent(m.number)}`, icon: 'memo' })),
+        ...(ps?.items ?? []).map((p: any): Hit => ({ key: `p:${p.id}`, group: 'Платежи', title: `${p.paymentDate.split('-').reverse().join('.')} · ${p.supplier?.name ?? ''}`, sub: [p.contract?.number && `№${p.contract.number}`, p.bankDocument, p.transactionNo].filter(Boolean).join(' · '), right: `${money(p.amount)} ${p.currency}`, href: `/payments/${p.id}`, icon: 'payments' })),
       ];
       setRemote(hits); setLoading(false);
     }, 200);
@@ -68,7 +72,7 @@ export function GlobalSearch({ nav, onClose }: { nav: NavItem[]; onClose: () => 
       <div className="panel w-full max-w-xl overflow-hidden" style={{ boxShadow: 'var(--shadow-md)' }}>
         <div className="flex items-center gap-2 px-4 py-3 border-b" style={{ borderColor: 'var(--border)' }}>
           <Icon name="search" size={18} />
-          <input ref={inputRef} className="flex-1 bg-transparent outline-none" style={{ color: 'var(--text)', font: 'inherit' }} placeholder="Номер договора, контрагент или раздел…" value={q} onChange={(e) => setQ(e.target.value)}
+          <input ref={inputRef} className="flex-1 bg-transparent outline-none" style={{ color: 'var(--text)', font: 'inherit' }} placeholder="Договор, контрагент, ИНН, товар, записка, платёж или раздел…" value={q} onChange={(e) => setQ(e.target.value)}
             role="combobox" aria-expanded="true" aria-controls="gs-list" aria-activedescendant={hits[active] ? `gs-${hits[active].key}` : undefined} aria-label="Поиск" />
           <kbd className="muted text-xs hidden sm:inline">Esc</kbd>
         </div>
