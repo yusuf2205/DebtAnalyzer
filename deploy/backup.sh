@@ -19,6 +19,11 @@ mv "$OUT.tmp" "$OUT"
 if [ -d "$UPLOADS" ]; then
   tar czf "$DIR/uploads-$TS.tgz" -C "$UPLOADS" . 2>/dev/null || echo "warning: uploads archive failed" >&2
 fi
+# Копии читает отправка в Google Drive (worker, пользователь node, gid 1000): группе — чтение, остальным — ничего
+APP_GID="${APP_GID:-1000}"
+for f in "$OUT" "$OUT.sha256" "$DIR/uploads-$TS.tgz"; do
+  [ -f "$f" ] && { chgrp "$APP_GID" "$f" 2>/dev/null; chmod 640 "$f" 2>/dev/null; }
+done
 echo "backup ok: $OUT ($(du -h "$OUT" | cut -f1))"
 
 # Ротация: удаляем копии старше KEEP_DAYS, но MIN_KEEP самых свежих дампов оставляем всегда.

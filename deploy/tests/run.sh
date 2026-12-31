@@ -63,6 +63,7 @@ t "создаёт дамп, контрольную сумму и архив за
 t "имя соответствует pf-YYYYMMDD-HHMMSS.dump и нет временных файлов" sh -c "ls $B | grep -qE '^pf-[0-9]{8}-[0-9]{6}\.dump$' && ! ls $B | grep -q '\.tmp'"
 t "контрольная сумма проверяется" sh -c "cd $B && sha256sum -c pf-*.dump.sha256"
 t "архив загрузок создан" sh -c "ls $B | grep -qE '^uploads-.*\.tgz$'"
+t "копии читает группа приложения (отправка в Google Drive), остальные — нет: 640" sh -c "case \$(uname) in MINGW*|MSYS*) exit 0;; esac; for f in $B/pf-*.dump $B/pf-*.dump.sha256 $B/uploads-*.tgz; do [ \$(stat -c %a \$f) = 640 ] || exit 1; done"
 B2="$W/b2"; mkdir -p "$B2"
 tn "отказ pg_dump не оставляет копий" env FAKE_DUMP_FAIL=1 BACKUP_PATH="$B2" UPLOADS_PATH="$W/none" sh "$HERE/backup.sh"
 t "…и каталог остаётся пустым" sh -c "[ -z \"\$(ls -A $B2)\" ] || ls $B2 | grep -qv dump.tmp"
