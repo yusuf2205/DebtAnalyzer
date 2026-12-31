@@ -1,4 +1,5 @@
 'use client';
+import { MoneyInput } from '@/lib/money-input';
 import Link from 'next/link';
 import { useRef, useState, type ReactNode } from 'react';
 import { confirmDialog } from '@/lib/dialogs';
@@ -157,7 +158,7 @@ function UploadCard({ it, canCreate, onChange, onSave, onRemove }: { it: Item; c
           <L label="Дата спецификации"><input className="input w-full" type="date" value={f.specDate} onChange={set('specDate')} disabled={!isSpec} /></L>
           <L label="Поставщик *" wide><input className="input w-full" value={f.supplierName} onChange={set('supplierName')} /></L>
           <L label="ИНН / ПИНФЛ поставщика"><input className="input w-full" inputMode="numeric" value={f.supplierInn} onChange={set('supplierInn')} /></L>
-          <L label="Сумма договора *"><input className="input w-full tabular-nums" inputMode="decimal" value={f.amount} onChange={set('amount')} placeholder="не найдена в файле — впишите" aria-invalid={!f.amount.trim() || undefined} /></L>
+          <L label="Сумма договора *"><MoneyInput className="input w-full" value={f.amount} onChange={(v) => onChange({ ...f!, amount: v })} placeholder="не найдена в файле — впишите" aria-invalid={!f.amount.trim() || undefined} /></L>
           <L label="Валюта *"><select className="input w-full" value={f.currency} onChange={set('currency')}><option value="">—</option>{CURRENCIES.map((c) => <option key={c}>{c}</option>)}</select></L>
           <L label="№ заказа / проект"><input className="input w-full" value={f.orderNo} onChange={set('orderNo')} /></L>
           <L label="Исполнитель (ответственный)"><input className="input w-full" list={`exec-${it.key}`} value={f.executor} onChange={set('executor')} /><datalist id={`exec-${it.key}`}>{(r.executor?.choices ?? []).map((x) => <option key={x} value={x} />)}</datalist></L>
@@ -203,7 +204,7 @@ function AmendmentCard({ it, head, onSave, canChange }: { it: Item; head: ReactN
         <L label="№ соглашения"><input className="input w-full" value={no} onChange={(e) => setNo(e.target.value)} placeholder="б/н" /></L>
         <L label="Дата соглашения"><input className="input w-full" type="date" value={date} onChange={(e) => setDate(e.target.value)} /></L>
         <L label="Что меняется"><select className="input w-full" value={mode} onChange={(e) => setMode(e.target.value as 'amount' | 'delta')}><option value="amount">Новая сумма договора</option><option value="delta">Изменение суммы (+/−)</option></select></L>
-        <L label={mode === 'amount' ? 'Новая сумма *' : 'На сколько * (−5000000 — уменьшить)'}><input className="input w-full tabular-nums" inputMode="decimal" aria-label="Новая сумма по соглашению" value={value} onChange={(e) => setValue(e.target.value)} /></L>
+        <L label={mode === 'amount' ? 'Новая сумма *' : 'На сколько * (−5000000 — уменьшить)'}><MoneyInput className="input w-full" signed={mode === 'delta'} aria-label="Новая сумма по соглашению" value={value} onChange={setValue} /></L>
       </fieldset>
       {r.candidates.length > 0 ? (
         <div className="space-y-2">

@@ -1,4 +1,5 @@
 'use client';
+import { MoneyInput } from '@/lib/money-input';
 import Link from 'next/link';
 import { useCallback, useEffect, useState } from 'react';
 import { api, money } from '@/lib/api';
@@ -39,7 +40,7 @@ function NewRequest({ onDone, onClose }: { onDone: () => void; onClose: () => vo
       <label className="block space-y-1"><span className="muted text-xs">Договор</span><ContractPicker value={c} onChange={setC} autoFocus /></label>
       {c?.debt && <p className="text-xs muted">Долг по договору: <button type="button" className="underline" onClick={() => setAmount(c.debt!)}>{money(c.debt, c.currency)}</button></p>}
       <div className="grid grid-cols-2 gap-2">
-        <label className="block space-y-1"><span className="muted text-xs">Сумма{c ? `, ${c.currency}` : ''}</span><input className="input w-full tabular-nums" inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)} placeholder="0.00" /></label>
+        <label className="block space-y-1"><span className="muted text-xs">Сумма{c ? `, ${c.currency}` : ''}</span><MoneyInput className="input w-full" value={amount} onChange={setAmount} placeholder="0" /></label>
         <label className="block space-y-1"><span className="muted text-xs">Оплатить до</span><input className="input w-full" type="date" min={today()} value={due} onChange={(e) => setDue(e.target.value)} /></label>
       </div>
       <label className="block space-y-1"><span className="muted text-xs">Комментарий (необязательно)</span><input className="input w-full" value={comment} onChange={(e) => setComment(e.target.value)} placeholder="за что, условия, срочность" /></label>

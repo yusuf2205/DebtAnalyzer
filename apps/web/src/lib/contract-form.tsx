@@ -1,4 +1,5 @@
 'use client';
+import { MoneyInput } from '@/lib/money-input';
 import { useEffect, useMemo, useState } from 'react';
 import { api, money } from '@/lib/api';
 import { useSession } from '@/lib/session';
@@ -139,8 +140,8 @@ export function ContractEditor({ id, preset, onClose, onSaved }: { id?: string |
         <div className="fl"><span>Контрагент</span><SupplierField value={supplier} text={supText} onPick={setSupplier} onText={setSupText} allowNew={!editing} /></div>
         <label className="fl"><span>Наименование товара</span><input className="input w-full" value={f.goods} onChange={set('goods')} /></label>
         <div className="grid grid-cols-3 gap-2">
-          <label className="fl"><span>Сумма</span><input className="input w-full" inputMode="decimal" value={f.amount} onChange={set('amount')} /></label>
-          <label className="fl"><span>Оплачено</span><input className="input w-full" inputMode="decimal" value={f.paid} onChange={set('paid')} /></label>
+          <label className="fl"><span>Сумма</span><MoneyInput className="input w-full" value={f.amount} onChange={(v) => setF({ ...f, amount: v })} /></label>
+          <label className="fl"><span>Оплачено</span><MoneyInput className="input w-full" value={f.paid} onChange={(v) => setF({ ...f, paid: v })} /></label>
           <label className="fl"><span>Валюта</span><select className="input w-full" value={f.currency} onChange={set('currency')}>{CURRENCIES.map((x) => <option key={x}>{x}</option>)}</select></label>
         </div>
         {editing && <div className="flex justify-between items-center rounded-xl px-4 py-3" style={{ background: 'var(--panel-2)' }}>

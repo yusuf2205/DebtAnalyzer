@@ -58,6 +58,19 @@ test.describe('Удобство: поиск в шапке, комментари�
     await ctx.close();
   });
 
+  test('сумма в полях ввода — с пробелами между разрядами («5 488 000»), на сервер уходит число', async ({ browser }) => {
+    const { ctx, page } = await loginAs(browser, 'manager');
+    await page.goto('/contracts/new');
+    const amt = page.getByLabel('Сумма', { exact: true });
+    await amt.fill('5488000');
+    await expect(amt).toHaveValue('5 488 000');
+    await amt.press('End'); await amt.pressSequentially(',5');
+    await expect(amt).toHaveValue('5 488 000,5');
+    await amt.fill('12 040 000,00');
+    await expect(amt).toHaveValue('12 040 000,00');
+    await ctx.close();
+  });
+
   test('крупный шрифт и тёмная тема запоминаются после перезагрузки', async ({ browser }) => {
     const { ctx, page } = await loginAs(browser, 'viewer');
     const size = () => page.evaluate(() => parseFloat(getComputedStyle(document.body).fontSize));

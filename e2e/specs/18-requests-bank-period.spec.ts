@@ -23,7 +23,8 @@ test.describe('Заявки на оплату, сверка с банком, з�
     const dlg = m.page.getByRole('dialog', { name: 'Новая заявка на оплату' });
     await dlg.getByLabel('Поиск договора').fill(no);
     await dlg.getByRole('button', { name: new RegExp(no) }).click();
-    await dlg.getByPlaceholder('0.00').fill('125000');
+    await dlg.getByPlaceholder('0', { exact: true }).fill('125000');
+    await expect(dlg.getByPlaceholder('0', { exact: true })).toHaveValue('125 000');
     await dlg.getByRole('button', { name: 'Отправить на согласование' }).click();
     await expect(dlg).toHaveCount(0);
     const row = m.page.getByRole('listitem').filter({ hasText: no });

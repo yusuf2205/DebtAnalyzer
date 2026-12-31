@@ -1,4 +1,5 @@
 'use client';
+import { MoneyInput } from '@/lib/money-input';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { Suspense, useEffect, useRef, useState, type FormEvent } from 'react';
@@ -56,7 +57,7 @@ function NewPayment() {
       <section className="panel p-4 grid sm:grid-cols-2 gap-3">
         <label className="block space-y-1"><span className="muted text-xs">Тип</span><select className="input w-full" value={f.kind} onChange={(e) => setF({ ...f, kind: e.target.value })}><option value="PAYMENT">Оплата поставщику</option><option value="REFUND">Возврат от поставщика</option></select></label>
         <label className="block space-y-1"><span className="muted text-xs">Дата оплаты *</span><input className="input w-full" type="date" required max={today} value={f.paymentDate} onChange={(e) => setF({ ...f, paymentDate: e.target.value })} /></label>
-        <label className="block space-y-1"><span className="muted text-xs">Сумма{contract ? `, ${contract.currency}` : ''} *</span><input className="input w-full" required inputMode="decimal" pattern="\d+(\.\d{1,2})?" value={f.amount} onChange={(e) => setF({ ...f, amount: e.target.value })} /></label>
+        <label className="block space-y-1"><span className="muted text-xs">Сумма{contract ? `, ${contract.currency}` : ''} *</span><MoneyInput className="input w-full" required value={f.amount} onChange={(v) => setF({ ...f, amount: v })} /></label>
         <label className="block space-y-1"><span className="muted text-xs">Банковский документ (№ поручения)</span><input className="input w-full" value={f.bankDocument} onChange={(e) => setF({ ...f, bankDocument: e.target.value })} /></label>
         <label className="block space-y-1"><span className="muted text-xs">Номер транзакции</span><input className="input w-full" value={f.transactionNo} onChange={(e) => setF({ ...f, transactionNo: e.target.value })} /></label>
         <label className="block space-y-1 sm:col-span-2"><span className="muted text-xs">Комментарий</span><textarea className="input w-full" rows={2} value={f.comment} onChange={(e) => setF({ ...f, comment: e.target.value })} /></label>

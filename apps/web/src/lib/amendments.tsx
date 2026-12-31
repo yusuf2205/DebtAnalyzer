@@ -1,4 +1,5 @@
 'use client';
+import { MoneyInput } from '@/lib/money-input';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, money } from './api';
 import { confirmDialog } from './dialogs';
@@ -89,7 +90,7 @@ export function AmendmentsBlock({ contractId, currency, amount, paid, manage, on
             <label className="fl"><span>№ соглашения</span><input className="input w-full" value={f.number} onChange={set('number')} placeholder="2" /></label>
             <label className="fl"><span>Дата</span><input className="input w-full" type="date" value={f.date} onChange={set('date')} /></label>
             <label className="fl"><span>Что меняется</span><select className="input w-full" value={f.mode} onChange={(e) => setF({ ...f, mode: e.target.value as 'amount' | 'delta', value: '' })}><option value="amount">Новая сумма договора</option><option value="delta">Изменение суммы (+/−)</option></select></label>
-            <label className="fl"><span>{f.mode === 'amount' ? `Новая сумма, ${currency} *` : `На сколько, ${currency} * (−5000000 — уменьшить)`}</span><input className="input w-full" inputMode="decimal" aria-label="Сумма доп. соглашения" value={f.value} onChange={set('value')} placeholder={f.mode === 'amount' ? '120000000' : '+20000000'} /></label>
+            <label className="fl"><span>{f.mode === 'amount' ? `Новая сумма, ${currency} *` : `На сколько, ${currency} * (−5000000 — уменьшить)`}</span><MoneyInput className="input w-full" signed={f.mode === 'delta'} aria-label="Сумма доп. соглашения" value={f.value} onChange={(v) => setF({ ...f, value: v })} placeholder={f.mode === 'amount' ? '120 000 000' : '+20 000 000'} /></label>
             <label className="fl sm:col-span-2"><span>Комментарий</span><input className="input w-full" value={f.note} onChange={set('note')} placeholder="Например: доп. объём металла" /></label>
             <label className="fl sm:col-span-2"><span>Файл соглашения (необязательно)</span><input ref={fileRef} type="file" aria-label="Файл доп. соглашения" accept=".pdf,.png,.jpg,.jpeg,.docx" /></label>
           </div>

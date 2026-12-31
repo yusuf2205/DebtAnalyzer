@@ -76,9 +76,13 @@ export function parseContractText(raw: string, ownInn?: string | null): Extracte
   out.supplierName = parseSupplier(text);
   // ИНН бывает записан группами: «ИНН: 308 824 313»
   // ИНН по-узбекски — СТИР (STIR)
-  const inns = [...new Set([...text.matchAll(/(?<![A-Za-zА-Яа-яЁё])(?:ИНН|СТИР|STIR|INN)[:\s№]*(\d{3} ?\d{3} ?\d{3})(?!\d)/gi)].map((m) => m[1]!.replace(/ /g, '')))].filter((x) => x !== ownInn);
+  // У ИП вместо ИНН — ПИНФЛ (JSHSHIR) из 14 цифр
+  let inns = [...new Set([...text.matchAll(/(?<![A-Za-zА-Яа-яЁё])(?:ИНН|СТИР|STIR|INN|ПИНФЛ|JSHSHIR|ЖШШИР)[:\s№]*(\d{3} ?\d{3} ?\d{3}(?: ?\d{5})?)(?!\d)/gi)].map((m) => m[1]!.replace(/ /g, '')))].filter((x) => x !== ownInn);
+  // Протокол подписания ЭДО: «Поставщик <название>» и следующей строкой «ИНН <номер>» — это точно поставщик
+  const proto = /(?:^|\n)\s*Поставщик[ \t]+[^\n]+\n\s*(?:ИНН|ПИНФЛ)[:\s]*(\d{9}(?:\d{5})?)(?!\d)/.exec(text)?.[1];
+  if (proto && proto !== ownInn) inns = [proto, ...inns.filter((x) => x !== proto)];
   out.supplierInns = inns;
-  if (inns.length === 1) out.supplierInn = inns[0]!;
+  if (inns.length === 1 || (proto && proto !== ownInn)) out.supplierInn = inns[0]!;
   // Самое надёжное — реквизиты поставщика в конце договора: название и ИНН (ПИНФЛ у ИП — 14 цифр) берём оттуда
   const req = parseRequisites(text, ownInn);
   out.requisites = req;

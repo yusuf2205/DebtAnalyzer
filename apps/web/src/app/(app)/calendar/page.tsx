@@ -1,4 +1,5 @@
 'use client';
+import { MoneyInput } from '@/lib/money-input';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import { Suspense, useCallback, useEffect, useState } from 'react';
@@ -259,7 +260,7 @@ function CellModal({ row, cell, year, month, manage, onClose, onDone }: any) {
       {error && <p role="alert" className="b-err text-sm">{error}</p>}
       {!cell.planId ? (
         <form className="space-y-2" onSubmit={(e) => { e.preventDefault(); run(() => api('POST', '/calendar/plans', { contractId: row.contract.id, year, month, week: cell.week, amount, note: note || undefined })); }}>
-          <label className="block space-y-1"><span className="muted text-xs">Плановая сумма, {row.currency}</span><input className="input w-full" required inputMode="decimal" pattern="\d+(\.\d{1,2})?" value={amount} onChange={(e) => setAmount(e.target.value)} autoFocus /></label>
+          <label className="block space-y-1"><span className="muted text-xs">Плановая сумма, {row.currency}</span><MoneyInput className="input w-full" required value={amount} onChange={setAmount} autoFocus /></label>
           <label className="block space-y-1"><span className="muted text-xs">Комментарий</span><input className="input w-full" value={note} onChange={(e) => setNote(e.target.value)} /></label>
           <button className="btn btn-primary" disabled={busy || !manage}>Запланировать</button>
         </form>
@@ -267,7 +268,7 @@ function CellModal({ row, cell, year, month, manage, onClose, onDone }: any) {
         <div className="flex gap-1">{(['edit', 'move', 'split'] as const).map((m) => <button key={m} className={`btn ${mode === m ? 'btn-primary' : ''}`} onClick={() => setMode(m)}>{{ edit: 'Изменить', move: 'Перенести', split: 'Разделить' }[m]}</button>)}</div>
         {mode === 'edit' && (
           <form className="space-y-2" onSubmit={(e) => { e.preventDefault(); run(() => api('PATCH', `/calendar/plans/${cell.planId}`, { amount, note: note || null })); }}>
-            <label className="block space-y-1"><span className="muted text-xs">Плановая сумма, {row.currency}</span><input className="input w-full" required inputMode="decimal" pattern="\d+(\.\d{1,2})?" value={amount} onChange={(e) => setAmount(e.target.value)} /></label>
+            <label className="block space-y-1"><span className="muted text-xs">Плановая сумма, {row.currency}</span><MoneyInput className="input w-full" required value={amount} onChange={setAmount} /></label>
             <label className="block space-y-1"><span className="muted text-xs">Комментарий</span><input className="input w-full" value={note} onChange={(e) => setNote(e.target.value)} /></label>
             {cell.source === 'IMPORT' && <p className="text-xs muted">Запись пришла из таблицы. После правки она станет ручной и не будет перезаписана повторным импортом.</p>}
             <div className="flex gap-2"><button className="btn btn-primary" disabled={busy}>Сохранить</button>
@@ -280,7 +281,7 @@ function CellModal({ row, cell, year, month, manage, onClose, onDone }: any) {
         {mode === 'split' && (
           <div className="space-y-2"><p className="text-sm">Разделить {money(cell.planned, row.currency)} между неделями:</p>
             {parts.map((p, i) => (<div key={i} className="flex gap-1 items-center flex-wrap">{cellSel(p, (v: any) => setParts(parts.map((x, j) => (j === i ? { ...x, ...v } : x))))}
-              <input className="input w-28" inputMode="decimal" value={p.amount} onChange={(e) => setParts(parts.map((x, j) => (j === i ? { ...x, amount: e.target.value } : x)))} aria-label="Сумма части" />
+              <MoneyInput className="input w-28" value={p.amount} onChange={(v) => setParts(parts.map((x, j) => (j === i ? { ...x, amount: v } : x)))} aria-label="Сумма части" />
               {parts.length > 2 && <button className="btn" onClick={() => setParts(parts.filter((_, j) => j !== i))} aria-label="Убрать часть">✕</button>}</div>))}
             <div className="flex gap-2 items-center flex-wrap"><button className="btn" disabled={parts.length >= 12} onClick={() => setParts([...parts, { ...nextOf(parts[parts.length - 1].week), amount: '0' }])}>＋ часть</button>
               <span className={`text-sm ${splitOk ? 'b-ok' : 'b-err'}`}>Сумма частей: {money(sum)} из {money(cell.planned)}</span></div>
@@ -314,7 +315,7 @@ function AddModal({ year, month, week, contract: preset, onClose, onDone }: any)
           <label className="fl"><span>Неделя</span><select className="input w-full" value={w.week} onChange={(e) => setW({ ...w, week: Number(e.target.value) })}>{[1, 2, 3, 4].map((x) => <option key={x} value={x}>W{x}</option>)}</select></label>
         </div>
         <label className="fl"><span>Сумма{contract ? `, ${contract.currency}` : ''}</span>
-          <input className="input w-full" inputMode="decimal" placeholder="Например: 15 000 000" value={amount} onChange={(e) => setAmount(e.target.value)} /></label>
+          <MoneyInput className="input w-full" placeholder="Например: 15 000 000" value={amount} onChange={setAmount} /></label>
         {contract?.debt && <p className="muted text-xs">Долг по договору: {money(contract.debt)} {contract.currency}. План не уменьшает долг — это намерение оплатить.</p>}
         <label className="fl"><span>Комментарий <span className="muted font-normal">(необязательно)</span></span><input className="input w-full" value={note} onChange={(e) => setNote(e.target.value)} /></label>
         {error && <p role="alert" className="b-err text-sm">{error}</p>}

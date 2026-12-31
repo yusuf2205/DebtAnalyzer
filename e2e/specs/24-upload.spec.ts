@@ -30,7 +30,7 @@ test.describe('Загрузить договор (как в Telegram, но на 
     const no = `У ${100 + Math.floor(Math.random() * 900)}`;
     await page.getByLabel('Файлы договоров').setInputFiles({ name: `Спецификация ${no}.docx`, mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', buffer: await specDocx(no) });
     await expect(page.getByLabel('Номер договора *')).toHaveValue(no);
-    await expect(page.getByLabel('Сумма договора *')).toHaveValue('3740400.02');
+    await expect(page.getByLabel('Сумма договора *')).toHaveValue('3 740 400,02');
     await expect(page.getByLabel('Спецификация № (если это спецификация)')).toHaveValue('1');
     await expect(page.getByLabel('Валюта *')).toHaveValue('UZS');
     await expect(page.getByText(/Сумма: 3\s740\s400,02/)).toBeVisible();
@@ -56,7 +56,7 @@ test.describe('Загрузить договор (как в Telegram, но на 
     await page.getByLabel('Файлы договоров').setInputFiles({ name: 'доп1.docx', mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', buffer: await amendDocx(no) });
     const card = page.getByRole('region', { name: 'Доп. соглашение' });
     await expect(card.getByText(/📑 Доп\. соглашение №1 от 25\.12\.2026 к спецификации №1/)).toBeVisible();
-    await expect(card.getByLabel('Новая сумма по соглашению')).toHaveValue('4000000.00');
+    await expect(card.getByLabel('Новая сумма по соглашению')).toHaveValue('4 000 000');
     await expect(card.getByRole('button', { name: /Создать/ })).toHaveCount(0);
     await card.getByRole('button', { name: /✅ Изменить сумму на 4\s000\s000/ }).click();
     await expect(page.getByText(/✅ Доп\. соглашение добавлено — сумма договора изменена: 3\s740\s400,02.* → 4\s000\s000/)).toBeVisible();
