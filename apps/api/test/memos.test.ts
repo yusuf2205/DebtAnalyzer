@@ -1312,6 +1312,33 @@ describe('удаление договора (право «Удаление до�
   });
 });
 
+describe('удаление отменённой служебной записки', () => {
+  it('только отменённую, без оплаты, только с правом «Удаление отменённых записок» (админ — да, менеджер — нет); заявки удаляются вместе с ней', async () => {
+    const del = (sess: S, u: string) => sess.agent.delete(u).set('x-csrf-token', sess.csrf);
+    const adm = await user(admin, `mdel-adm-${uniq()}@example.test`, { role: 'ADMIN' });
+    const id = await contract(`MDEL-${uniq()}`, '1000000', '0');
+    const memo = (await post(mgr, '/api/memos').send({ contractId: id, option: 'rest' })).body;
+    const req = await prisma.paymentMemo.findUniqueOrThrow({ where: { id: memo.id }, select: { requestId: true } });
+    expect((await del(adm, `/api/memos/${memo.id}`)).status).toBe(400);              // ещё действует — сначала отменить
+    expect((await post(mgr, `/api/memos/${memo.id}/cancel`)).status).toBe(204);
+    expect((await del(mgr, `/api/memos/${memo.id}`)).status).toBe(403);              // у менеджера права нет
+    expect((await del(adm, `/api/memos/${memo.id}`)).status).toBe(204);
+    expect(await prisma.paymentMemo.count({ where: { id: memo.id } })).toBe(0);
+    expect(await prisma.paymentRequest.count({ where: { id: req.requestId! } })).toBe(0);
+    expect(await prisma.auditLog.count({ where: { action: 'memo.delete', entityId: memo.id } })).toBe(1);
+
+    // с оплатой — нельзя
+    const id2 = await contract(`MDEL-${uniq()}`, '1000000', '0');
+    const memo2 = (await post(mgr, '/api/memos').send({ contractId: id2, option: 'rest' })).body;
+    const r2 = await prisma.paymentMemo.findUniqueOrThrow({ where: { id: memo2.id }, select: { requestId: true } });
+    await post(mgr, `/api/memos/${memo2.id}/cancel`);
+    await prisma.paymentRequest.update({ where: { id: r2.requestId! }, data: { status: 'PAID', paidAt: new Date() } });
+    const x = await del(adm, `/api/memos/${memo2.id}`);
+    expect(x.status).toBe(409); expect(x.body.message).toMatch(/есть оплата/);
+    expect(await prisma.paymentMemo.count({ where: { id: memo2.id } })).toBe(1);
+  });
+});
+
 describe('удаление пользователя', () => {
   it('не входит, исчезает из списка, email свободен, имя остаётся в истории; договоры передаются другому; себя и последнего суперадмина — нельзя; админ не трогает суперадмина', async () => {
     const del = (sess: S, u: string) => sess.agent.delete(u).set('x-csrf-token', sess.csrf);

@@ -72,7 +72,17 @@ test.describe('Меню по разделам и служебные записк
     await answerDialogs(m.page);
     await row.getByRole('button', { name: 'Отменить' }).click();
     await expect(row).toContainText('отменена');
+    await expect(row.getByRole('button', { name: 'Удалить' })).toHaveCount(0);   // менеджер отменённую записку не удаляет
     await m.ctx.close();
+
+    // Админ удаляет отменённую записку полностью
+    const ad = await loginAs(browser, 'admin');
+    await ad.page.goto('/memos');
+    const arow = ad.page.getByRole('row').filter({ hasText: no });
+    await answerDialogs(ad.page);
+    await arow.getByRole('button', { name: 'Удалить' }).click();
+    await expect(ad.page.getByRole('row').filter({ hasText: memoNo })).toHaveCount(0);
+    await ad.ctx.close();
   });
 
   test('на телефоне строка поиска договоров видна сразу, фильтры свёрнуты под кнопкой; на компьютере видно всё', async ({ browser }) => {

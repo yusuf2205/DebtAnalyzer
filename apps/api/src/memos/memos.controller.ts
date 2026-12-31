@@ -1,6 +1,6 @@
 import { requestCoverage } from '../common/request-coverage';
 import { AmendmentsService } from '../contracts/amendments.service';
-import { BadRequestException, ConflictException, Body, Controller, Delete, ForbiddenException, Get, HttpCode, NotFoundException, Param, ParseUUIDPipe, Post, Put, Query, Res, StreamableFile, UploadedFile, UseInterceptors } from '@nestjs/common';
+import { BadRequestException, Body, ConflictException, Controller, Delete, ForbiddenException, Get, HttpCode, NotFoundException, Param, ParseUUIDPipe, Post, Put, Query, Res, StreamableFile, UploadedFile, UseInterceptors } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { readFile } from 'node:fs/promises';
 import type { Response } from 'express';
@@ -215,6 +215,14 @@ export class MemosController {
   @HttpCode(204)
   async cancel(@CurrentUser() u: AuthUser, @Param('id', ParseUUIDPipe) id: string, @ClientIp() ip: string | null) {
     await this.memos.cancel(id, u.id, u.email, ip);
+  }
+
+  @Delete(':id')
+  @RequirePermission('memos.delete')
+  @HttpCode(204)
+  async remove(@CurrentUser() u: AuthUser, @Param('id', ParseUUIDPipe) id: string, @ClientIp() ip: string | null) {
+    if (!(await this.prisma.paymentMemo.count({ where: { id, contract: scoped(u) } }))) throw new NotFoundException('Записка не найдена');
+    await this.memos.remove(id, u.id, u.email, ip);
   }
 
   @Get(':id/pdf')

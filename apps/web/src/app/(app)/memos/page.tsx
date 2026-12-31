@@ -268,6 +268,10 @@ export default function MemosPage() {
     if (!await confirmDialog(`Отменить записку ${m.number}? Заявка на оплату по ней тоже будет отменена.`)) return;
     try { await api('POST', `/memos/${m.id}/cancel`); load(); } catch (e) { setError((e as Error).message); }
   };
+  const remove = async (m: Memo) => {
+    if (!await confirmDialog(`Удалить записку ${m.number} безвозвратно?\n\nОна исчезнет из списка вместе со своими отменёнными заявками на оплату. Вернуть её будет нельзя.`)) return;
+    try { await api('DELETE', `/memos/${m.id}`); load(); } catch (e) { setError((e as Error).message); }
+  };
   return (
     <div className="space-y-4">
       <div className="flex justify-between gap-3 flex-wrap items-start">
@@ -317,6 +321,7 @@ export default function MemosPage() {
                       <a className="btn" href={`/api/memos/${m.id}/pdf`} target="_blank" rel="noreferrer">Печать</a>
                       {m.status === 'ACTIVE' && m.mine && can('payments.create') && <button className="btn" title="Добавить в эту записку ещё один договор" onClick={() => { setAppendTo({ id: m.id, number: m.number }); setAdding(true); }}>+ Договор</button>}
                       {m.status === 'ACTIVE' && can('payments.create') && <button className="btn" onClick={() => cancel(m)}>Отменить</button>}
+                      {m.status === 'CANCELLED' && can('memos.delete') && <button className="btn" style={{ color: 'var(--debt)' }} title="Удалить отменённую записку безвозвратно" onClick={() => remove(m)}>Удалить</button>}
                     </div>
                   </td>
                 </tr>

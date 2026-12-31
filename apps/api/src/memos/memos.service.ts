@@ -1,4 +1,4 @@
-import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, Injectable, NotFoundException, ConflictException } from '@nestjs/common';
 import { contractScope, seesAllContracts, type ScopeUser } from '../common/contract-scope';
 import { Prisma } from '@prisma/client';
 import { randomBytes } from 'node:crypto';
@@ -530,6 +530,26 @@ export class MemosService {
       if (reqIds.length) await tx.paymentRequest.updateMany({ where: { id: { in: reqIds }, status: { in: ['REQUESTED', 'APPROVED'] } }, data: { status: 'CANCELLED' } });
     });
     await this.audit.log({ userId, userEmail, action: 'memo.cancel', entity: 'PaymentMemo', entityId: id, before: m, ip });
+  }
+
+  /**
+   * Безвозвратное удаление ОТМЕНЁННОЙ записки вместе с её строками и заявками на оплату (они уже отменены/отклонены).
+   * Нельзя, если по какой-то строке есть оплата (заявка оплачена или к ней привязан платёж) — такую записку оставляем для истории.
+   */
+  async remove(id: string, userId: string, userEmail: string, ip: string | null) {
+    const m = await this.prisma.paymentMemo.findUnique({ where: { id }, include: { lines: { select: { requestId: true } } } });
+    if (!m) throw new NotFoundException('Записка не найдена');
+    if (m.status !== 'CANCELLED') throw new BadRequestException('Удалить можно только отменённую записку — сначала отмените её');
+    const reqIds = [m.requestId, ...m.lines.map((l) => l.requestId)].filter(Boolean) as string[];
+    const paid = await this.prisma.paymentRequest.count({ where: { id: { in: reqIds }, OR: [{ status: 'PAID' }, { paymentId: { not: null } }] } });
+    if (paid) throw new ConflictException(`По записке ${m.number} есть оплата — удалить её нельзя`);
+    await this.prisma.$transaction(async (tx) => {
+      await tx.paymentMemoLine.deleteMany({ where: { memoId: id } });
+      await tx.paymentMemo.delete({ where: { id } });
+      if (reqIds.length) await tx.paymentRequest.deleteMany({ where: { id: { in: reqIds }, status: { in: ['CANCELLED', 'REJECTED', 'REQUESTED', 'APPROVED'] }, paymentId: null } });
+    });
+    const { lines: _l, ...before } = m;
+    await this.audit.log({ userId, userEmail, action: 'memo.delete', entity: 'PaymentMemo', entityId: id, before, meta: { requests: reqIds.length }, ip });
   }
 
   /** Строки записки по порядку: строка 1 — сама записка, дальше добавленные договоры. */

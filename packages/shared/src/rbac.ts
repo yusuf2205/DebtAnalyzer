@@ -7,6 +7,7 @@ export const PERMISSIONS = [
   'suppliers.view', 'suppliers.manage', 'suppliers.merge',
   'contracts.view', 'contracts.all', 'contracts.manage', 'contracts.archive', 'contracts.delete',
   'payments.view', 'payments.create', 'payments.approve', 'payments.reverse',
+  'memos.delete', // безвозвратное удаление отменённых служебных записок (по умолчанию — суперадмин и администратор)
   'plans.view', 'plans.manage',
   'fx.view', 'fx.manage',
   'import.view', 'import.run', 'import.commit',
@@ -29,7 +30,6 @@ const VIEW: Permission[] = [
 export const ROLE_PERMISSIONS: Record<Role, readonly Permission[]> = {
   SUPER_ADMIN: PERMISSIONS,
   // ADMIN управляет системой и пользователями, но не подтверждает платежи (разделение обязанностей) и не управляет ролями.
-  // Удаление договоров — только SUPER_ADMIN; другим ролям его выдаёт SUPER_ADMIN в «Роли и права».
   ADMIN: PERMISSIONS.filter((p) => p !== 'payments.approve' && p !== 'payments.reverse' && p !== 'roles.manage' && p !== 'sheets.changes'),
   FINANCE: [...VIEW, 'payments.create', 'payments.approve', 'payments.reverse', 'fx.manage', 'import.run', 'import.commit', 'reconciliation.resolve', 'plans.manage', 'audit.view'],
   // Менеджер видит только свои договоры (созданные им на сайте или через бота) и договоры без исполнителя — без 'contracts.all'.
@@ -77,6 +77,7 @@ export const PERMISSION_GROUPS: { key: string; title: string; items: { perm: Per
     { perm: 'payments.create', label: 'Создание платежей и передача на подтверждение' },
     { perm: 'payments.approve', label: 'Подтверждение и отклонение платежей', hint: 'Подтверждённый платёж меняет задолженность' },
     { perm: 'payments.reverse', label: 'Сторно подтверждённых платежей' },
+    { perm: 'memos.delete', label: 'Удаление отменённых служебных записок', hint: 'Безвозвратно, вместе с их отменёнными заявками. Записку с оплатой удалить нельзя' },
   ] },
   { key: 'plans', title: 'Календарь платежей', items: [
     { perm: 'plans.view', label: 'Просмотр календаря' },
@@ -112,7 +113,7 @@ export const PERMISSION_REQUIRES: Partial<Record<Permission, readonly Permission
   'reports.export': ['reports.view'],
   'suppliers.manage': ['suppliers.view'], 'suppliers.merge': ['suppliers.view'],
   'contracts.manage': ['contracts.view'], 'contracts.archive': ['contracts.view'], 'contracts.delete': ['contracts.view'],
-  'payments.create': ['payments.view'], 'payments.approve': ['payments.view'], 'payments.reverse': ['payments.view'],
+  'payments.create': ['payments.view'], 'memos.delete': ['payments.view'], 'payments.approve': ['payments.view'], 'payments.reverse': ['payments.view'],
   'plans.manage': ['plans.view'], 'fx.manage': ['fx.view'],
   'import.run': ['import.view'], 'import.commit': ['import.view'],
   'reconciliation.resolve': ['reconciliation.view'], 'users.manage': ['users.view'],
