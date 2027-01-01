@@ -35,14 +35,16 @@ export function GlobalSearch({ nav, onClose, initial = '' }: { nav: NavItem[]; o
     setLoading(true);
     const timer = setTimeout(async () => {
       const enc = encodeURIComponent(t);
-      const [cs, ss, ms, ps] = await Promise.all([
+      const [cs, ss, ms, ps, pj] = await Promise.all([
         can('contracts.view') ? api<any>('GET', `/contracts?q=${enc}&pageSize=6&status=ALL`).catch(() => null) : null,
         can('suppliers.view') ? api<any>('GET', `/suppliers?q=${enc}&pageSize=5&status=ACTIVE`).catch(() => null) : null,
         can('payments.view') ? api<any>('GET', `/memos?q=${enc}&limit=4`).catch(() => null) : null,
         can('payments.view') ? api<any>('GET', `/payments?q=${enc}&pageSize=4`).catch(() => null) : null,
+        can('contracts.view') ? api<any>('GET', `/projects?q=${enc}&limit=4`).catch(() => null) : null,
       ]);
       if (!alive) return;
       const hits: Hit[] = [
+        ...(pj?.items ?? []).map((p: any): Hit => ({ key: `pj:${p.name}`, group: 'Проекты и заказы', title: p.name, sub: `договоров: ${p.contracts} · поставщиков: ${p.suppliers}`, right: p.totals?.[0] ? `оплачено ${money(p.totals[0].paid)} ${p.totals[0].currency}` : undefined, href: `/projects?name=${encodeURIComponent(p.name)}`, icon: 'folder' })),
         ...(cs?.items ?? []).map((c: any): Hit => ({ key: `c:${c.id}`, group: 'Договоры', title: c.number ?? 'Без номера', sub: c.supplier?.name, right: Number(c.debt) ? `долг ${money(c.debt)} ${c.currency}` : c.currency, href: `/contracts/${c.id}`, icon: 'contracts' })),
         ...(ss?.items ?? []).map((s: any): Hit => ({ key: `s:${s.id}`, group: 'Контрагенты', title: s.name, sub: `договоров: ${s.contracts}`, href: `/suppliers/${s.id}`, icon: 'suppliers' })),
         ...(ms?.items ?? []).map((m: any): Hit => ({ key: `m:${m.id}`, group: 'Служебные записки', title: `${m.number} от ${m.memoDate.split('-').reverse().join('.')}${m.status === 'CANCELLED' ? ' · отменена' : ''}`, sub: `${m.supplier?.name ?? ''} · №${m.contract?.number ?? '—'}${m.lines?.length ? ` и ещё ${m.lines.length}` : ''}`, right: `${money(m.amount)} ${m.currency}`, href: `/memos?q=${encodeURIComponent(m.number)}`, icon: 'memo' })),

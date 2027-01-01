@@ -1,3 +1,4 @@
+import { PassThrough } from 'node:stream';
 import ExcelJS from 'exceljs';
 import type { Response } from 'express';
 import PDFDocument from 'pdfkit';
@@ -76,11 +77,27 @@ const ruNum = (v: Cellv | undefined, c: Column): string => {
 };
 
 export function sendPdf(res: Response, r: ReportResult) {
+  res.setHeader('Content-Type', 'application/pdf'); cd(safeName(r), 'pdf', res);
+  drawPdf(r, res);
+}
+
+/** Тот же PDF отчёта в памяти (например, акт сверки для Telegram). */
+export function pdfBuffer(r: ReportResult): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    const parts: Buffer[] = [];
+    const sink = new PassThrough();
+    sink.on('data', (b: Buffer) => parts.push(b)).on('end', () => resolve(Buffer.concat(parts))).on('error', reject);
+    drawPdf(r, sink);
+  });
+}
+
+export const reportFileName = (r: ReportResult, ext: string) => `${safeName(r)}.${ext}`;
+
+function drawPdf(r: ReportResult, out: NodeJS.WritableStream) {
   const f = FONT();
   const doc = new PDFDocument({ size: 'A4', layout: 'landscape', margin: 28, bufferPages: true, info: { Title: r.title, Producer: 'Procurement Finance' } });
   doc.registerFont('R', f.regular); doc.registerFont('B', f.bold);
-  res.setHeader('Content-Type', 'application/pdf'); cd(safeName(r), 'pdf', res);
-  doc.pipe(res);
+  doc.pipe(out);
 
   const W = doc.page.width - 56, left = 28, rowH = 15, size = r.columns.length > 12 ? 6.2 : r.columns.length > 9 ? 7 : 8;
   const totalW = r.columns.reduce((a, c) => a + c.width, 0);

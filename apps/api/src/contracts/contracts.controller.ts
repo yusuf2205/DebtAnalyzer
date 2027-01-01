@@ -16,6 +16,9 @@ import { DOC_TYPES } from '../common/documents';
 import { DriveDocsService } from '../system/drive-docs.service';
 import { MemosService } from '../memos/memos.service';
 import { AmendmentsService } from './amendments.service';
+import { DeliveryService } from './delivery.service';
+import { storeBuffer } from '../common/documents';
+import { CONTRACT_FILE_KINDS } from '../memos/memos.service';
 import { AuditService } from '../audit/audit.service';
 import { ClientIp, CurrentUser, RequirePermission } from '../auth/decorators';
 import type { AuthUser } from '../common/types';
@@ -60,7 +63,7 @@ type ContractWithRels = Prisma.ContractGetPayload<{ include: { supplier: { selec
 
 @Controller('contracts')
 export class ContractsController {
-  constructor(private prisma: PrismaService, private audit: AuditService, private driveDocs: DriveDocsService, private memos: MemosService, private analytics: AnalyticsService, private amendments: AmendmentsService) {}
+  constructor(private prisma: PrismaService, private audit: AuditService, private driveDocs: DriveDocsService, private memos: MemosService, private analytics: AnalyticsService, private amendments: AmendmentsService, private deliveries: DeliveryService) {}
 
   /** Происхождение: подтверждённое значение и предложение системы (признак — в shared/origin.ts). */
   private originInfo(c: { origin: 'LOCAL' | 'FOREIGN' | null; currency: string; supplier: { name: string; taxId?: string | null } }) {
@@ -234,6 +237,26 @@ export class ContractsController {
     const c = await this.prisma.contract.update({ where: { id }, data: d.delivered ? { deliveredAt: new Date(), deliveredById: u.id, deliveryNote: d.note || null } : { deliveredAt: null, deliveredById: null, deliveryNote: null } });
     await this.audit.log({ userId: u.id, userEmail: u.email, action: 'contract.delivery', entity: 'Contract', entityId: id, before, after: { delivered: d.delivered, note: d.note ?? null }, ip });
     return { deliveredAt: c.deliveredAt, note: c.deliveryNote };
+  }
+
+  /** «Товар получен» по накладной (PDF, Word, фото): дата накладной — дата поставки, файл — в «Документы» договора. */
+  @Post(':id/delivery/invoice')
+  @RequirePermission('contracts.manage')
+  @UseInterceptors(FileInterceptor('file', { limits: { fileSize: 20 * 1024 * 1024, files: 1 } }))
+  async deliveryInvoice(@Param('id', ParseUUIDPipe) id: string, @UploadedFile() file: Express.Multer.File, @CurrentUser() u: AuthUser, @ClientIp() ip: string | null) {
+    if (!file) throw new BadRequestException('Файл не передан');
+    await assertContractVisible(this.prisma, u, id);
+    const name = Buffer.from(file.originalname, 'latin1').toString('utf8');
+    const kind = CONTRACT_FILE_KINDS[name.split('.').pop()?.toLowerCase() ?? ''];
+    if (!kind) throw new BadRequestException('Накладная — PDF, Word (.docx) или фото (JPG/PNG)');
+    const stored = await storeBuffer(file.buffer, name, cfg.UPLOAD_DIR);
+    const r = await this.deliveries.read(file.buffer, kind, stored.mime);
+    if (!r.invoice) throw new BadRequestException(r.warning ?? 'Не удалось прочитать накладную');
+    const c = await this.prisma.contract.findUniqueOrThrow({ where: { id }, select: { supplier: { select: { taxId: true, name: true } } } });
+    if (r.invoice.supplierInn && c.supplier.taxId && r.invoice.supplierInn !== c.supplier.taxId)
+      throw new BadRequestException(`Накладная другого поставщика (ИНН ${r.invoice.supplierInn}), а договор — с ${c.supplier.name} (ИНН ${c.supplier.taxId})`);
+    const m = await this.deliveries.mark(u, id, r.invoice, stored, 'web', ip);
+    return { date: m.date, note: m.note, invoice: r.invoice, warning: r.invoice.date ? null : 'Дата в накладной не найдена — поставлена сегодняшняя' };
   }
 
   /** Редактирование. «Оплачено» не редактируется (меняется только сверкой/платежами). Сумма и валюта — с обязательной причиной. */

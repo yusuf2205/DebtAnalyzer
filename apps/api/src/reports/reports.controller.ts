@@ -15,16 +15,8 @@ import { PrismaService } from '../prisma/prisma.service';
 export class ReportsController {
   constructor(private svc: ReportsService, private audit: AuditService, private prisma: PrismaService) {}
 
-  // ---- Акт сверки с контрагентом: смотреть и скачивать может каждый, кто видит контрагента (раздел «Отчёты» не нужен).
-  // Акт — документ для контрагента, поэтому в нём все договоры с ним, а не только видимые сотруднику.
-  private async statementQuery(u: AuthUser, supplierId: string, raw: Record<string, string>) {
-    const s = await this.prisma.supplier.findUnique({ where: { id: supplierId }, select: { id: true, _count: { select: { contracts: true } } } });
-    if (!s) throw new NotFoundException('Контрагент не найден');
-    if (!seesAllContracts(u) && s._count.contracts > 0 && !(await this.prisma.contract.count({ where: { AND: [{ supplierId }, contractScope(u)] } })))
-      throw new NotFoundException('Контрагент не найден');
-    const { asOf, status, currency } = parse(reportQuery.pick({ asOf: true, status: true, currency: true }), { asOf: raw.asOf, status: raw.status, currency: raw.currency });
-    return { asOf, status, currency, supplierId };
-  }
+  // ---- Акт сверки с контрагентом (видимость — в ReportsService.statementQuery)
+  private statementQuery(u: AuthUser, supplierId: string, raw: Record<string, string>) { return this.svc.statementQuery(u, supplierId, raw); }
 
   @Get('statement/:supplierId')
   @RequirePermission('suppliers.view')

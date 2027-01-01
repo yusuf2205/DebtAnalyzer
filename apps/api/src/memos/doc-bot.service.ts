@@ -9,6 +9,11 @@ import { loadConfig, type Config } from '../config';
 import { PrismaService } from '../prisma/prisma.service';
 import { docxText, extractContract, pdfText, type Extracted, type FileKind } from './contract-extract';
 import { looksLikePaymentOrder, parsePaymentOrder, type PaymentOrder } from '../payments/payment-order';
+import { looksLikeInvoice, parseInvoice, type Invoice } from '../payments/invoice';
+import { DeliveryService } from '../contracts/delivery.service';
+import { ReportsService } from '../reports/reports.service';
+import { pdfBuffer, reportFileName } from '../reports/exporters';
+import { scanDocument, scanToInvoice, scanToPaymentOrder } from './doc-scan';
 import { PayMatchService, type PayTarget } from '../payments/pay-match.service';
 import { DEFAULT_WEEK_BOUNDS, validateBounds, weekOfDate, weekRange, type Week, type WeekBounds } from '@pf/shared';
 import { contractTitle, fmtAmount, fmtDateRu, fmtPercent, shownContractNo } from './memo-format';
@@ -28,13 +33,16 @@ type Button = { text: string; callback_data: string } | { text: string; web_app:
 
 /** Черновик в диалоге: найденные договоры, выбранный договор, данные из файла, ожидание своего ввода. */
 interface ChatState {
-  step: 'idle' | 'apr_reason' | 'payorder' | 'payorder_pick' | 'find' | 'exec_set' | 'pick' | 'choose' | 'custom' | 'notfound' | 'c_project' | 'c_exec' | 'plan' | 'plan_date' | 'p_name' | 'p_phone' | 'p_start' | 'amend' | 'amend_amount';
+  step: 'idle' | 'apr_reason' | 'payorder' | 'payorder_pick' | 'invoice' | 'invoice_pick' | 'akt' | 'akt_pick' | 'find' | 'exec_set' | 'pick' | 'choose' | 'custom' | 'notfound' | 'c_project' | 'c_exec' | 'plan' | 'plan_date' | 'p_name' | 'p_phone' | 'p_start' | 'amend' | 'amend_amount';
   /** Повторная загрузка: найденный договор с тем же файлом и отложенное создание (заказ, исполнитель) */
   dup?: { id: string; number: string | null; visible: boolean; project: string | null; executor: string | null } | null;
   forceCreate?: boolean;
   /** Платёжка: что прочитано и куда можно отнести оплату */
   payorder?: (PaymentOrder & { file: { filename: string; mime: string; size: number; sha256: string; path: string } }) | null;
   payTargets?: PayTarget[];
+  invoice?: (Invoice & { file: { filename: string; mime: string; size: number; sha256: string; path: string } | null }) | null;
+  invTargets?: string[];
+  aktSuppliers?: string[];
   /** Отклонение служебной записки: ждём причину текстом */
   rejectMemo?: string | null;
   /** Доп. соглашение: новая сумма договора, предложенная пользователю */
@@ -81,6 +89,8 @@ const HELP = [
   '/week — что запланировано к оплате на эту неделю (/week next — на следующую)',
   '/memos — мои последние служебные записки и их статус',
   '/pay — провести оплату по платёжке: пришлите PDF платёжного поручения из банк-клиента — я найду заявку и закрою её (платёжку можно прислать и без команды)',
+  '/nakl — товар получен: пришлите накладную или счёт-фактуру (PDF или фото) — отмечу поставку датой накладной и приложу её к договору',
+  '/akt поставщик — акт сверки с поставщиком в PDF (название или ИНН)',
   '/remind — утренние напоминания о платежах по моим договорам: включить или выключить',
   '/me — мои ФИО, телефон и номер записок',
   '/exec — сменить «Исполнителя», которого я ставлю в новые договоры',
@@ -94,7 +104,9 @@ export const BOT_COMMANDS = [
   { command: 'debt', description: 'Долг поставщику (без названия — общий)' },
   { command: 'week', description: 'Платежи по плану на эту неделю' },
   { command: 'memos', description: 'Мои служебные записки' },
-  { command: 'pay', description: 'Провести оплату по платёжке (PDF)' },
+  { command: 'pay', description: 'Провести оплату по платёжке (PDF или фото)' },
+  { command: 'nakl', description: 'Товар получен — по накладной (PDF или фото)' },
+  { command: 'akt', description: 'Акт сверки с поставщиком (PDF)' },
   { command: 'remind', description: 'Утренние напоминания: включить или выключить' },
   { command: 'me', description: 'Мои ФИО, телефон, номер записок' },
   { command: 'exec', description: 'Сменить «Исполнителя» для новых договоров' },
@@ -115,7 +127,7 @@ type BotUser = { id: string; email: string; name: string; permissions: readonly 
 export class DocBotService {
   private log = new Logger('DocBot');
   private stopped = false;
-  constructor(private prisma: PrismaService, private memos: MemosService, private auth: AuthService, private audit: AuditService, private access: AccessService, private amendments: AmendmentsService, private reminders: ReminderService, private payMatch: PayMatchService) {}
+  constructor(private prisma: PrismaService, private memos: MemosService, private auth: AuthService, private audit: AuditService, private access: AccessService, private amendments: AmendmentsService, private reminders: ReminderService, private payMatch: PayMatchService, private delivery: DeliveryService, private reports: ReportsService) {}
 
   /** Согласование записок: сервис сам пишет через бота, поэтому регистрируется здесь сам (без циклической зависимости). */
   private approvalSvc: MemoApprovalService | null = null;
@@ -320,6 +332,13 @@ export class DocBotService {
         const st0 = await this.state(chatId);
         if (st0.step === 'apr_reason' && st0.rejectMemo) return await this.rejectWithReason(chatId, user, st0.rejectMemo, text);
       }
+      // Акт сверки — всем, кто видит контрагентов (и бухгалтерам без права на записки)
+      if (user.permissions.includes('suppliers.view')) {
+        const akt = /^\/akt(?:@\w+)?(?:\s+([\s\S]*))?$/i.exec(text);
+        if (akt) return await this.askAct(chatId, user, (akt[1] ?? '').trim());
+        if (cq?.data?.startsWith('akt:')) return await this.sendAct(chatId, user, cq.data.slice(4));
+        if (text && !text.startsWith('/') && (await this.state(chatId)).step === 'akt') return await this.askAct(chatId, user, text.trim());
+      }
       if (!user.permissions.includes('payments.create')) {
         // Роль без записок (просмотр, финансы, администратор): всё, что доступно роли, — в приложении
         const app = this.appUrl();
@@ -335,6 +354,11 @@ export class DocBotService {
       if (text === '/cancel') { await this.setState(chatId, { step: 'idle' }); return await this.send(chatId, 'Отменено.'); }
       if (/^\/remind(?:@\w+)?$/i.test(text)) return await this.remind(chatId, user, 'show');
       if (/^\/pay(?:@\w+)?$/i.test(text)) { await this.setState(chatId, { step: 'payorder' }); return await this.send(chatId, '💳 Пришлите платёжное поручение — PDF (или Word) из банк-клиента. Я прочитаю сумму, дату и ИНН получателя, найду согласованную заявку или договор и проведу оплату.'); }
+      if (/^\/nakl(?:@\w+)?$/i.test(text)) {
+        if (!user.permissions.includes('contracts.manage')) return await this.send(chatId, 'Отметить поставку может сотрудник с правом вести договоры.');
+        await this.setState(chatId, { step: 'invoice' });
+        return await this.send(chatId, '🚚 Пришлите накладную, счёт-фактуру или ТТН — PDF, Word или фото. Я найду договор поставщика, отмечу «Товар получен» датой накладной и приложу её к договору.');
+      }
       const cmd = /^\/(find|debt|week|memos)(?:@\w+)?(?:\s+([\s\S]*))?$/i.exec(text);
       if (cmd) return await this.command(chatId, user, cmd[1]!.toLowerCase(), (cmd[2] ?? '').trim());
       if (text) return await this.onText(chatId, user, text);
@@ -457,13 +481,20 @@ export class DocBotService {
     await this.api('sendChatAction', { chat_id: chatId, action: 'typing' }).catch(() => undefined);
     await this.send(chatId, '📄 Читаю файл…');
     const buf = await this.download(fileId);
-    // Платёжное поручение (по команде /pay или по заголовку документа) — проводим оплату, а не читаем как договор
+    // Платёжное поручение и накладная (по команде /pay, /nakl или по заголовку документа) — не договор
     const st0 = await this.state(chatId);
-    if (ext === 'pdf' || ext === 'docx') {
-      const text = await (ext === 'pdf' ? pdfText(buf) : docxText(buf)).catch(() => '');
-      if (st0.step === 'payorder' || looksLikePaymentOrder(text)) return this.onPaymentOrder(chatId, user, buf, name, text);
-    } else if (st0.step === 'payorder') {
-      return this.send(chatId, 'Фото платёжки я пока не читаю — пришлите PDF платёжного поручения из банк-клиента (кнопка «Печать / Сохранить в PDF»).');
+    const own = async () => this.cfg().OWN_INN || (await this.memos.template()).ownInn || null;
+    const text = ext === 'pdf' || ext === 'docx' ? await (ext === 'pdf' ? pdfText(buf) : docxText(buf)).catch(() => '') : '';
+    if (text.trim()) {
+      if (st0.step === 'payorder' || (st0.step !== 'invoice' && looksLikePaymentOrder(text))) return this.onPaymentOrder(chatId, user, buf, name, parsePaymentOrder(text, await own()));
+      if (st0.step === 'invoice' || looksLikeInvoice(text)) return this.onInvoice(chatId, user, buf, name, parseInvoice(text, await own()));
+    } else if (ext !== 'docx' && (st0.step === 'payorder' || st0.step === 'invoice' || this.cfg().ANTHROPIC_API_KEY)) {
+      // Фото или скан: ИИ определяет, что это, и читает платёжку или накладную (договор — дальше, своей схемой)
+      const r = await scanDocument(this.cfg(), buf, ext === 'pdf' ? 'pdf' : 'image', ext === 'png' ? 'image/png' : ext === 'pdf' ? 'application/pdf' : 'image/jpeg', await own());
+      const type = st0.step === 'payorder' ? 'payment_order' : st0.step === 'invoice' ? 'invoice' : r.scan?.docType;
+      if (!r.scan && (st0.step === 'payorder' || st0.step === 'invoice')) return this.send(chatId, `⚠ ${r.warning ?? 'Не удалось прочитать фото.'} Пришлите PDF из банк-клиента или ЭСФ.`);
+      if (r.scan && type === 'payment_order') return this.onPaymentOrder(chatId, user, buf, name, scanToPaymentOrder(r.scan), true);
+      if (r.scan && type === 'invoice') return this.onInvoice(chatId, user, buf, name, scanToInvoice(r.scan), true);
     }
     const file = await storeBuffer(buf, name, this.cfg().UPLOAD_DIR);
     const ownInn = this.cfg().OWN_INN || (await this.memos.template()).ownInn || null;
@@ -498,11 +529,8 @@ export class DocBotService {
   }
 
   /** Платёжка: читаем, ищем заявку/договор поставщика-получателя, предлагаем провести. */
-  private async onPaymentOrder(chatId: number, user: BotUser, buf: Buffer, name: string, text: string) {
-    if (!text.trim()) return this.send(chatId, 'В файле нет текста (скан?). Пришлите PDF платёжного поручения из банк-клиента.');
-    const ownInn = this.cfg().OWN_INN || (await this.memos.template()).ownInn || null;
-    const po = parsePaymentOrder(text, ownInn);
-    const head = `💳 Платёжное поручение${po.docNo ? ` № ${po.docNo}` : ''}${po.date ? ` от ${fmtDateRu(po.date)}` : ''}`;
+  private async onPaymentOrder(chatId: number, user: BotUser, buf: Buffer, name: string, po: PaymentOrder, byAi = false) {
+    const head = `💳 Платёжное поручение${po.docNo ? ` № ${po.docNo}` : ''}${po.date ? ` от ${fmtDateRu(po.date)}` : ''}${byAi ? ' (прочитано с фото — проверьте сумму)' : ''}`;
     if (!po.amount) return this.send(chatId, `${head}
 ⚠ Не нашёл сумму. Проведите оплату на сайте: «Платежи» → «Новый платёж».`);
     if (!po.recipientInn) return this.send(chatId, `${head}
@@ -526,6 +554,55 @@ ${sup.name} (ИНН ${po.recipientInn}) — ${fmtAmount(po.amount)} ${po.currenc
     return this.send(chatId, `${info}
 
 ${lead}`, [...targets.map((t, i) => [{ text: label(t), callback_data: `pot:${i}` }]), [{ text: '✖ Отмена', callback_data: 'cancel' }]]);
+  }
+
+  /** Накладная: ищем договор поставщика, предлагаем отметить «Товар получен» датой накладной. */
+  private async onInvoice(chatId: number, user: BotUser, buf: Buffer, name: string, inv: Invoice, byAi = false) {
+    if (!user.permissions.includes('contracts.manage')) return this.send(chatId, 'Отметить поставку может сотрудник с правом вести договоры.');
+    const head = [`🚚 Накладная${inv.docNo ? ` № ${inv.docNo}` : ''}${inv.date ? ` от ${fmtDateRu(inv.date)}` : ''}${byAi ? ' (прочитано с фото)' : ''}`,
+      (inv.supplierName || inv.supplierInn) && `Поставщик: ${[inv.supplierName, inv.supplierInn && `ИНН ${inv.supplierInn}`].filter(Boolean).join(', ')}`,
+      inv.contractNumber && `Договор: №${inv.contractNumber}${inv.contractDate ? ` от ${fmtDateRu(inv.contractDate)}` : ''}`,
+      inv.amount && `Сумма: ${fmtAmount(inv.amount)} ${inv.currency}`].filter(Boolean).join('\n');
+    const list = await this.delivery.candidates(user as never, inv);
+    if (!list.length) return this.send(chatId, `${head}\n\n⚠ Не нашёл договор: ${inv.supplierInn ? 'у поставщика с этим ИНН нет ваших действующих договоров' : 'в накладной нет ИНН поставщика и номера договора из реестра'}. Отметьте поставку в карточке договора на сайте.`);
+    const file = await storeBuffer(buf, name, this.cfg().UPLOAD_DIR);
+    await this.setState(chatId, { step: 'invoice_pick', invoice: { ...inv, file }, invTargets: list.map((c) => c.id) });
+    const lead = list[0]!.numberMatch ? 'Нашёл договор из накладной. Отметить «Товар получен»?' : 'По какому договору поставка?';
+    return this.send(chatId, `${head}${inv.date ? '' : '\n⚠ Дата в накладной не найдена — поставлю сегодняшнюю.'}\n\n${lead}`,
+      [...list.map((c, i) => [{ text: `📦 №${shownContractNo(c.number).slice(0, 22) || '—'} · ${fmtAmount(c.amount)} ${c.currency}${c.deliveredAt ? ' · уже отмечен' : c.paid ? ' · оплачен' : ''}`, callback_data: `nkl:${i}` }]), [{ text: '✖ Отмена', callback_data: 'cancel' }]]);
+  }
+
+  private async markByInvoice(chatId: number, user: BotUser, st: ChatState, i: number) {
+    const id = st.invTargets?.[i], inv = st.invoice;
+    if (!id || !inv) return this.send(chatId, 'Вариант устарел — пришлите накладную ещё раз.');
+    await this.setState(chatId, { step: 'idle' });
+    const { file, ...data } = inv;
+    const r = await this.delivery.mark(user as never, id, data, file, 'doc-bot');
+    return this.send(chatId, `📦 Товар получен: №${r.number || '—'} (${r.supplier}) — ${fmtDateRu(r.date)}. ${r.note}. Накладная приложена к договору${r.wasDelivered ? ' (отметка поставки обновлена)' : ''}. Напоминаний о поставке по нему больше не будет.`);
+  }
+
+  /** /akt поставщик — найти контрагента (название, ИНН, номер договора) и прислать акт сверки. */
+  private async askAct(chatId: number, user: BotUser, arg: string) {
+    if (arg.length < 2) { await this.setState(chatId, { step: 'akt' }); return this.send(chatId, '📄 Акт сверки — с кем? Напишите название поставщика или ИНН, например: Sharif'); }
+    const found = await this.memos.botSearch(arg, user);
+    const sups = [...new Map(found.map((c) => [c.supplier.id, c.supplier.name])).entries()].slice(0, 8);
+    if (!sups.length) { await this.setState(chatId, { step: 'idle' }); return this.send(chatId, `Поставщик «${arg}» не найден.`); }
+    if (sups.length === 1) { await this.setState(chatId, { step: 'idle' }); return this.sendAct(chatId, user, sups[0]![0]); }
+    await this.setState(chatId, { step: 'akt_pick', aktSuppliers: sups.map(([id]) => id) });
+    return this.send(chatId, `Нашёл несколько поставщиков по «${arg}» — с кем акт сверки?`, [...sups.map(([id, n]) => [{ text: `📄 ${n.slice(0, 50)}`, callback_data: `akt:${id}` }]), [{ text: '✖ Отмена', callback_data: 'cancel' }]]);
+  }
+
+  private async sendAct(chatId: number, user: BotUser, supplierId: string) {
+    if (!/^[0-9a-f-]{36}$/i.test(supplierId)) return this.send(chatId, 'Поставщик не найден.');
+    await this.api('sendChatAction', { chat_id: chatId, action: 'upload_document' }).catch(() => undefined);
+    const rep = await this.reports.statement(user, supplierId, { asOf: tashkentToday() });
+    const sup = await this.prisma.supplier.findUniqueOrThrow({ where: { id: supplierId }, select: { name: true, taxId: true } });
+    const debt = new Map<string, number>(), paid = new Map<string, number>();
+    for (const r of rep.rows) { const c = String(r.currency); debt.set(c, (debt.get(c) ?? 0) + Number(r.debt ?? 0)); paid.set(c, (paid.get(c) ?? 0) + Number(r.paid ?? 0)); }
+    const cur = (m: Map<string, number>) => [...m].map(([k, v]) => `${fmtAmount(v.toFixed(2))} ${k}`).join(' + ') || '0';
+    await this.audit.log({ userId: user.id, userEmail: user.email, action: 'export.report', entity: 'Report', entityId: 'supplier-statement', meta: { format: 'pdf', via: 'doc-bot', filters: { supplierId, asOf: rep.asOf }, rows: rep.rows.length } });
+    return this.sendPdf(chatId, await pdfBuffer(rep), reportFileName(rep, 'pdf'),
+      `📄 Акт сверки: ${sup.name}${sup.taxId ? ` (ИНН ${sup.taxId})` : ''} на ${fmtDateRu(rep.asOf)}\nДоговоров: ${rep.rows.length}\nОплачено: ${cur(paid)}\nОстаток долга: ${cur(debt)}`);
   }
 
   private async postPaymentOrder(chatId: number, user: BotUser & { role: string }, st: ChatState, i: number) {
@@ -818,6 +895,7 @@ ${lead}`, [...targets.map((t, i) => [{ text: label(t), callback_data: `pot:${i}`
     if (data.startsWith('dlv:')) return this.markDelivered(chatId, user, data.slice(4));
     if (data === 'dup:new' && st.dup && st.extracted) return this.createFromFile(chatId, user, { ...st, forceCreate: true, dup: null }, st.dup.project, st.dup.executor);
     if (data === 'dup:use' && st.dup?.visible) return this.choose(chatId, { ...st, step: 'idle', contractId: st.dup.id, dup: null }, user.id);
+    if (data.startsWith('nkl:') && st.step === 'invoice_pick' && st.invoice) return this.markByInvoice(chatId, user, st, Number(data.slice(4)));
     if (data.startsWith('pot:') && st.step === 'payorder_pick' && st.payorder) return this.postPaymentOrder(chatId, user as BotUser & { role: string }, st, Number(data.slice(4)));
     if (data === 'cancel') { await this.setState(chatId, { step: 'idle' }); return this.send(chatId, 'Отменено. Пришлите другой договор, когда понадобится.'); }
     if (data.startsWith('pick:') && st.step === 'pick') {

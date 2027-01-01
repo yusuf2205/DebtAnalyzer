@@ -298,6 +298,8 @@ let PFX = '';   // своя серия номеров записок у mgr
 let tg: Server; const calls: { method: string; body: any }[] = []; let docx: Buffer; const saved: Record<string, string | undefined> = {};
 const updates: any[] = [];
 let dropSends = 0;   // столько ближайших sendMessage оборвать (сбой сети)
+let aiReply: unknown = null;   // ответ подставного Claude (POST /v1/messages) — JSON по схеме
+let tgPort = 0;
 
 beforeAll(async () => {
   const zip = new JSZip();
@@ -310,6 +312,12 @@ beforeAll(async () => {
     req.on('end', () => {
       const url = req.url ?? '';
       if (url.startsWith('/file/')) { res.end(docx); return; }
+      if (url.startsWith('/v1/messages')) {
+        calls.push({ method: 'claude', body: JSON.parse(Buffer.concat(chunks).toString() || '{}') });
+        res.setHeader('content-type', 'application/json');
+        res.end(JSON.stringify({ id: 'msg_test', type: 'message', role: 'assistant', model: 'claude-opus-5-5', content: [{ type: 'text', text: JSON.stringify(aiReply) }], stop_reason: 'end_turn', stop_sequence: null, usage: { input_tokens: 1, output_tokens: 1 } }));
+        return;
+      }
       const method = url.split('/').pop()!;
       if (method === 'sendMessage' && dropSends > 0) { dropSends--; req.socket.destroy(); return; }
       const raw = Buffer.concat(chunks);
@@ -323,7 +331,7 @@ beforeAll(async () => {
     });
   });
   await new Promise<void>((r) => tg.listen(0, '127.0.0.1', r));
-  const port = (tg.address() as any).port;
+  const port = (tg.address() as any).port; tgPort = port;
   for (const [k, v] of Object.entries({ DOC_BOT_TOKEN: 'DOCTOKEN', DOC_BOT_API_BASE: `http://127.0.0.1:${port}`, APP_BASE_URL: 'https://pf.example.test', ANTHROPIC_API_KEY: '' })) { saved[k] = process.env[k]; if (v) process.env[k] = v; else delete process.env[k]; }
   const { createApp } = await import('../src/app.factory');
   app = await createApp({ logger: false }); await app.init(); prisma = new PrismaClient();
@@ -1237,7 +1245,7 @@ describe('бот документов', () => {
     const a = await contract(`FIND-${tag}-1`, '1000', '400', '301000111');
     const b = await contract(`FIND-${tag}-2`, '2000', '2000');
     await prisma.contract.update({ where: { id: a }, data: { goods: `Арматура ${tag}` } });
-    expect(BOT_COMMANDS.map((c) => c.command)).toEqual(['app', 'find', 'debt', 'week', 'memos', 'pay', 'remind', 'me', 'exec', 'cancel', 'help']);
+    expect(BOT_COMMANDS.map((c) => c.command)).toEqual(['app', 'find', 'debt', 'week', 'memos', 'pay', 'nakl', 'akt', 'remind', 'me', 'exec', 'cancel', 'help']);
 
     calls.length = 0;
     await bot.handle(msg({ text: `/find FIND-${tag}` }));
@@ -2040,5 +2048,151 @@ describe('тревоги о проблемах системы — админис
     await svc.deliverAlert({ ...DEFAULT_SETTINGS, enabled: false, botAlerts: false }, 'тест', 'выключено');
     expect(to(a)).toHaveLength(0);
     await prisma.telegramLink.deleteMany({ where: { telegramUserId: { in: [BigInt(a), BigInt(m)] } } });
+  });
+});
+
+describe('фото через ИИ, накладная — «Товар получен», акт сверки в Telegram, проекты и заказы', () => {
+  const chat = 997000 + Math.floor(Math.random() * 1000);
+  const sentTo = () => calls.filter((x) => x.method === 'sendMessage' && Number(x.body.chat_id) === chat);
+  const last = () => sentTo().at(-1)!;
+  let bot: any;
+  const press = (data: string) => bot.handle({ update_id: Math.floor(Math.random() * 1e9), callback_query: { id: 'p', from: { id: chat }, data, message: { message_id: 9, chat: { id: chat, type: 'private' } } } });
+  const say = (text: string) => bot.handle({ update_id: Math.floor(Math.random() * 1e9), message: { message_id: 1, chat: { id: chat, type: 'private' }, from: { id: chat }, text } });
+  const docxOf = (lines: string[]) => { const z = new JSZip(); z.file('word/document.xml', `<w:document><w:body>${lines.map((l) => `<w:p><w:r><w:t>${l}</w:t></w:r></w:p>`).join('')}</w:body></w:document>`); return z.generateAsync({ type: 'nodebuffer' }); };
+  const sendFile = async (buf: Buffer, name: string) => { const keep = docx; docx = buf; try { await bot.handle({ update_id: Math.floor(Math.random() * 1e9), message: { message_id: 2, chat: { id: chat, type: 'private' }, from: { id: chat }, document: { file_id: `F-${uniq()}`, file_name: name, file_size: buf.length } } }); } finally { docx = keep; } };
+  const sendPhoto = async () => { const keep = docx; docx = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(200, 1)]); try { await bot.handle({ update_id: Math.floor(Math.random() * 1e9), message: { message_id: 3, chat: { id: chat, type: 'private' }, from: { id: chat }, photo: [{ file_id: `P-${uniq()}`, file_size: 204, width: 800, height: 600 }] } }); } finally { docx = keep; } };
+  const withAi = async (reply: unknown, fn: () => Promise<void>) => {
+    const keep = { k: process.env.ANTHROPIC_API_KEY, b: process.env.ANTHROPIC_BASE_URL };
+    process.env.ANTHROPIC_API_KEY = 'test-key'; process.env.ANTHROPIC_BASE_URL = `http://127.0.0.1:${tgPort}`; aiReply = reply;
+    try { await fn(); } finally {
+      if (keep.k === undefined) delete process.env.ANTHROPIC_API_KEY; else process.env.ANTHROPIC_API_KEY = keep.k;
+      if (keep.b === undefined) delete process.env.ANTHROPIC_BASE_URL; else process.env.ANTHROPIC_BASE_URL = keep.b;
+    }
+  };
+
+  beforeAll(async () => {
+    const { DocBotService } = await import('../src/memos/doc-bot.service');
+    bot = app.get(DocBotService);
+    await prisma.telegramLink.deleteMany({ where: { userId: mgr.id } });
+    await prisma.telegramLink.create({ data: { telegramUserId: BigInt(chat), chatId: BigInt(chat), userId: mgr.id } });
+  });
+  afterAll(async () => { await prisma.telegramLink.deleteMany({ where: { telegramUserId: BigInt(chat) } }); });
+
+  it('разбор накладной: номер, дата, поставщик (не наш ИНН), договор, сумма; договор с «счёт-фактурой» в условиях — не накладная', async () => {
+    const { parseInvoice, looksLikeInvoice } = await import('../src/payments/invoice');
+    const t = 'СЧЁТ-ФАКТУРА № 48 от 29.12.2026\nк договору № 23/12 от 23.12.2026\nПоставщик: "TEST SUPPLIER" MCHJ\nИНН 300000123\nПокупатель: TEST BUYER MCHJ\nИНН 300000009\n1 Тепловая пушка шт 2 450 000,00 900 000,00\nВсего к оплате: 1 008 000,00';
+    expect(looksLikeInvoice(t)).toBe(true);
+    expect(looksLikeInvoice('ДОГОВОР ПОСТАВКИ № 5\nот 01.12.2026\nОплата в течение 5 дней после получения счёт-фактуры')).toBe(false);
+    expect(parseInvoice(t, '300000009')).toMatchObject({ docNo: '48', date: '2026-12-29', contractNumber: '23/12', contractDate: '2026-12-23', supplierInn: '300000123', amount: '1008000.00', currency: 'UZS' });
+    expect(parseInvoice('YUK XATI № 7\n30.12.2026\nShartnoma № 596 sana 30.12.2026\nSotuvchi: TEST MCHJ STIR 300000124\nJami: 2 000 000.00', null)).toMatchObject({ docNo: '7', date: '2026-12-30', contractNumber: '596', supplierInn: '300000124', amount: '2000000.00' });
+  });
+
+  it('накладная в бот (/nakl): находит договор по номеру, «Товар получен» датой накладной, накладная — в документах договора', async () => {
+    const inn = `3${String(Date.now()).slice(-8)}`, no = `NK-${uniq()}`;
+    const id = await contract(no, '3000000', '0', inn, mgr);
+    await contract(`NK-OTHER-${uniq()}`, '1000000', '0', inn, mgr);
+    calls.length = 0;
+    await say('/nakl');
+    expect(last().body.text).toMatch(/Пришлите накладную/);
+    await sendFile(await docxOf(['НАКЛАДНАЯ № 91 от 28.12.2026', `к договору № ${no} от 19.11.2026`, `Поставщик: TEST ИНН ${inn}`, 'Итого: 3 000 000,00']), 'nakl.docx');
+    expect(last().body.text).toMatch(/🚚 Накладная № 91 от 28\.12\.2026/);
+    expect(last().body.text).toMatch(/Нашёл договор из накладной/);
+    expect(last().body.reply_markup.inline_keyboard[0][0]).toMatchObject({ callback_data: 'nkl:0', text: expect.stringContaining(no) });
+    await press('nkl:0');
+    expect(last().body.text).toMatch(new RegExp(`📦 Товар получен: №${no} .* — 28\\.12\\.2026\\. Накладная № 91 от 28\\.12\\.2026 на 3 000 000 UZS\\. Накладная приложена к договору`));
+    const c = await prisma.contract.findUniqueOrThrow({ where: { id } });
+    expect(c.deliveredAt?.toISOString().slice(0, 10)).toBe('2026-12-28');
+    expect(await prisma.contractDocument.count({ where: { contractId: id, filename: 'nakl.docx' } })).toBe(1);
+    // накладная без команды — по заголовку
+    calls.length = 0;
+    await sendFile(await docxOf(['ТОВАРНО-ТРАНСПОРТНАЯ НАКЛАДНАЯ № 92', '30.12.2026', `Грузоотправитель ИНН ${inn}`]), 'ttn.docx');
+    expect(last().body.text).toMatch(/По какому договору поставка\?/);
+    expect(last().body.text).toMatch(/Дата в накладной не найдена|🚚 Накладная № 92 от 30\.12\.2026/);
+  });
+
+  it('фото: ИИ определяет платёжку и накладную; без ключа — честное объяснение', async () => {
+    const inn = `3${String(Date.now() + 3).slice(-8)}`, no = `PH-${uniq()}`;
+    const id = await contract(no, '2000000', '0', inn, mgr);
+    calls.length = 0;
+    await say('/nakl');
+    await sendPhoto();
+    expect(last().body.text).toMatch(/на сервере не задан ключ ANTHROPIC_API_KEY/);
+    await withAi({ docType: 'invoice', docNo: '5', date: '2026-12-27', amount: '2000000', currency: 'UZS', counterpartyInn: inn, counterpartyName: 'TEST', contractNumber: no, contractDate: null, purpose: null }, async () => {
+      calls.length = 0;
+      await sendPhoto();   // без команды: ИИ сам понял, что это накладная
+      expect(calls.some((c) => c.method === 'claude' && JSON.stringify(c.body).includes('"type":"image"'))).toBe(true);
+      expect(last().body.text).toMatch(/🚚 Накладная № 5 от 27\.12\.2026 \(прочитано с фото\)/);
+      await press('nkl:0');
+    });
+    expect((await prisma.contract.findUniqueOrThrow({ where: { id } })).deliveredAt?.toISOString().slice(0, 10)).toBe('2026-12-27');
+    await withAi({ docType: 'payment_order', docNo: '77', date: '2026-12-30', amount: '500 000,00', currency: 'UZS', counterpartyInn: inn, counterpartyName: 'TEST', contractNumber: null, contractDate: null, purpose: 'оплата' }, async () => {
+      calls.length = 0;
+      await sendPhoto();
+      expect(last().body.text).toMatch(/💳 Платёжное поручение № 77 от 30\.12\.2026 \(прочитано с фото — проверьте сумму\)/);
+      expect(last().body.text).toMatch(/500 000 UZS/);
+    });
+    await say('/cancel');
+  });
+
+  it('на сайте «По накладной»: дата поставки из накладной, файл в документах; накладная другого поставщика — отказ', async () => {
+    const inn = `3${String(Date.now() + 5).slice(-8)}`;
+    const id = await contract(`WEB-NK-${uniq()}`, '1000000', '0', inn, mgr);
+    const r = await post(mgr, `/api/contracts/${id}/delivery/invoice`).attach('file', await docxOf(['СЧЕТ-ФАКТУРА № 12 от 26.12.2026', `Продавец ИНН ${inn}`, 'Всего к оплате 1 000 000,00']), 'sf12.docx');
+    expect(r.status, JSON.stringify(r.body)).toBe(201);
+    expect(r.body).toMatchObject({ date: '2026-12-26', note: 'Накладная № 12 от 26.12.2026 на 1 000 000 UZS', warning: null });
+    expect((await get(mgr, `/api/contracts/${id}`)).body.delivery).toMatchObject({ note: 'Накладная № 12 от 26.12.2026 на 1 000 000 UZS' });
+    expect(await prisma.contractDocument.count({ where: { contractId: id, filename: 'sf12.docx' } })).toBe(1);
+    const bad = await post(mgr, `/api/contracts/${id}/delivery/invoice`).attach('file', await docxOf(['НАКЛАДНАЯ № 13 от 26.12.2026', 'Поставщик ИНН 399999991']), 'n13.docx');
+    expect(bad.status).toBe(400);
+    expect(bad.body.message).toMatch(/Накладная другого поставщика \(ИНН 399999991\)/);
+    expect((await post(viewer, `/api/contracts/${id}/delivery/invoice`).attach('file', Buffer.from('x'), 'a.docx')).status).toBe(403);
+  });
+
+  it('акт сверки в Telegram: /akt поставщик — PDF с итогами; несколько поставщиков — кнопки', async () => {
+    const tag = uniq().toUpperCase(), inn = `3${String(Date.now() + 9).slice(-8)}`;
+    const sup = await post(admin, '/api/suppliers').send({ name: `ООО "AKT ${tag}"`, taxId: inn });
+    const c = await post(mgr, '/api/contracts').send({ supplierId: sup.body.id, number: `AKT-${tag}`, amount: '5000000', currency: 'UZS', openingPaid: '1500000' });
+    expect(c.status, JSON.stringify(c.body)).toBe(201);
+    calls.length = 0;
+    await say(`/akt AKT ${tag}`);
+    const doc = calls.find((x) => x.method === 'sendDocument');
+    expect(doc?.body).toMatchObject({ multipart: true, hasPdf: true });
+    expect(await prisma.auditLog.count({ where: { action: 'export.report', entityId: 'supplier-statement', userId: mgr.id } })).toBeGreaterThan(0);
+    await post(admin, '/api/suppliers').send({ name: `ООО "AKT ${tag} TWO"` }).then((s) => post(mgr, '/api/contracts').send({ supplierId: s.body.id, number: `AKT2-${tag}`, amount: '100', currency: 'UZS', openingPaid: '0' }));
+    calls.length = 0;
+    await say(`/akt AKT ${tag}`);
+    expect(last().body.text).toMatch(/Нашёл несколько поставщиков/);
+    const btn = last().body.reply_markup.inline_keyboard.flat().find((b: any) => b.text.endsWith(`AKT ${tag}"`));
+    calls.length = 0;
+    await press(btn.callback_data);
+    expect(calls.some((x) => x.method === 'sendDocument')).toBe(true);
+    calls.length = 0;
+    await say('/akt');
+    expect(last().body.text).toMatch(/Акт сверки — с кем\?/);
+    await say('NOSUCH-SUPPLIER-XYZ');
+    expect(last().body.text).toMatch(/Поставщик «NOSUCH-SUPPLIER-XYZ» не найден/);
+  });
+
+  it('проекты и заказы: поиск по номеру заказа — договоры, поставщики, закуплено и оплачено; менеджер видит только свои договоры', async () => {
+    const order = `9${String(Date.now()).slice(-7)}`;
+    const mk = async (who: S, name: string, amount: string, paid: string) => {
+      const s = await post(admin, '/api/suppliers').send({ name });
+      const r = await post(who, '/api/contracts').send({ supplierId: s.body.id, number: `PRJ-${uniq()}`, contractDate: '2026-12-01', project: ` ${order} `, amount, currency: 'UZS', openingPaid: paid, goods: 'Кабель' });
+      expect(r.status, JSON.stringify(r.body)).toBe(201);
+      return r.body.id as string;
+    };
+    await mk(mgr, `ООО "PRJ A ${order}"`, '1000000', '400000');
+    await mk(mgr, `ООО "PRJ B ${order}"`, '2000000', '2000000');
+    await mk(admin, `ООО "PRJ C ${order}"`, '500000', '0');
+    const list = (await get(admin, `/api/projects?q=${order}`)).body;
+    expect(list.items[0]).toMatchObject({ name: order, contracts: 3, suppliers: 3, totals: [{ currency: 'UZS', amount: '3500000.00', paid: '2400000.00', debt: '1100000.00', contracts: 3 }] });
+    const d = (await get(admin, `/api/projects/detail?name=${order.toLowerCase()}`)).body;
+    expect(d).toMatchObject({ name: order, contractsCount: 3, totals: [{ paid: '2400000.00' }] });
+    expect(d.suppliers).toHaveLength(3);
+    expect(d.contracts[0]).toMatchObject({ goods: 'Кабель', date: '2026-12-01' });
+    // менеджер — только свои 2 договора
+    const mine = (await get(mgr, `/api/projects/detail?name=${order}`)).body;
+    expect(mine).toMatchObject({ contractsCount: 2, totals: [{ amount: '3000000.00', paid: '2400000.00', debt: '600000.00' }] });
+    expect((await get(mgr, '/api/projects/detail?name=NO-SUCH-PROJECT')).status).toBe(404);
   });
 });

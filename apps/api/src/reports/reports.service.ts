@@ -1,4 +1,6 @@
-import { BadRequestException, Injectable } from '@nestjs/common';
+import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { contractScope, seesAllContracts, type ScopeUser } from '../common/contract-scope';
+import { parse } from '../common/zod';
 import { z } from 'zod';
 import { CURRENCIES, dec, executorKey, money, uniqueExecutors, type CurrencyCode, type Dec, type RateSet, type RatesBook, type WeekBounds } from '@pf/shared';
 import { AnalyticsService, periodFilters, portfolioFilters, todayIso, type Fact } from '../analytics/analytics.service';
@@ -34,6 +36,23 @@ interface Ctx { q: ReportQuery; asOf: string; book: RatesBook; set: RateSet; bou
 @Injectable()
 export class ReportsService {
   constructor(private analytics: AnalyticsService, private prisma: PrismaService) {}
+
+  /**
+   * Акт сверки с контрагентом: смотреть и скачивать может каждый, кто видит контрагента (раздел «Отчёты» не нужен).
+   * Акт — документ для контрагента, поэтому в нём все договоры с ним, а не только видимые сотруднику.
+   */
+  async statementQuery(u: ScopeUser, supplierId: string, raw: Record<string, string | undefined> = {}) {
+    const s = await this.prisma.supplier.findUnique({ where: { id: supplierId }, select: { id: true, _count: { select: { contracts: true } } } });
+    if (!s) throw new NotFoundException('Контрагент не найден');
+    if (!seesAllContracts(u) && s._count.contracts > 0 && !(await this.prisma.contract.count({ where: { AND: [{ supplierId }, contractScope(u)] } })))
+      throw new NotFoundException('Контрагент не найден');
+    const { asOf, status, currency } = parse(reportQuery.pick({ asOf: true, status: true, currency: true }), { asOf: raw.asOf, status: raw.status, currency: raw.currency });
+    return { asOf, status, currency, supplierId };
+  }
+
+  async statement(u: ScopeUser, supplierId: string, raw: Record<string, string | undefined> = {}) {
+    return this.build('supplier-statement', await this.statementQuery(u, supplierId, raw) as never);
+  }
 
   /** Эквивалент в USD, использованный курс и его дата для одной суммы. */
   private usd(ctx: Ctx, cur: CurrencyCode, amount: Dec | string, set = ctx.set) {
