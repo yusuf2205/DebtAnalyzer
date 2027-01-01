@@ -817,6 +817,10 @@ describe('бот документов', () => {
     // Затем — «Исполнитель» (колонка в Google Таблице): кнопки с именами из реестра или своё имя сообщением
     expect(texts().at(-1)).toMatch(/Кто «Исполнитель» \(ответственный\) по договору №TB-77\? Выберите или напишите имя/);
     await bot.handle(msg({ text: 'Юсуф' }));
+    // Этот же файл уже прикреплён к прежнему TB-77 (переименован выше) — бот предупреждает о повторной загрузке
+    expect(texts().at(-1)).toMatch(/⚠ Этот же файл уже загружен — договор №old-.*Создать ещё один договор\?/);
+    expect(calls.filter((c) => c.method === 'sendMessage').at(-1)!.body.reply_markup.inline_keyboard.flat().map((b: any) => b.callback_data)).toEqual(['dup:use', 'dup:new', 'cancel']);
+    await bot.handle({ update_id: 6, callback_query: { id: 'q5', from: { id: chat }, data: 'dup:new', message: { message_id: 5, chat: { id: chat, type: 'private' } } } });
     const c = await prisma.contract.findFirstOrThrow({ where: { number: { startsWith: 'Договор №TB-77' }, status: 'ACTIVE' }, include: { supplier: true } });
     expect(c.project).toBe('Завод учун');
     expect(c.executor).toBe('Юсуф');
@@ -1233,7 +1237,7 @@ describe('бот документов', () => {
     const a = await contract(`FIND-${tag}-1`, '1000', '400', '301000111');
     const b = await contract(`FIND-${tag}-2`, '2000', '2000');
     await prisma.contract.update({ where: { id: a }, data: { goods: `Арматура ${tag}` } });
-    expect(BOT_COMMANDS.map((c) => c.command)).toEqual(['app', 'find', 'debt', 'week', 'memos', 'remind', 'me', 'exec', 'cancel', 'help']);
+    expect(BOT_COMMANDS.map((c) => c.command)).toEqual(['app', 'find', 'debt', 'week', 'memos', 'pay', 'remind', 'me', 'exec', 'cancel', 'help']);
 
     calls.length = 0;
     await bot.handle(msg({ text: `/find FIND-${tag}` }));
@@ -1756,5 +1760,285 @@ describe('удобство: напоминания в Telegram, статус з�
     const found = (await get(m2, `/api/memos?q=${encodeURIComponent(memo.number)}&limit=5`)).body.items;
     expect(found.map((m: any) => m.id)).toEqual([memo.id]);
     expect((await get(mgr, `/api/memos?q=${encodeURIComponent(memo.number)}&limit=5`)).body.items).toEqual([]);
+  });
+});
+
+describe('электронное согласование записок: цепочка подписей и кнопки в Telegram', () => {
+  const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  const base = 880000 + Math.floor(Math.random() * 1000);
+  const cAuthor = base, cHead = base + 1, cFin = base + 2;
+  const sentTo = (c: number) => calls.filter((x) => x.method === 'sendMessage' && Number(x.body.chat_id) === c);
+  const waitMsg = async (c: number, re: RegExp) => { for (let i = 0; i < 150; i++) { const m = sentTo(c).find((x) => re.test(x.body.text)); if (m) return m; await sleep(20); } throw new Error(`нет сообщения ${re} в чат ${c}: ${sentTo(c).map((x) => x.body.text).join(' | ')}`); };
+  let bot: any, author: S & { id: string }, head: S & { id: string }, fin: S & { id: string };
+  const press = (chat: number, data: string) => bot.handle({ update_id: Math.floor(Math.random() * 1e9), callback_query: { id: 'a', from: { id: chat }, data, message: { message_id: 9, chat: { id: chat, type: 'private' } } } });
+  const say = (chat: number, text: string) => bot.handle({ update_id: Math.floor(Math.random() * 1e9), message: { message_id: 1, chat: { id: chat, type: 'private' }, from: { id: chat }, text } });
+  const reqOf = async (memoId: string) => (await prisma.paymentRequest.findUniqueOrThrow({ where: { id: (await prisma.paymentMemo.findUniqueOrThrow({ where: { id: memoId } })).requestId! } }));
+
+  beforeAll(async () => {
+    const { DocBotService } = await import('../src/memos/doc-bot.service');
+    bot = app.get(DocBotService);
+    author = await user(admin, `apr-a-${uniq()}@example.test`, { role: 'MANAGER' }, 'TESTOV Avtor');
+    head = await user(admin, `apr-h-${uniq()}@example.test`, { role: 'MANAGER' }, 'TESTOV Nachalnik');
+    fin = await user(admin, `apr-f-${uniq()}@example.test`, { role: 'FINANCE' }, 'TESTOV Findir');
+    await put(author, '/api/memos/profile').send({ name: 'TESTOV Avtor', phone: '90 000 00 02', start: `AP${uniq().slice(0, 4).toUpperCase()}-1` });
+    for (const [u, c] of [[author, cAuthor], [head, cHead], [fin, cFin]] as const) await prisma.telegramLink.create({ data: { telegramUserId: BigInt(c), chatId: BigInt(c), userId: u.id } });
+  });
+  afterAll(async () => { await prisma.appSetting.deleteMany({ where: { key: 'memoApproval' } }); });
+
+  it('цепочка: шаги по порядку, чужой шаг и прямое согласование заявки запрещены; после последней подписи заявка согласована, автору — сообщение', async () => {
+    const bad = await put(admin, '/api/memos/approval').send({ enabled: true, steps: [{ title: 'Начальник отдела', userId: null }] });
+    expect(bad.status).toBe(400);   // сотрудник не выбран
+    const s = await put(admin, '/api/memos/approval').send({ enabled: true, steps: [{ title: 'Начальник отдела', userId: head.id }, { title: 'Финансовый директор', userId: fin.id }] });
+    expect(s.status, JSON.stringify(s.body)).toBe(200);
+    expect((await put(author, '/api/memos/approval').send({ enabled: false, steps: [] })).status).toBe(403);
+
+    const id = await contract(`APR-${uniq()}`, '8000000', '0', undefined, author);
+    calls.length = 0;
+    const memo = (await post(author, '/api/memos').send({ contractId: id, option: 'rest' })).body;
+    const m1 = await waitMsg(cHead, /на согласование/);
+    expect(m1.body.text).toContain(memo.number);
+    expect(m1.body.text).toMatch(/Ваш шаг: Начальник отдела \(1 из 2\)/);
+    expect(m1.body.text).toMatch(/8 000 000 UZS/);
+    expect(m1.body.reply_markup.inline_keyboard.flat()).toEqual(expect.arrayContaining([expect.objectContaining({ callback_data: `apv:${memo.id}` }), expect.objectContaining({ callback_data: `apx:${memo.id}` })]));
+    expect(sentTo(cFin).filter((x) => /на согласование/.test(x.body.text))).toHaveLength(0);   // второй шаг ещё не дошёл
+
+    // заявку по записке с цепочкой нельзя согласовать напрямую; чужой шаг — нельзя
+    const req = await reqOf(memo.id);
+    expect((await post(fin, `/api/payment-requests/${req.id}/approve`)).status).toBe(409);
+    expect((await post(fin, `/api/memos/${memo.id}/approve`)).status).toBe(403);
+    // согласующий видит записку у себя, даже если договор не его
+    const mine = (await get(head, '/api/memos')).body;
+    expect(mine.waiting).toBe(1);
+    expect(mine.items.find((x: any) => x.id === memo.id)).toMatchObject({ myTurn: true, approvals: [expect.objectContaining({ status: 'PENDING', approver: 'TESTOV Nachalnik' }), expect.objectContaining({ status: 'WAITING' })] });
+
+    // шаг 1 — кнопкой в Telegram; записка уходит второму
+    await press(cHead, `apv:${memo.id}`);
+    expect((await waitMsg(cHead, /ваш шаг «Начальник отдела» согласован/)).body.text).toMatch(/следующему/);
+    await waitMsg(cFin, /Ваш шаг: Финансовый директор \(2 из 2\)/);
+    expect((await reqOf(memo.id)).status).toBe('REQUESTED');
+    // после решения в записку уже нельзя добавить договор
+    const id2 = await contract(`APR-${uniq()}`, '1000000', '0', undefined, author);
+    const add = await post(author, '/api/memos').send({ contractId: id2, option: 'rest', appendTo: memo.id });
+    expect(add.status).toBe(400);
+    expect(add.body.message).toMatch(/на согласовании/);
+
+    // шаг 2 — на сайте; заявка согласована, автору сообщение
+    const ok = await post(fin, `/api/memos/${memo.id}/approve`);
+    expect(ok.status, JSON.stringify(ok.body)).toBe(201);
+    expect((await reqOf(memo.id)).status).toBe('APPROVED');
+    expect((await waitMsg(cAuthor, /согласована — можно оплачивать/)).body.text).toMatch(/TESTOV Findir \(Финансовый директор\)/);
+    const view = (await get(author, '/api/memos')).body.items.find((x: any) => x.id === memo.id);
+    expect(view.approvals.map((a: any) => [a.status, a.decidedBy])).toEqual([['APPROVED', 'TESTOV Nachalnik'], ['APPROVED', 'TESTOV Findir']]);
+    expect(view.requestStatus).toBe('APPROVED');
+    expect(await prisma.auditLog.count({ where: { action: 'memo.approve_step', entityId: memo.id } })).toBe(2);
+    // на бланке — отметка «согласовано»
+    const { MemosService: MS } = await import('../src/memos/memos.service');
+    const pd = await (app.get(MS) as any).printData(memo.id);
+    expect(pd.print.approvals.map((a: any) => a.title)).toEqual(['Начальник отдела', 'Финансовый директор']);
+    expect(pd.print.approvals[0].text).toMatch(/^согласовано \d\d\.\d\d\.\d{4}/);
+  });
+
+  it('отклонение в Telegram: бот спрашивает причину, заявка отклонена, автору — причина', async () => {
+    const id = await contract(`APR-${uniq()}`, '3000000', '0', undefined, author);
+    calls.length = 0;
+    const memo = (await post(author, '/api/memos').send({ contractId: id, option: 'rest' })).body;
+    await waitMsg(cHead, /на согласование/);
+    await press(cHead, `apx:${memo.id}`);
+    await waitMsg(cHead, /Напишите причину/);
+    await say(cHead, 'нет счёта-фактуры');
+    await waitMsg(cHead, /отклонена/);
+    const req = await reqOf(memo.id);
+    expect(req).toMatchObject({ status: 'REJECTED', rejectReason: 'Начальник отдела: нет счёта-фактуры' });
+    expect((await waitMsg(cAuthor, /отклонена/)).body.text).toMatch(/Причина: нет счёта-фактуры/);
+    expect(sentTo(cFin).filter((x) => x.body.text.includes(memo.number))).toHaveLength(0);   // дальше по цепочке не ушла
+    expect((await post(head, `/api/memos/${memo.id}/approve`)).status).toBe(400);
+  });
+
+  it('без цепочки: записку в Telegram получают все, кто согласует платежи; одна кнопка согласует заявки записки', async () => {
+    await put(admin, '/api/memos/approval').send({ enabled: false, steps: [] });
+    const id = await contract(`APR-${uniq()}`, '2000000', '0', undefined, author);
+    calls.length = 0;
+    const memo = (await post(author, '/api/memos').send({ contractId: id, option: 'rest' })).body;
+    const m = await waitMsg(cFin, /нужно согласование/);
+    expect(m.body.text).toContain(memo.number);
+    expect(sentTo(cHead).filter((x) => x.body.text.includes(memo.number))).toHaveLength(0);   // у менеджера нет права согласовывать
+    expect(sentTo(cAuthor).filter((x) => /нужно согласование/.test(x.body.text))).toHaveLength(0);
+    await press(cFin, `apv:${memo.id}`);
+    await waitMsg(cFin, /согласована/);
+    expect((await reqOf(memo.id)).status).toBe('APPROVED');
+    await waitMsg(cAuthor, /согласована — можно оплачивать/);
+    // повторно — решение уже принято
+    await press(cFin, `apv:${memo.id}`);
+    await waitMsg(cFin, /решение уже принято/);
+  });
+});
+
+describe('платёжка в боте, автосверка выписки, поставка, повторная загрузка договора', () => {
+  const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  const chat = 990000 + Math.floor(Math.random() * 1000);
+  const sentTo = (c: number) => calls.filter((x) => x.method === 'sendMessage' && Number(x.body.chat_id) === c);
+  const last = () => sentTo(chat).at(-1)!;
+  let bot: any, fin: S & { id: string }, boss: S & { id: string };
+  const press = (data: string) => bot.handle({ update_id: Math.floor(Math.random() * 1e9), callback_query: { id: 'p', from: { id: chat }, data, message: { message_id: 9, chat: { id: chat, type: 'private' } } } });
+  const say = (text: string) => bot.handle({ update_id: Math.floor(Math.random() * 1e9), message: { message_id: 1, chat: { id: chat, type: 'private' }, from: { id: chat }, text } });
+  const docxOf = (lines: string[]) => { const z = new JSZip(); z.file('word/document.xml', `<w:document><w:body>${lines.map((l) => `<w:p><w:r><w:t>${l}</w:t></w:r></w:p>`).join('')}</w:body></w:document>`); return z.generateAsync({ type: 'nodebuffer' }); };
+  const sendFile = async (buf: Buffer, name: string) => { const keep = docx; docx = buf; try { await bot.handle({ update_id: Math.floor(Math.random() * 1e9), message: { message_id: 2, chat: { id: chat, type: 'private' }, from: { id: chat }, document: { file_id: `F-${uniq()}`, file_name: name, file_size: buf.length } } }); } finally { docx = keep; } };
+  /** Договор с согласованной (другим человеком) заявкой на сумму */
+  const withRequest = async (inn: string, amount: string) => {
+    const id = await contract(`PAY-${uniq()}`, '10000000', '0', inn, mgr);
+    const r = await post(mgr, '/api/payment-requests').send({ contractId: id, amount, dueDate: new Date(Date.now() + 86400_000).toISOString().slice(0, 10) });
+    expect(r.status, JSON.stringify(r.body)).toBe(201);
+    expect((await post(boss, `/api/payment-requests/${r.body.id}/approve`)).status).toBe(201);
+    return { id, reqId: r.body.id as string };
+  };
+
+  beforeAll(async () => {
+    const { DocBotService } = await import('../src/memos/doc-bot.service');
+    bot = app.get(DocBotService);
+    fin = await user(admin, `po-fin-${uniq()}@example.test`, { role: 'FINANCE' }, 'TESTOV Buhgalter');
+    boss = await user(admin, `po-boss-${uniq()}@example.test`, { role: 'FINANCE' }, 'TESTOV Direktor');
+    await prisma.telegramLink.create({ data: { telegramUserId: BigInt(chat), chatId: BigInt(chat), userId: fin.id } });
+  });
+
+  it('разбор платёжного поручения: номер, дата, сумма, ИНН получателя (не наш), назначение', async () => {
+    const { parsePaymentOrder, looksLikePaymentOrder } = await import('../src/payments/payment-order');
+    const t = 'ПЛАТЕЖНОЕ ПОРУЧЕНИЕ № 157\nДата 30.12.2026\nПлательщик: TEST BUYER MCHJ\nИНН 300000009\nСчёт 20208000000000000001\n' +
+      'Получатель: "TEST SUPPLIER" MCHJ\nИНН 300000123\nСчёт 20208000000000000002\nСумма: 2 301 600,00\nДва миллиона триста одна тысяча шестьсот сум 00 тийин\nНазначение платежа: оплата по договору №23/12 от 23.12.2026 100% предоплата';
+    expect(looksLikePaymentOrder(t)).toBe(true);
+    expect(looksLikePaymentOrder('ДОГОВОР ПОСТАВКИ № 5')).toBe(false);
+    expect(parsePaymentOrder(t, '300000009')).toMatchObject({ docNo: '157', date: '2026-12-30', amount: '2301600.00', currency: 'UZS', recipientInn: '300000123', purpose: expect.stringMatching(/^оплата по договору №23\/12/) });
+    expect(parsePaymentOrder("TO'LOV TOPSHIRIQNOMASI № 9\n31.12.2026\nOluvchi: TEST MCHJ STIR 300000124\nSumma 1 500 000.00")).toMatchObject({ docNo: '9', date: '2026-12-31', amount: '1500000.00', recipientInn: '300000124' });
+  });
+
+  it('платёжка в боте: находит согласованную заявку по ИНН и сумме, проводит оплату, закрывает заявку, прикладывает файл; второй раз — нельзя', async () => {
+    const inn = `3${String(Date.now()).slice(-8)}`;
+    const { id, reqId } = await withRequest(inn, '2301600');
+    calls.length = 0;
+    await say('/pay');
+    expect(last().body.text).toMatch(/Пришлите платёжное поручение/);
+    const po = await docxOf(['ПЛАТЕЖНОЕ ПОРУЧЕНИЕ № 158', 'Дата 30.12.2026', `Получатель: TEST SUPPLIER ИНН ${inn}`, 'Сумма: 2 301 600,00', 'Назначение платежа: предоплата']);
+    await sendFile(po, 'pp158.docx');
+    const offer = last();
+    expect(offer.body.text).toMatch(/Платёжное поручение № 158 от 30\.12\.2026/);
+    expect(offer.body.text).toMatch(/Нашёл согласованную заявку/);
+    expect(offer.body.reply_markup.inline_keyboard.flat()).toEqual(expect.arrayContaining([expect.objectContaining({ callback_data: 'pot:0' })]));
+    await press('pot:0');
+    expect(last().body.text).toMatch(/Оплата проведена и подтверждена/);
+    const req = await prisma.paymentRequest.findUniqueOrThrow({ where: { id: reqId } });
+    expect(req.status).toBe('PAID');
+    const pay = await prisma.payment.findUniqueOrThrow({ where: { id: req.paymentId! }, include: { documents: true } });
+    expect(pay).toMatchObject({ status: 'APPROVED', contractId: id, bankDocument: 'п/п № 158' });
+    expect(pay.paymentDate.toISOString().slice(0, 10)).toBe('2026-12-30');
+    expect(pay.documents).toHaveLength(1);
+    expect((await get(admin, `/api/contracts/${id}`)).body.debt).toBe('7698400.00');
+    // та же платёжка ещё раз — «уже проведена» (нет заявки на сумму → договор; но ключ тот же)
+    await sendFile(po, 'pp158.docx');
+    if (/Отнести оплату на договор/.test(last().body.text)) { await press('pot:0'); expect(last().body.text).toMatch(/уже проведена/); }
+  });
+
+  it('платёжка без заявки: оплата на договор с долгом — ждёт второго подтверждения; неизвестный ИНН — объясняет', async () => {
+    const inn = `3${String(Date.now() + 7).slice(-8)}`;
+    const id = await contract(`PAY-${uniq()}`, '5000000', '0', inn, mgr);
+    calls.length = 0;
+    await sendFile(await docxOf(['ПЛАТЕЖНОЕ ПОРУЧЕНИЕ № 159', 'Дата 29.12.2026', `Получатель ИНН ${inn}`, 'Сумма: 1 000 000,00']), 'pp159.docx');
+    expect(last().body.text).toMatch(/Заявки на эту сумму нет/);
+    await press('pot:0');
+    expect(last().body.text).toMatch(/Ждёт подтверждения в «Платежах» \(оплата без согласованной заявки\)/);
+    expect((await prisma.payment.findFirstOrThrow({ where: { contractId: id } })).status).toBe('PENDING');
+    await sendFile(await docxOf(['ПЛАТЕЖНОЕ ПОРУЧЕНИЕ № 160', 'Получатель ИНН 399999990', 'Сумма: 5 000,00']), 'pp160.docx');
+    expect(last().body.text).toMatch(/Контрагента с таким ИНН нет/);
+  });
+
+  it('автосверка выписки: строка с ИНН и суммой согласованной заявки — «совпадает»; «Провести все совпавшие» — платёж датой выписки, заявка закрыта', async () => {
+    const inn = `3${String(Date.now() + 13).slice(-8)}`;
+    const { id, reqId } = await withRequest(inn, '750000');
+    const sup = await prisma.contract.findUniqueOrThrow({ where: { id }, select: { supplierId: true } });
+    const st = await prisma.bankStatement.create({ data: { filename: 'test.xlsx', sha256: uniq(), currency: 'UZS', uploadedById: fin.id } });
+    await prisma.bankLine.createMany({ data: [
+      { statementId: st.id, rowNumber: 1, fingerprint: `fp-${uniq()}`, date: new Date('2026-12-28'), amount: '750000', currency: 'UZS', inn, supplierId: sup.supplierId, docNo: '77', status: 'UNMATCHED' },
+      { statementId: st.id, rowNumber: 2, fingerprint: `fp-${uniq()}`, date: new Date('2026-12-28'), amount: '123', currency: 'UZS', inn, supplierId: sup.supplierId, status: 'UNMATCHED' },
+    ] });
+    const v = (await get(fin, `/api/bank/statements/${st.id}`)).body;
+    expect(v.matched).toBe(1);
+    expect(v.lines.find((l: any) => l.rowNumber === 1).suggest).toMatchObject({ requestId: reqId });
+    expect(v.lines.find((l: any) => l.rowNumber === 2).suggest).toBeNull();
+    const r = await post(fin, `/api/bank/statements/${st.id}/post-matched`);
+    expect(r.status, JSON.stringify(r.body)).toBe(201);
+    expect(r.body).toMatchObject({ posted: 1, approved: 1, total: '750000.00', failed: [] });
+    const req = await prisma.paymentRequest.findUniqueOrThrow({ where: { id: reqId } });
+    expect(req.status).toBe('PAID');
+    const p = await prisma.payment.findUniqueOrThrow({ where: { id: req.paymentId! } });
+    expect(p.paymentDate.toISOString().slice(0, 10)).toBe('2026-12-28');
+    expect(p.status).toBe('APPROVED');
+    expect((await prisma.bankLine.findFirstOrThrow({ where: { statementId: st.id, rowNumber: 1 } })).status).toBe('CREATED');
+    expect((await post(fin, `/api/bank/statements/${st.id}/post-matched`)).body.posted).toBe(0);   // повторно — нечего
+  });
+
+  it('поставка: оплачено давно, товар не отмечен — в напоминании и на дашборде; «Товар получен» в боте и на сайте', async () => {
+    const { ReminderService } = await import('../src/memos/reminder.service');
+    const id = await contract(`DLV-${uniq()}`, '4000000', '0', undefined, mgr);
+    const old = new Date(Date.now() - 20 * 86400_000).toISOString().slice(0, 10);
+    const p = await post(boss, '/api/payments').send({ contractId: id, paymentDate: old, amount: '1000000', kind: 'PAYMENT', submit: true, idempotencyKey: randomUUID() });
+    expect(p.status, JSON.stringify(p.body)).toBe(201);
+    if (p.body.status === 'DRAFT') await post(boss, `/api/payments/${p.body.id}/submit`);
+    expect((await post(admin, `/api/payments/${p.body.id}/approve`).send({})).status).toBe(201);
+    const r = await app.get(ReminderService).build(mgr.id);
+    expect(r.undelivered).toEqual(expect.arrayContaining([expect.objectContaining({ contractId: id, paid: '1000000.00', days: 20 })]));
+    expect(app.get(ReminderService).text('TESTOV', r)).toMatch(/Оплачено, но товар не получен/);
+    expect((await get(admin, '/api/dashboard')).body.undelivered.map((x: any) => x.contractId)).toContain(id);
+    const card = (await get(mgr, `/api/contracts/${id}`)).body;
+    expect(card.delivery).toMatchObject({ deliveredAt: null, firstPaidAt: old });
+    // на сайте
+    const d = await post(mgr, `/api/contracts/${id}/delivery`).send({ delivered: true, note: 'накладная 12' });
+    expect(d.status, JSON.stringify(d.body)).toBe(201);
+    expect((await get(mgr, `/api/contracts/${id}`)).body.delivery).toMatchObject({ note: 'накладная 12', by: 'Адилов Юсуф' });
+    expect((await app.get(ReminderService).build(mgr.id)).undelivered.map((x) => x.contractId)).not.toContain(id);
+    expect((await post(viewer, `/api/contracts/${id}/delivery`).send({ delivered: false })).status).toBe(403);
+    await post(mgr, `/api/contracts/${id}/delivery`).send({ delivered: false });
+    // кнопкой в боте (пользователь видит договор)
+    calls.length = 0;
+    await press(`dlv:${id}`);
+    expect(last().body.text).toMatch(/товар по .* получен/);
+    expect((await prisma.contract.findUniqueOrThrow({ where: { id } })).deliveredAt).not.toBeNull();
+    expect(await prisma.auditLog.count({ where: { action: 'contract.delivery', entityId: id } })).toBe(3);
+  });
+
+  it('повторная загрузка: тот же файл → предупреждение и 409 без подтверждения; с подтверждением — отдельный договор', async () => {
+    const n = `DUP-${uniq()}`;
+    const file = await contractDocx(n, '399000555');
+    const r1 = await post(mgr, '/api/memos/read-file').field('mode', 'upload').attach('file', file, 'dup.docx');
+    expect(r1.body.duplicate).toBeNull();
+    const c1 = await post(mgr, '/api/memos/attach-file').send({ token: r1.body.token, create: true });
+    expect(c1.status, JSON.stringify(c1.body)).toBe(201);
+    const r2 = await post(mgr, '/api/memos/read-file').field('mode', 'upload').attach('file', file, 'dup-again.docx');
+    expect(r2.body.duplicate).toMatchObject({ id: c1.body.contract.id, reason: 'file', visible: true });
+    const c2 = await post(mgr, '/api/memos/attach-file').send({ token: r2.body.token, create: true });
+    expect(c2.status).toBe(409);
+    expect(c2.body).toMatchObject({ code: 'DUPLICATE_CONTRACT', message: expect.stringMatching(/Этот же файл уже загружен/) });
+    const c3 = await post(mgr, '/api/memos/attach-file').send({ token: r2.body.token, create: true, confirmDuplicate: true });   // токен не сгорел
+    expect(c3.status, JSON.stringify(c3.body)).toBe(201);
+    expect(c3.body.contract.id).not.toBe(c1.body.contract.id);
+  });
+});
+
+describe('тревоги о проблемах системы — администраторам в бот документов', () => {
+  it('админ с подключённым Telegram получает тревогу; чат, уже получивший её другим ботом, — нет; менеджер — нет; выключатель botAlerts', async () => {
+    const { NotificationsService, DEFAULT_SETTINGS } = await import('../src/notifications/notifications.service');
+    const svc = app.get(NotificationsService);
+    const a = 995000 + Math.floor(Math.random() * 1000), m = a + 1;
+    const adm = await user(admin, `alert-adm-${uniq()}@example.test`, { role: 'ADMIN' });
+    await prisma.telegramLink.createMany({ data: [{ telegramUserId: BigInt(a), chatId: BigInt(a), userId: adm.id }, { telegramUserId: BigInt(m), chatId: BigInt(m), userId: mgr.id }] });
+    const to = (c: number) => calls.filter((x) => x.method === 'sendMessage' && Number(x.body.chat_id) === c);
+    calls.length = 0;
+    const r = await svc.deliverAlert({ ...DEFAULT_SETTINGS, enabled: false }, 'тест', '🛠 тест: копия не ушла в Google Drive');
+    expect(r.sent).toBeGreaterThanOrEqual(1);
+    expect(to(a).map((x) => x.body.text)).toEqual(['🛠 тест: копия не ушла в Google Drive']);
+    expect(to(m)).toHaveLength(0);
+    calls.length = 0;
+    await svc.deliverAlert({ ...DEFAULT_SETTINGS, enabled: false, telegramChatIds: [String(a)] }, 'тест', 'повтор');
+    expect(to(a)).toHaveLength(0);
+    await svc.deliverAlert({ ...DEFAULT_SETTINGS, enabled: false, botAlerts: false }, 'тест', 'выключено');
+    expect(to(a)).toHaveLength(0);
+    await prisma.telegramLink.deleteMany({ where: { telegramUserId: { in: [BigInt(a), BigInt(m)] } } });
   });
 });

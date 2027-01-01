@@ -105,6 +105,13 @@ export class SystemController {
     add('fx', 'Курсы валют', rates ? 'ok' : 'warn', rates ? `подтверждённых курсов: ${rates}` : 'нет подтверждённых курсов — итоги в USD неполные');
     add('google', 'Google Sheets', googleErr ? 'warn' : 'ok', googleErr ? `источников с ошибкой синхронизации: ${googleErr}` : 'ошибок синхронизации нет');
     const snapAge = snap ? (Date.now() - snap.date.getTime()) / (24 * HOUR) : null;
+    // Курсы ЦБ загружаются каждую ночь: если давно не приходили — загрузка сломалась
+    const lastCbu = await this.prisma.fxRate.findFirst({ where: { source: { contains: 'CBU', mode: 'insensitive' } }, orderBy: { effectiveDate: 'desc' }, select: { effectiveDate: true } });
+    const cbuDays = lastCbu?.effectiveDate ? (Date.now() - lastCbu.effectiveDate.getTime()) / (24 * HOUR) : null;
+    if (cbuDays !== null && cbuDays > 3) add('fx-fresh', 'Загрузка курсов ЦБ', 'warn', `курсы ЦБ не загружались ${Math.floor(cbuDays)} дн. — проверьте «Курсы валют»`);
+    // Файлы договоров, которые не удалось отправить копией в Google Drive
+    const docErr = await this.prisma.contractDocument.findMany({ where: { deletedAt: null, driveFileId: null, driveError: { not: null } }, select: { driveError: true }, take: 50 });
+    if (docErr.length) add('drive-docs', 'Файлы договоров в Google Drive', 'warn', `не отправлено файлов: ${docErr.length}${docErr.length >= 50 ? '+' : ''} (${docErr[0]!.driveError!.slice(0, 120)})`);
     add('snapshot', 'Снимки задолженности', snapAge === null ? 'warn' : snapAge > 2 ? 'warn' : 'ok', snap ? `последний снимок: ${snap.date.toISOString().slice(0, 10)}` : 'снимков ещё нет (создаётся при открытии дашборда)');
 
     // Обновление из GitHub (если настроено на NAS)

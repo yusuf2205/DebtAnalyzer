@@ -47,6 +47,8 @@ import { DocBotService } from './memos/doc-bot.service';
 import { ContractCommentsController } from './contracts/comments.controller';
 import { ReminderService } from './memos/reminder.service';
 import { MemoNotifyService } from './memos/memo-notify.service';
+import { MemoApprovalService } from './memos/memo-approval.service';
+import { PayMatchService } from './payments/pay-match.service';
 import { MemosController } from './memos/memos.controller';
 import { TgAppController } from './memos/tg-app.controller';
 import { MemosService } from './memos/memos.service';
@@ -55,6 +57,6 @@ import { AccessService } from './memos/access.service';
 @Module({
   imports: [ThrottlerModule.forRoot([{ ttl: 60_000, limit: 300 }]), PrismaModule, AuditModule, AuthModule],
   controllers: [HealthController, UsersController, RolesController, ImportsController, FxController, SuppliersController, ContractsController, ContractCommentsController, GoogleController, PaymentsController, ReconciliationController, CalendarController, DashboardController, ReportsController, SystemController, NotificationsController, SheetSyncController, DataQualityController, PeriodController, RequestsController, BankController, MemosController, TgAppController],
-  providers: [MemosService, ReminderService, MemoNotifyService, AmendmentsService, AccessService, DocBotService, PeriodService, BankService, DriveBackupService, DriveDocsService, OpsService, DataQualityService, SheetActionsService, SheetPushService, LiveSyncService, CbuService, ImportsService, AnalyticsService, DigestService, NotificationsService, ReportsService, GoogleClient, GoogleSyncService, { provide: APP_GUARD, useClass: ThrottlerGuard }, { provide: APP_INTERCEPTOR, useClass: PushKickInterceptor }],
+  providers: [MemosService, ReminderService, MemoNotifyService, MemoApprovalService, PayMatchService, AmendmentsService, AccessService, DocBotService, PeriodService, BankService, DriveBackupService, DriveDocsService, OpsService, DataQualityService, SheetActionsService, SheetPushService, LiveSyncService, CbuService, ImportsService, AnalyticsService, DigestService, NotificationsService, ReportsService, GoogleClient, GoogleSyncService, { provide: APP_GUARD, useClass: ThrottlerGuard }, { provide: APP_INTERCEPTOR, useClass: PushKickInterceptor }],
 })
 export class AppModule {}

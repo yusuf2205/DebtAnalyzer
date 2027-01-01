@@ -168,9 +168,9 @@ services:
       - -c
       - |
         while true; do
-          sh /backup.sh || echo "BACKUP FAILED" >&2
+          sh /scripts/backup.sh || echo "BACKUP FAILED" >&2
           if [ ! -f /backups/last-restore-test.json ] || [ -n "$$(find /backups/last-restore-test.json -mtime +6 2>/dev/null)" ]; then
-            sh /restore-test.sh || true
+            sh /scripts/restore-test.sh || true
           fi
           sleep 86400
         done
@@ -181,6 +181,9 @@ services:
       PGPASSWORD: ${POSTGRES_PASSWORD}
       KEEP_DAYS: ${BACKUP_KEEP_DAYS:-30}
     volumes:
+      # каталог целиком: обновлённые скрипты сразу видны работающему контейнеру (файл, смонтированный по одному,
+      # после замены при обновлении остаётся старым до пересоздания контейнера — так копии создавались со старыми правами)
+      - ./deploy:/scripts:ro
       - ./deploy/backup.sh:/backup.sh:ro
       - ./deploy/restore-test.sh:/restore-test.sh:ro
       - uploads:/uploads:ro

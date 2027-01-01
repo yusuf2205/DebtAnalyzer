@@ -297,6 +297,7 @@ function AttentionPanel({ d }: any) {
       <div className="space-y-3">
         <div><h3 className="text-sm font-semibold b-err">Просрочено{d.overdue.items.length > 5 ? ` (показаны 5 из ${d.overdue.items.length})` : ''}</h3>{dashList(d.overdue.items, 'Просроченных обязательств нет')}</div>
         {d.overpaid.items.length > 0 && <div><h3 className="text-sm font-semibold b-info">Переплаты</h3>{dashList(d.overpaid.items, '')}</div>}
+        {d.undelivered?.length > 0 && <div><h3 className="text-sm font-semibold b-warn">📦 Оплачено, товар не получен{d.undelivered.length > 5 ? ` (показаны 5 из ${d.undelivered.length})` : ''}</h3>{dashList(d.undelivered, '', (x) => `оплачено · ${x.days} дн. без поставки`)}</div>}
         <p className="text-xs"><Link className="underline" href="/reports">Отчёты →</Link></p>
       </div>
     </Panel>

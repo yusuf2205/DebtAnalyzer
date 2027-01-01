@@ -24,7 +24,7 @@ type Done = { id: string; number: string | null; supplier: string; created: bool
 type Candidate = { id: string; number: string | null; supplier: string; currency: string; amount: string; sure?: boolean };
 type Read = {
   extracted: Extracted; method: 'ai' | 'text' | 'none'; warning: string | null; token: string | null; candidates: Candidate[];
-  takenByOther?: boolean; contract: { id: string; number: string | null; supplier: string } | null; mismatch: string[];
+  takenByOther?: boolean; duplicate?: { id: string; number: string | null; supplier: string; reason: 'file' | 'number'; visible: boolean } | null; contract: { id: string; number: string | null; supplier: string } | null; mismatch: string[];
   executor?: { current: string | null; choices: string[] };
 };
 type Fields = { contractNumber: string; contractDate: string; specNo: string; specDate: string; supplierName: string; supplierInn: string; amount: string; currency: string; orderNo: string; goods: string; executor: string };
@@ -63,7 +63,7 @@ export default function UploadPage() {
   };
   const addFiles = async (files: FileList | File[]) => { for (const f of Array.from(files)) await readOne(f); };   // по очереди — как в боте
 
-  const save = async (it: Item, body: { create: true } | { contractId: string; amendment?: AmendBody }) => {
+  const save = async (it: Item, body: { create: true; confirmDuplicate?: boolean } | { contractId: string; amendment?: AmendBody }) => {
     patch(it.key, { state: 'saving', error: undefined });
     const f = it.f!;
     try {
@@ -79,6 +79,11 @@ export default function UploadPage() {
     } catch (e) {
       // соглашение уменьшает сумму ниже оплаченного — спрашиваем и повторяем с подтверждением
       const msg = (e as Error).message;
+      // повторная загрузка того же договора — спрашиваем и создаём отдельный, только если пользователь подтвердил
+      if ('create' in body && !body.confirmDuplicate && (e as { code?: string }).code === 'DUPLICATE_CONTRACT') {
+        if (await confirmDialog(msg)) return save(it, { ...body, confirmDuplicate: true });
+        patch(it.key, { state: 'ready', error: 'Не создан: такой договор уже есть' }); return;
+      }
       if ('amendment' in body && body.amendment && !body.amendment.confirmOverpaid && /переплата/.test(msg) && await confirmDialog(msg)) return save(it, { ...body, amendment: { ...body.amendment, confirmOverpaid: true } });
       // файл в системе ждёт 30 минут; если он устарел — загрузите заново
       patch(it.key, { state: 'ready', error: (e as Error).message });
@@ -107,7 +112,7 @@ export default function UploadPage() {
   );
 }
 
-function UploadCard({ it, canCreate, onChange, onSave, onRemove }: { it: Item; canCreate: boolean; onChange: (f: Fields) => void; onSave: (b: { create: true } | { contractId: string; amendment?: AmendBody }) => void; onRemove: () => void }) {
+function UploadCard({ it, canCreate, onChange, onSave, onRemove }: { it: Item; canCreate: boolean; onChange: (f: Fields) => void; onSave: (b: { create: true; confirmDuplicate?: boolean } | { contractId: string; amendment?: AmendBody }) => void; onRemove: () => void }) {
   const r = it.read, f = it.f;
   const set = (k: keyof Fields) => (e: { target: { value: string } }) => onChange({ ...f!, [k]: e.target.value });
   const busy = it.state === 'saving';
@@ -147,6 +152,7 @@ function UploadCard({ it, canCreate, onChange, onSave, onRemove }: { it: Item; c
             <button key={c.id} className="btn w-full justify-between" disabled={busy} onClick={() => onSave({ contractId: c.id })}>
               <span className="text-left">📎 Прикрепить к №{c.number ?? '—'} · {c.supplier}</span><span className="tabular-nums">{money(c.amount, c.currency)}</span></button>))}
         </div>)}
+      {r.duplicate?.reason === 'file' && <p className="b-warn">⚠ Этот же файл уже загружен{r.duplicate.visible ? <> к договору <Link className="underline" href={`/contracts/${r.duplicate.id}`}>{r.duplicate.number ?? 'договор'}</Link> ({r.duplicate.supplier})</> : ' к договору другого сотрудника'}. Повторно создавать договор не нужно.</p>}
       {r.takenByOther && <p className="b-warn">Договор{f.contractNumber ? ` №${f.contractNumber}` : ''} уже есть в реестре и закреплён за другим сотрудником. Обратитесь к администратору — он может назначить договор вам.</p>}
 
       <fieldset className="space-y-2" disabled={busy}>
@@ -170,7 +176,7 @@ function UploadCard({ it, canCreate, onChange, onSave, onRemove }: { it: Item; c
       </fieldset>
       <div className="flex gap-2 items-center flex-wrap">
         {canCreate && !r.takenByOther && <button className={sure.length ? 'btn' : 'btn btn-primary'} disabled={busy || miss.length > 0}
-          onClick={async () => { if (sure.length && !await confirmDialog('Такой договор уже есть в реестре. Всё равно создать ещё один, отдельный?')) return; onSave({ create: true }); }}>{busy ? 'Сохраняю…' : sure.length ? 'Создать отдельный договор' : '➕ Создать договор'}</button>}
+          onClick={async () => { if (sure.length && !await confirmDialog('Такой договор уже есть в реестре. Всё равно создать ещё один, отдельный?')) return; onSave({ create: true, ...(sure.length ? { confirmDuplicate: true } : {}) }); }}>{busy ? 'Сохраняю…' : sure.length ? 'Создать отдельный договор' : '➕ Создать договор'}</button>}
         {canCreate && !r.takenByOther && miss.length > 0 && <span className="b-warn text-sm">Заполните: {miss.join(', ')}</span>}
         {!canCreate && <span className="muted text-sm">Создавать договоры может сотрудник с правом «Изменение договоров».</span>}
       </div>

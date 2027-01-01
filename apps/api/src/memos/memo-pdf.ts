@@ -23,6 +23,8 @@ export interface MemoPrint {
   /** Сумма прописью (по валютам) */
   words: string[];
   cancelled?: boolean;
+  /** Электронное согласование: по должности — «согласовано 31.12.2026 14:05» (печатается на линии подписи) */
+  approvals?: { title: string; text: string; rejected?: boolean }[];
 }
 
 const COLS = [
@@ -170,6 +172,11 @@ function layout(doc: PDFKit.PDFDocument, m: MemoPrint, t: MemoTemplate) {
         if (draw) {
           doc.font('B').fontSize(8.5).text(s.title, X + 20, y, { width: CW * 0.45, lineBreak: false });
           doc.moveTo(X + CW * 0.52, y + 9).lineTo(X + CW * 0.72, y + 9).lineWidth(0.4).stroke();
+          const a = m.approvals?.find((x) => x.title === s.title);
+          if (a) {
+            doc.save().fillColor(a.rejected ? '#b3261e' : '#1e6b2e').font('I').fontSize(6.5).text(a.text, X + CW * 0.52, y + 1, { width: CW * 0.2, align: 'center', lineBreak: false }).restore();
+            doc.font('B').fontSize(8.5);
+          }
           doc.font('B').text(s.name, X + CW * 0.75, y, { width: CW * 0.25 - 20, align: 'left', lineBreak: false });
         }
         y += 15;

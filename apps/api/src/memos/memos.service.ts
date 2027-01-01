@@ -117,6 +117,8 @@ export class MemosService {
     this.pending.set(token, { ...p, at: now });
     return token;
   }
+  /** Вернуть взятый файл в ожидание под тем же токеном (операция не состоялась — пользователь повторит). */
+  restashFile(token: string, p: PendingFile) { this.pending.set(token, { ...p, at: Date.now() }); }
   takeFile(token: string, userId: string) {
     const p = this.pending.get(token);
     if (!p || p.userId !== userId || Date.now() - p.at > PENDING_TTL_MS) throw new BadRequestException('Файл устарел — загрузите договор ещё раз');
@@ -384,6 +386,23 @@ export class MemosService {
   }
 
   /** Находит или создаёт поставщика (по ИНН, затем по названию) и создаёт договор из данных файла. */
+  /**
+   * Не дубль ли это: тот же файл уже прикреплён к договору, или в реестре есть договор с тем же номером у того же
+   * поставщика (уверенное совпадение). Возвращает найденный договор и причину; visible — виден ли он пользователю.
+   */
+  async findDuplicate(ex: Extracted, sha256: string | null | undefined, u: ScopeUser): Promise<{ id: string; number: string | null; supplier: string; reason: 'file' | 'number'; visible: boolean } | null> {
+    if (sha256) {
+      const d = await this.prisma.contractDocument.findFirst({ where: { sha256, deletedAt: null, contract: { status: 'ACTIVE' } }, include: { contract: { select: { id: true, number: true, supplier: { select: { name: true } } } } } });
+      if (d) {
+        const visible = !!(await this.prisma.contract.findFirst({ where: { AND: [{ id: d.contract.id }, contractScope(u)] }, select: { id: true } }));
+        return { id: d.contract.id, number: d.contract.number, supplier: d.contract.supplier.name, reason: 'file', visible };
+      }
+    }
+    const m = await this.matchFileFor({ number: ex.contractNumber, inn: ex.supplierInn, inns: ex.supplierInns, supplierName: ex.supplierName, specNo: ex.specNo, specDate: ex.specDate, date: ex.contractDate }, u);
+    const hit = m.hits.find((h) => h.sure);
+    return hit ? { id: hit.id, number: hit.number, supplier: hit.supplier.name, reason: 'number', visible: true } : null;
+  }
+
   async createContractFromExtract(ex: Extracted, userId: string, userEmail: string, supplierId?: string | null, executor?: string | null) {
     if (!ex.contractNumber || !ex.supplierName || !ex.amount || !ex.currency) throw new BadRequestException('Не хватает данных: нужны номер, поставщик, сумма и валюта договора');
     const amount = money(ex.amount);
@@ -477,6 +496,7 @@ export class MemosService {
         if (1 + parent.lines.length >= MEMO_MAX_LINES) throw new BadRequestException(`В записке ${parent.number} уже ${MEMO_MAX_LINES} договоров — начните новую`);
         const reqIds = [parent.requestId, ...parent.lines.map((l) => l.requestId)].filter(Boolean) as string[];
         if (await tx.paymentRequest.count({ where: { id: { in: reqIds }, status: 'PAID' } })) throw new BadRequestException(`По записке ${parent.number} уже есть оплата — добавьте договор в новую записку`);
+        if (await tx.memoApproval.count({ where: { memoId: parent.id, status: { in: ['APPROVED', 'REJECTED'] } } })) throw new BadRequestException(`Записка ${parent.number} уже на согласовании — добавьте договор в новую записку`);
       }
       const u = await tx.user.findUnique({ where: { id: p.userId }, select: { memoName: true, workPhone: true, memoPrefix: true, memoNextSeq: true } });
       if (!u?.memoName || !u.workPhone || !u.memoNextSeq) throw new BadRequestException({ message: 'Сначала укажите ФИО, рабочий телефон и номер, с которого продолжить записки', code: 'MEMO_PROFILE_REQUIRED' });
@@ -602,6 +622,10 @@ export class MemosService {
       responsible: m.responsible, cancelled: m.status === 'CANCELLED',
       totals: rows.length > 1 ? totals.map(([cur, sum]) => `Итого${mixed ? ` в ${CUR_SHORT[cur] ?? cur}` : ''}: ${fmtAmount(sum.toString())} ${CUR_SHORT[cur] ?? cur}`) : [],
       words: totals.map(([cur, sum]) => amountInWords(sum.toString(), cur)),
+      approvals: (await this.prisma.memoApproval.findMany({ where: { memoId, status: { in: ['APPROVED', 'REJECTED'] } } })).map((a) => ({
+        title: a.title, rejected: a.status === 'REJECTED',
+        text: `${a.status === 'APPROVED' ? 'согласовано' : 'отклонено'} ${a.decidedAt ? new Intl.DateTimeFormat('ru-RU', { timeZone: process.env.APP_TZ || 'Asia/Tashkent', day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }).format(a.decidedAt).replace(',', '') : ''}`,
+      })),
     };
     return { print, number: m.number };
   }

@@ -11,9 +11,10 @@ type St = { id: string; filename: string; accountNo: string | null; currency: st
 type Line = {
   id: string; rowNumber: number; date: string; amount: string; currency: string; counterparty: string | null; inn: string | null; purpose: string | null; docNo: string | null;
   status: string; matchKind: string | null; paymentId: string | null; note: string | null; supplier: { id: string; name: string } | null; contract: { id: string; number: string | null; supplier: { name: string } } | null;
+  suggest: { requestId: string; contractNo: string | null } | null;
 };
 type Detail = {
-  statement: Omit<St, 'counts'>; labels: Record<string, string>; totals: Record<string, { count: number; amount: string }>; lines: Line[];
+  statement: Omit<St, 'counts'>; labels: Record<string, string>; totals: Record<string, { count: number; amount: string }>; lines: Line[]; matched: number;
   missing: { payments: { id: string; date: string; amount: string; currency: string; contract: { id: string; number: string | null }; supplier: string }[]; sheet: { id: string; at: string; delta: string; currency: string; contractId: string | null; contractNo: string | null; supplier: string | null }[] };
 };
 const TONE: Record<string, string> = { MATCHED: 'b-ok', CREATED: 'b-ok', UNMATCHED: 'b-err', IGNORED: '', DUPLICATE: '' };
@@ -44,6 +45,7 @@ function LineRow({ l, onDone }: { l: Line; onDone: () => void }) {
         {l.matchKind && <span className="muted">({KIND[l.matchKind] ?? l.matchKind})</span>}
         {l.paymentId && <Link className="underline" href={`/payments?q=&contractId=${l.contract?.id ?? ''}`}>платёж</Link>}
         {l.note && <span className="muted">{l.note}</span>}
+        {l.suggest && <span className="badge b-ok" title="Согласованная заявка на ту же сумму у этого поставщика">⚡ совпадает с заявкой по договору {l.suggest.contractNo ?? ''}</span>}
       </div>
       {edit && (
         <div className="flex gap-2 flex-wrap mt-1 items-center">
@@ -70,6 +72,9 @@ function LineRow({ l, onDone }: { l: Line; onDone: () => void }) {
 function Statement({ id, onChanged }: { id: string; onChanged: () => void }) {
   const [x, setX] = useState<Detail | null>(null);
   const [filter, setFilter] = useState('UNMATCHED');
+  const [posting, setPosting] = useState(false);
+  const [note, setNote] = useState('');
+  const { can } = useSession();
   const load = useCallback(() => api<Detail>('GET', `/bank/statements/${id}`).then(setX), [id]);
   useEffect(() => { load(); }, [load]);
   useLiveRefresh(load);
@@ -82,6 +87,17 @@ function Statement({ id, onChanged }: { id: string; onChanged: () => void }) {
         <button className={`chip ${!filter ? 'chip-on' : ''}`} aria-pressed={!filter} onClick={() => setFilter('')}>Все ({x.lines.length})</button>
         {Object.entries(x.totals).filter(([, t]) => t.count).map(([k, t]) => <button key={k} className={`chip ${filter === k ? 'chip-on' : ''}`} aria-pressed={filter === k} onClick={() => setFilter(k)}>{x.labels[k]}: {t.count} · {money(t.amount)}</button>)}
       </div>
+      {x.matched > 0 && can('payments.create') && (
+        <div className="panel p-3 flex gap-3 items-center flex-wrap" style={{ borderColor: 'var(--paid)' }}>
+          <span>⚡ Совпали с согласованными заявками: <b>{x.matched}</b> — ИНН поставщика и сумма те же.</span>
+          <button className="btn btn-primary" disabled={posting} onClick={async () => {
+            if (!await confirmDialog(`Провести ${x.matched} совпавших списаний? По каждому создастся платёж датой выписки, заявка закроется. Кто может подтверждать платежи — платёж подтвердится сразу.`)) return;
+            setPosting(true);
+            try { const r = await api<{ posted: number; approved: number; pending: number; total: string; failed: string[] }>('POST', `/bank/statements/${id}/post-matched`); setNote(`Проведено: ${r.posted} на ${money(r.total)} (подтверждено ${r.approved}${r.pending ? `, ждут подтверждения ${r.pending}` : ''})${r.failed.length ? `. Не удалось: ${r.failed.join('; ')}` : ''}`); done(); }
+            catch (e) { setNote((e as Error).message); } finally { setPosting(false); }
+          }}>Провести все совпавшие</button>
+        </div>)}
+      {note && <p role="status" className="text-sm">{note}</p>}
       {shown.length === 0 ? <p className="muted text-sm">{filter === 'UNMATCHED' ? 'Все списания выписки найдены в учёте.' : 'Нет строк.'}</p> : <ul>{shown.map((l) => <LineRow key={l.id} l={l} onDone={done} />)}</ul>}
       {(x.missing.payments.length > 0 || x.missing.sheet.length > 0) && (
         <section className="space-y-1">

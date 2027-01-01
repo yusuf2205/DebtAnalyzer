@@ -6,6 +6,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { SystemController } from '../system/system.controller';
 import { emailConfigured, sendEmail, sendTelegram, telegramConfigured } from './channels';
 import { DEFAULT_INCLUDE, DigestService } from './digest.service';
+import { DocBotService } from '../memos/doc-bot.service';
 
 const KEY = 'notifications', STATE_KEY = 'notificationsState';
 
@@ -21,9 +22,10 @@ export const settingsSchema = z.object({
   alerts: z.boolean(), // немедленные уведомления о проблемах системы (воркер, копии, диск)
   sheetAlerts: z.boolean().default(true), // сразу сообщать об изменениях денег, пришедших из Google Sheets
   securityAlerts: z.boolean().default(true), // блокировки учётных записей и подбор паролей
+  botAlerts: z.boolean().default(true), // проблемы системы — ещё и администраторам в бот документов (кто подключил Telegram)
 }).strict();
 export type NotifySettings = z.infer<typeof settingsSchema>;
-export const DEFAULT_SETTINGS: NotifySettings = { enabled: false, hour: 8, weekdaysOnly: false, leadDays: 3, telegramChatIds: [], emails: [], include: DEFAULT_INCLUDE, alerts: true, sheetAlerts: true, securityAlerts: true };
+export const DEFAULT_SETTINGS: NotifySettings = { enabled: false, hour: 8, weekdaysOnly: false, leadDays: 3, telegramChatIds: [], emails: [], include: DEFAULT_INCLUDE, alerts: true, sheetAlerts: true, securityAlerts: true, botAlerts: true };
 
 interface State { lastDigestDate?: string; lastDigestAt?: string; lastError?: string | null; alertKey?: string; alertAt?: string; restoreReportedAt?: string; securityCheckedAt?: string }
 
@@ -31,7 +33,7 @@ interface State { lastDigestDate?: string; lastDigestAt?: string; lastError?: st
 export const FAILED_LOGIN_ALERT = 10;
 
 /** Предупреждения, о которых стоит сообщить сразу, хотя это ещё не авария: мало места на диске, ошибка синхронизации с таблицей. */
-const ALERT_ON_WARN = new Set(['disk', 'google']);
+const ALERT_ON_WARN = new Set(['disk', 'google', 'offsite', 'fx-fresh', 'drive-docs', 'snapshot']);
 
 /** Местные дата, час и день недели (1 = пн … 7 = вс) в часовом поясе приложения. */
 export function localParts(now: Date, tz: string) {
@@ -76,6 +78,20 @@ export class NotificationsService {
     return { sent, errors };
   }
 
+  /**
+   * Тревога о проблемах системы: обычным получателям и — если включено — администраторам (право «Настройки»), подключившим
+   * Telegram к боту документов. Чаты, которые уже есть среди получателей, второй раз не получают.
+   */
+  async deliverAlert(s: NotifySettings, subject: string, text: string): Promise<{ sent: number; errors: string[] }> {
+    const r = s.enabled && s.alerts && (s.telegramChatIds.length || s.emails.length) ? await this.deliver(s, subject, text) : { sent: 0, errors: [] as string[] };
+    if (!s.botAlerts) return r;
+    try {
+      const bot = this.moduleRef.get(DocBotService, { strict: false });
+      r.sent += await bot.notifyAdmins(text, new Set(s.telegramChatIds));
+    } catch (e) { r.errors.push(`бот документов: ${(e as Error).message}`); }
+    return r;
+  }
+
   async sendDigest(s?: NotifySettings) {
     const cfg = s ?? (await this.settings());
     const c = loadConfig();
@@ -89,21 +105,22 @@ export class NotificationsService {
   /** Вызывается воркером каждые 10 минут: ежедневная сводка в заданный час и немедленные уведомления о проблемах системы. */
   async tick(now = new Date()) {
     const s = await this.settings();
-    if (!s.enabled) return { digest: false, alert: false };
+    // Тревоги в бот документов работают и без включённой сводки (получателей настраивать не нужно)
+    if (!s.enabled && !s.botAlerts) return { digest: false, alert: false };
     const c = loadConfig();
     const lp = localParts(now, c.APP_TIMEZONE);
     const st = await this.state();
     let digestSent = false, alertSent = false;
 
-    if (lp.hour >= s.hour && st.lastDigestDate !== lp.date && (!s.weekdaysOnly || lp.weekday <= 5)) {
+    if (s.enabled && lp.hour >= s.hour && st.lastDigestDate !== lp.date && (!s.weekdaysOnly || lp.weekday <= 5)) {
       const r = await this.sendDigest(s);
       if (r.sent > 0) { await this.setState({ lastDigestDate: lp.date }); digestSent = true; }
       else this.log.warn(`Сводка не отправлена: ${r.errors.join('; ')}`);
     }
 
-    if (s.securityAlerts) await this.securityWatch(s, now).catch((e) => this.log.warn(`Проверка входов: ${(e as Error).message}`));
+    if (s.enabled && s.securityAlerts) await this.securityWatch(s, now).catch((e) => this.log.warn(`Проверка входов: ${(e as Error).message}`));
 
-    if (s.alerts) {
+    if ((s.enabled && s.alerts) || s.botAlerts) {
       const sysCtl = this.moduleRef.get(SystemController, { strict: false });
       const sys = await sysCtl.status();
       const bad = sys.checks.filter((x) => x.status === 'error' || (x.status === 'warn' && ALERT_ON_WARN.has(x.id)));
@@ -112,10 +129,10 @@ export class NotificationsService {
       const stale = !st2.alertAt || now.getTime() - new Date(st2.alertAt).getTime() > 24 * 3600_000; // напоминаем раз в сутки, пока проблема не устранена
       if (key && (key !== (st2.alertKey ?? '') || stale)) {
         const text = `🛠 Procurement Finance: проблемы системы\n${bad.map((x) => `• ${x.title}: ${x.detail}`).join('\n')}${c.APP_BASE_URL ? `\n${c.APP_BASE_URL}` : ''}`;
-        const r = await this.deliver(s, 'Procurement Finance: проблемы системы', text);
+        const r = await this.deliverAlert(s, 'Procurement Finance: проблемы системы', text);
         if (r.sent > 0) { await this.setState({ alertKey: key, alertAt: now.toISOString() }); alertSent = true; }
       } else if (!key && st2.alertKey) {
-        const r = await this.deliver(s, 'Procurement Finance: проблемы устранены', '✓ Procurement Finance: проблемы системы устранены.');
+        const r = await this.deliverAlert(s, 'Procurement Finance: проблемы устранены', '✓ Procurement Finance: проблемы системы устранены — всё снова работает.');
         if (r.sent > 0) await this.setState({ alertKey: '', alertAt: undefined });
       }
 
@@ -126,7 +143,7 @@ export class NotificationsService {
         const text = restore.ok
           ? `✓ Резервная копия проверена: восстанавливается полностью.\n${restore.detail ?? ''}`
           : `⚠ Проверка восстановления резервной копии НЕ ПРОШЛА.\n${restore.detail ?? ''}\nОткройте «Система» в приложении.`;
-        const r = await this.deliver(s, 'Procurement Finance: проверка резервной копии', text);
+        const r = await this.deliverAlert(s, 'Procurement Finance: проверка резервной копии', text);
         if (r.sent > 0) await this.setState({ restoreReportedAt: restore.at });
       }
     }

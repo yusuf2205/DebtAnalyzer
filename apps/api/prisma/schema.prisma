@@ -205,6 +205,10 @@ model Contract {
   comments      ContractComment[]
   /// График оплаты из файла договора: [{ percent, label }] (заполняется при разборе договора ботом/в приложении)
   paymentTerms  Json?
+  /// Товар получен (поставка закрыта): когда, кем, пометка. Пусто — поставка не отмечена (напоминание, если оплата уже была)
+  deliveredAt   DateTime?
+  deliveredById String?
+  deliveryNote  String?
 
   @@index([supplierId])
   @@index([currency])
@@ -703,6 +707,8 @@ model PaymentMemo {
   extracted     Json?
   /// Строки 2, 3… — другие договоры (того же или другого поставщика) в этой же записке; строка 1 — поля самой записки
   lines         PaymentMemoLine[]
+  /// Цепочка согласования (подписи): по шагам из настроек записок
+  approvals     MemoApproval[]
 
   @@index([contractId])
   @@index([createdAt])
@@ -731,6 +737,25 @@ model PaymentMemoLine {
 
   @@unique([memoId, position])
   @@index([contractId])
+}
+
+/// Шаг электронного согласования служебной записки: «Начальник отдела» → «Директор по закупкам» → «Финансовый директор».
+/// Согласующий шага берётся из настроек записок (memoApproval) в момент решения. Статус: WAITING — очередь ещё не дошла,
+/// PENDING — ждёт решения, APPROVED, REJECTED. Когда согласованы все шаги, заявки записки становятся согласованными.
+model MemoApproval {
+  id          String      @id @default(uuid())
+  memoId      String
+  memo        PaymentMemo @relation(fields: [memoId], references: [id], onDelete: Cascade)
+  step        Int
+  title       String
+  status      String
+  decidedById String?
+  decidedAt   DateTime?
+  reason      String?
+  createdAt   DateTime    @default(now())
+
+  @@unique([memoId, step])
+  @@index([status])
 }
 
 /// Привязка аккаунта Telegram к пользователю приложения (бот документов).

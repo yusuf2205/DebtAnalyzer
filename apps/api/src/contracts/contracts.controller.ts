@@ -219,7 +219,21 @@ export class ContractsController {
       documents: c.documents.map((x) => ({ id: x.id, filename: x.filename, mime: x.mime, size: x.size, createdAt: x.createdAt, uploadedById: x.uploadedById, driveUrl: x.driveFileId ? DriveDocsService.url(x.driveFileId) : null })),
       driveConnected: await this.driveDocs.connected(), sheet: await this.memos.sheetRow(c).catch(() => null),
       reconciliation: tasks, history: history.map((h) => ({ ...h, id: h.id.toString() })),
+      delivery: { deliveredAt: c.deliveredAt, note: c.deliveryNote, by: c.deliveredById ? (await this.prisma.user.findUnique({ where: { id: c.deliveredById }, select: { name: true } }))?.name ?? null : null,
+        firstPaidAt: (await this.prisma.payment.findFirst({ where: { contractId: id, status: 'APPROVED', kind: 'PAYMENT' }, orderBy: { paymentDate: 'asc' }, select: { paymentDate: true } }))?.paymentDate.toISOString().slice(0, 10) ?? null },
     };
+  }
+
+  /** Поставка: «Товар получен» (с пометкой) или снять отметку. После оплаты без отметки менеджеру приходят напоминания. */
+  @Post(':id/delivery')
+  @RequirePermission('contracts.manage')
+  async delivery(@Param('id', ParseUUIDPipe) id: string, @Body() body: unknown, @CurrentUser() u: AuthUser, @ClientIp() ip: string | null) {
+    const d = parse(z.object({ delivered: z.boolean(), note: z.string().trim().max(300).optional() }).strict(), body);
+    await assertContractVisible(this.prisma, u, id);
+    const before = await this.prisma.contract.findUniqueOrThrow({ where: { id }, select: { deliveredAt: true, deliveryNote: true } });
+    const c = await this.prisma.contract.update({ where: { id }, data: d.delivered ? { deliveredAt: new Date(), deliveredById: u.id, deliveryNote: d.note || null } : { deliveredAt: null, deliveredById: null, deliveryNote: null } });
+    await this.audit.log({ userId: u.id, userEmail: u.email, action: 'contract.delivery', entity: 'Contract', entityId: id, before, after: { delivered: d.delivered, note: d.note ?? null }, ip });
+    return { deliveredAt: c.deliveredAt, note: c.deliveryNote };
   }
 
   /** Редактирование. «Оплачено» не редактируется (меняется только сверкой/платежами). Сумма и валюта — с обязательной причиной. */

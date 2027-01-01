@@ -11,7 +11,7 @@ import { supplierMatchKey, swapLayout } from '@pf/shared';
 import { sendXlsx } from '../common/xlsx';
 import { AuditService } from '../audit/audit.service';
 import { ClientIp, CurrentUser, Public, RequirePermission } from '../auth/decorators';
-import { assertContractVisible, scoped } from '../common/contract-scope';
+import { assertContractVisible, scoped, seesAllContracts } from '../common/contract-scope';
 import type { AuthUser } from '../common/types';
 import { parse } from '../common/zod';
 import { loadConfig } from '../config';
@@ -20,6 +20,7 @@ import { DocBotService } from './doc-bot.service';
 import type { Extracted } from './contract-extract';
 import { contractNoKeys, normContractNo, shownContractNo, STAGES, type Stage } from './memo-format';
 import { CONTRACT_FILE_KINDS, MemosService, TemplateSchema } from './memos.service';
+import { ApprovalSettingsSchema, MemoApprovalService } from './memo-approval.service';
 
 const pdfHeaders = (res: Response, filename: string, inline: boolean) => {
   res.setHeader('Content-Type', 'application/pdf');
@@ -34,7 +35,7 @@ const pdfHeaders = (res: Response, filename: string, inline: boolean) => {
  */
 @Controller('memos')
 export class MemosController {
-  constructor(private prisma: PrismaService, private memos: MemosService, private bot: DocBotService, private audit: AuditService, private amendments: AmendmentsService) {}
+  constructor(private prisma: PrismaService, private memos: MemosService, private bot: DocBotService, private audit: AuditService, private amendments: AmendmentsService, private approval: MemoApprovalService) {}
 
   @Get()
   @RequirePermission('payments.view')
@@ -47,20 +48,30 @@ export class MemosController {
       { number: { contains: t, mode: 'insensitive' } }, { contract: { number: { contains: t, mode: 'insensitive' } } }, { contract: { supplier: { name: { contains: t, mode: 'insensitive' } } } },
       { lines: { some: { contract: { OR: [{ number: { contains: t, mode: 'insensitive' } }, { supplier: { name: { contains: t, mode: 'insensitive' } } }] } } } },
     ]) } : {};
+    // Записки, которые ждут моей подписи, видны согласующему, даже если договоры не его
+    const waiting = await this.approval.waitingFor(u.id);
+    const waitingIds = waiting.map((w) => w.memoId);
     const items = await this.prisma.paymentMemo.findMany({
-      where: { AND: [q.contractId ? { OR: [{ contractId: q.contractId }, { lines: { some: { contractId: q.contractId } } }] } : {}, text, { contract: scoped(u) }] }, orderBy: { createdAt: 'desc' }, take: q.limit,
+      where: { AND: [q.contractId ? { OR: [{ contractId: q.contractId }, { lines: { some: { contractId: q.contractId } } }] } : {}, text, seesAllContracts(u) ? {} : { OR: [{ contract: scoped(u) }, { id: { in: waitingIds } }] }] }, orderBy: { createdAt: 'desc' }, take: q.limit,
       include: { contract: cSel, lines: { orderBy: { position: 'asc' }, include: { contract: cSel } } },
     });
     const reqIds = items.flatMap((m) => [m.requestId, ...m.lines.map((l) => l.requestId)]).filter(Boolean) as string[];
     const reqs = new Map((await this.prisma.paymentRequest.findMany({ where: { id: { in: reqIds } }, select: { id: true, status: true } })).map((r) => [r.id, r.status]));
     const cover = await requestCoverage(this.prisma, items.flatMap((m) => [m.contractId, ...m.lines.map((l) => l.contractId)]));
     const pay = (id: string | null) => (id ? cover.get(id) ?? null : null);
+    const chains = await this.approval.view(items.map((m) => m.id));
+    const canDirect = u.permissions.includes('payments.approve');
     return {
+      waiting: waitingIds.length,
       items: items.map((m) => ({
         id: m.id, number: m.number, memoDate: m.memoDate.toISOString().slice(0, 10), contract: { id: m.contract.id, number: m.contract.number }, supplier: m.contract.supplier,
         amount: m.amount.toFixed(2), currency: m.currency, percent: m.percent.toString(), stage: m.stage, stageLabel: STAGES[m.stage as Stage] ?? m.stage, note: m.note,
         responsible: m.responsible, source: m.source, status: m.status, requestId: m.requestId, requestStatus: m.requestId ? reqs.get(m.requestId) ?? null : null, pay: pay(m.requestId),
-        createdAt: m.createdAt, viewUrl: this.memos.publicUrl(m.viewToken), mine: m.createdById === u.id, lines: m.lines.map((l) => ({
+        createdAt: m.createdAt, viewUrl: this.memos.publicUrl(m.viewToken), mine: m.createdById === u.id,
+        approvals: chains.get(m.id) ?? [],
+        // Моя очередь решать: шаг цепочки ждёт меня, или цепочки нет и я могу согласовывать платежи (заявка ждёт решения)
+        myTurn: m.status === 'ACTIVE' && (waitingIds.includes(m.id) || (!chains.get(m.id)?.length && canDirect && (m.createdById !== u.id || u.role === 'SUPER_ADMIN') && [m.requestId, ...m.lines.map((l) => l.requestId)].some((id) => id && reqs.get(id) === 'REQUESTED'))),
+        lines: m.lines.map((l) => ({
           position: l.position, contract: { id: l.contract.id, number: l.contract.number }, supplier: l.contract.supplier, amount: l.amount.toFixed(2), currency: l.currency,
           note: l.note, requestStatus: l.requestId ? reqs.get(l.requestId) ?? null : null, pay: pay(l.requestId),
         })),
@@ -172,6 +183,8 @@ export class MemosController {
       candidates: candidates.map((c) => ({ id: c.id, number: c.number, supplier: c.supplier.name, currency: c.currency, amount: c.amount.toFixed(2), sure: c.sure })),
       // Договор с таким номером уже есть, но заведён другим сотрудником — не предлагаем завести дубль
       takenByOther: hidden > 0 && !candidates.length,
+      // Повторная загрузка: тот же файл уже прикреплён к договору или есть договор с тем же номером у того же поставщика
+      duplicate: await this.memos.findDuplicate(ex, r.file.sha256, u),
       // доп. соглашение — не новый договор: его добавляют к найденному договору
       canCreate: u.permissions.includes('contracts.manage') && !ex.amendmentNo && !(hidden > 0 && !candidates.length) && !!(ex.contractNumber && ex.supplierName && ex.amount && ex.currency),
       ...(mode === 'upload' ? { executor: await this.memos.executorChoices(u.id).then((x) => ({ current: x.remembered, choices: x.list })) } : {}),
@@ -194,6 +207,8 @@ export class MemosController {
         currency: z.enum(['UZS', 'USD', 'EUR', 'RUB']).nullable().optional(), orderNo: txt(300), goods: txt(500),
       }).strict().optional(),
       executor: z.string().trim().max(100).optional(),
+      // Пользователь видел предупреждение о дубле и всё равно создаёт отдельный договор
+      confirmDuplicate: z.boolean().optional(),
       // Файл — доп. соглашение к выбранному договору: новая сумма (или изменение) вступает в силу сразу
       amendment: z.object({
         number: txt(100), date: iso,
@@ -219,6 +234,15 @@ export class MemosController {
     }
     if (d.create && (await this.memos.matchFileFor({ number: p.extracted.contractNumber, inn: p.extracted.supplierInn, inns: p.extracted.supplierInns, supplierName: p.extracted.supplierName, specNo: p.extracted.specNo, specDate: p.extracted.specDate, date: p.extracted.contractDate }, u)).hidden) {
       throw new ConflictException('Такой договор уже есть в реестре и закреплён за другим сотрудником — обратитесь к администратору');
+    }
+    if (d.create && !d.confirmDuplicate) {
+      const dup = await this.memos.findDuplicate(p.extracted, p.file.sha256, u);
+      if (dup) {
+        this.memos.restashFile(d.token, p);   // файл остаётся в ожидании: можно подтвердить и повторить
+        throw new ConflictException({ code: 'DUPLICATE_CONTRACT', duplicate: dup, message: dup.reason === 'file'
+          ? `Этот же файл уже загружен${dup.visible ? ` к договору ${dup.number ?? ''} (${dup.supplier})` : ' к договору другого сотрудника'}. Создать ещё один договор?`
+          : `Договор ${dup.number ?? ''} (${dup.supplier}) уже есть в реестре. Создать ещё один, отдельный?` });
+      }
     }
     const exec = d.executor?.trim() || null;
     if (d.create && exec) await this.memos.rememberExecutor(u.id, exec);
@@ -270,6 +294,7 @@ export class MemosController {
     await assertContractVisible(this.prisma, u, d.contractId);
     if (d.documentId && !(await this.prisma.contractDocument.findFirst({ where: { id: d.documentId, contractId: d.contractId, deletedAt: null }, select: { id: true } }))) throw new BadRequestException('Документ не относится к этому договору');
     const m = await this.memos.create({ contractId: d.contractId, choice: d.option ? { option: d.option } : { custom: d.custom! }, userId: u.id, userName: u.name, userEmail: u.email, source: 'WEB', orderNo: d.orderNo, documentId: d.documentId, ip, appendTo: d.appendTo });
+    if (!m.addedLine) void this.approval.start(m.id);   // согласующим — в Telegram (в фоне)
     return { id: m.id, number: m.number, viewUrl: this.memos.publicUrl(m.viewToken), addedLine: m.addedLine };
   }
 
@@ -333,6 +358,35 @@ export class MemosController {
     await this.memos.saveTemplate(t, u.id);
     await this.audit.log({ userId: u.id, userEmail: u.email, action: 'memo.template', entity: 'AppSetting', entityId: 'memoTemplate', before, after: t, ip });
     return t;
+  }
+
+  // ───────── Электронное согласование записок ─────────
+
+  @Get('approval')
+  @RequirePermission('payments.view')
+  async approvalSettings(@CurrentUser() u: AuthUser) {
+    const s = await this.approval.settings();
+    const users = u.permissions.includes('settings.manage') ? await this.prisma.user.findMany({ where: { isActive: true }, select: { id: true, name: true, email: true, role: true }, orderBy: { name: 'asc' } }) : [];
+    return { ...s, users };
+  }
+
+  @Put('approval')
+  @RequirePermission('settings.manage')
+  saveApproval(@CurrentUser() u: AuthUser, @Body() body: unknown, @ClientIp() ip: string | null) {
+    return this.approval.saveSettings(parse(ApprovalSettingsSchema, body), u, ip);
+  }
+
+  @Post(':id/approve')
+  @RequirePermission('payments.view')
+  approve(@CurrentUser() u: AuthUser, @Param('id', ParseUUIDPipe) id: string, @ClientIp() ip: string | null) {
+    return this.approval.decide(id, u, 'approve', null, 'web', ip);
+  }
+
+  @Post(':id/reject')
+  @RequirePermission('payments.view')
+  reject(@CurrentUser() u: AuthUser, @Param('id', ParseUUIDPipe) id: string, @Body() body: unknown, @ClientIp() ip: string | null) {
+    const { reason } = parse(z.object({ reason: z.string().trim().min(3, 'Укажите причину').max(500) }).strict(), body);
+    return this.approval.decide(id, u, 'reject', reason, 'web', ip);
   }
 
   // ───────── Привязка Telegram (бот документов) ─────────

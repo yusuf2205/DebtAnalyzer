@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { CURRENCIES, dec, executorKey, executorLabel, isWeekPast, money, plantState, type CurrencyCode, type Dec, type Week } from '@pf/shared';
 import { CurrentUser, RequirePermission } from '../auth/decorators';
 import { contractScope, seesAllContracts } from '../common/contract-scope';
+import { ReminderService } from '../memos/reminder.service';
 import type { AuthUser } from '../common/types';
 import { parse } from '../common/zod';
 import { buildCells, overdueByCell, weekEndIso, weekStartIso, type Cell } from '../calendar/plan-fact';
@@ -14,7 +15,7 @@ const monthIdx = (y: number, m: number) => y * 12 + (m - 1);
 
 @Controller('dashboard')
 export class DashboardController {
-  constructor(private analytics: AnalyticsService) {}
+  constructor(private analytics: AnalyticsService, private reminders: ReminderService) {}
 
   @Get()
   @RequirePermission('dashboard.view')
@@ -236,6 +237,8 @@ export class DashboardController {
       period: { from, to },
       rates: { used: set.used, missing, usdComplete: missing.length === 0, missingUzs, uzsComplete: missingUzs.length === 0, uzsNote: missingUzs.length ? `Нет подтверждённого курса для: ${missingUzs.join(', ')}. Подтвердите курсы в разделе «Курсы валют».` : null, note: missing.length ? `Нет подтверждённого курса для: ${missing.join(', ')}. Итоги в USD неполные — подтвердите курсы в разделе «Курсы валют».` : null },
       kpi, overdue: overdueBlock, upcoming: upcomingBlock, overpaid, charts: { suppliers, months, dynamics },
+      // Оплачено давно, а товар не отмечен как полученный (свои договоры — у менеджера, все — у тех, кто видит все)
+      undelivered: (await this.reminders.undelivered(all ? null : u.id, today)).map((x) => ({ contractId: x.contractId, number: x.number, supplier: { name: x.supplier }, amount: x.paid, currency: x.currency, days: x.days })),
       notes: [
         'Суммы договоров, оплаты и долг — на текущий момент (фильтры: валюта, проект, контрагент, исполнитель, статус).',
         'Период влияет на график «план и факт». Факт — подтверждённые платежи приложения с датой; историческая оплата из файла без дат в него не входит.',

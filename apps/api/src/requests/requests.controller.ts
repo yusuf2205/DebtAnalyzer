@@ -13,6 +13,8 @@ import { parse } from '../common/zod';
 import { PrismaService } from '../prisma/prisma.service';
 import { MemoNotifyService } from '../memos/memo-notify.service';
 import { PeriodService } from '../period/period.service';
+import { MemoApprovalService } from '../memos/memo-approval.service';
+import { createPayment } from '../payments/pay-core';
 
 const money2 = z.string().regex(/^\d{1,20}(\.\d{1,2})?$/, 'Сумма: число не более чем с 2 знаками после запятой').refine((s) => Number(s) > 0, 'Сумма должна быть больше нуля');
 const dateStr = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine((s) => !Number.isNaN(Date.parse(s)), 'Некорректная дата');
@@ -29,7 +31,7 @@ type Full = Prisma.PaymentRequestGetPayload<{ include: typeof include }>;
  */
 @Controller('payment-requests')
 export class RequestsController {
-  constructor(private prisma: PrismaService, private audit: AuditService, private analytics: AnalyticsService, private memoNotify: MemoNotifyService, private period: PeriodService) {}
+  constructor(private prisma: PrismaService, private audit: AuditService, private analytics: AnalyticsService, private memoNotify: MemoNotifyService, private period: PeriodService, private approval: MemoApprovalService) {}
 
   private async view(items: Full[]) {
     const ids = [...new Set(items.flatMap((r) => [r.createdById, r.decidedById, r.paidById]).filter(Boolean) as string[])];
@@ -138,6 +140,7 @@ export class RequestsController {
   async approve(@CurrentUser() u: AuthUser, @Param('id', ParseUUIDPipe) id: string, @ClientIp() ip: string | null) {
     const r = await this.one(id, u);
     if (r.createdById === u.id && u.role !== 'SUPER_ADMIN') throw new ForbiddenException('Заявку не может согласовать тот, кто её создал');
+    await this.approval.assertNoChain(id);
     if (r.contract.status !== 'ACTIVE') throw new BadRequestException('Договор в архиве');
     await this.move(id, ['REQUESTED'], { status: 'APPROVED', decidedById: u.id, decidedAt: new Date() });
     await this.audit.log({ userId: u.id, userEmail: u.email, action: 'request.approve', entity: 'PaymentRequest', entityId: id, after: { status: 'APPROVED' }, ip });
@@ -195,39 +198,15 @@ export class RequestsController {
    * период открыт, документ не обязателен, нет переплаты. Иначе платёж ждёт подтверждения в «Платежах».
    */
   private async payFromRequest(u: AuthUser, r: Full, note: string, ip: string | null) {
-    const day = todayIso();
     await this.prisma.$transaction(async (tx) => {
-      await tx.$queryRaw`SELECT id FROM "Contract" WHERE id = ${r.contractId} FOR UPDATE`;
-      const c = await tx.contract.findUniqueOrThrow({ where: { id: r.contractId } });
-      if (c.status !== 'ACTIVE') throw new BadRequestException('Договор в архиве');
-      if (r.currency !== c.currency) throw new BadRequestException('Валюта заявки не совпадает с валютой договора');
       const flip = await tx.paymentRequest.updateMany({ where: { id: r.id, status: 'APPROVED' }, data: { status: 'PAID', paidAt: new Date(), paidById: u.id, paidNote: note } });
       if (flip.count !== 1) throw new ConflictException('Статус заявки уже изменён — обновите страницу');
-      const p = await tx.payment.create({
-        data: { contractId: c.id, paymentDate: new Date(day), amount: r.amount, currency: r.currency, kind: 'PAYMENT', status: 'PENDING', submittedAt: new Date(), createdById: u.id,
-          idempotencyKey: `request:${r.id}`, comment: `Оплата по заявке на оплату: ${note}`.slice(0, 1000) },
+      const res = await createPayment(tx, { audit: this.audit, period: this.period }, u, {
+        contractId: r.contractId, amount: r.amount.toFixed(2), currency: r.currency, paymentDate: todayIso(), comment: `Оплата по заявке на оплату: ${note}`,
+        idempotencyKey: `request:${r.id}`, holdReason: u.role !== 'SUPER_ADMIN' && r.decidedById === u.id ? 'заявку согласовал тот же пользователь' : null, meta: { fromRequest: r.id }, ip,
       });
-      await tx.paymentRequest.update({ where: { id: r.id }, data: { paymentId: p.id } });
-      await this.audit.log({ userId: u.id, userEmail: u.email, action: 'payment.create', entity: 'Payment', entityId: p.id, after: p, meta: { fromRequest: r.id }, ip }, tx);
-      // Можно ли подтвердить сразу
-      let why: string | null = null;
-      if (!u.permissions.includes('payments.approve')) why = 'нет права подтверждать платежи';
-      else if (u.role !== 'SUPER_ADMIN' && r.decidedById === u.id) why = 'заявку согласовал тот же пользователь';
-      else if (await this.period.assertOpen([day], 'Платёж', tx).then(() => false, () => true)) why = 'период закрыт';
-      else {
-        const policy = (await tx.appSetting.findUnique({ where: { key: 'paymentPolicy' } }))?.value as { requireDocument?: boolean } | null | undefined;
-        if (policy?.requireDocument) why = 'по правилам нужен документ';
-      }
-      if (!why) {
-        const agg = await tx.payment.aggregate({ _sum: { signedAmount: true }, where: { contractId: c.id, status: 'APPROVED', reflectedInOpening: false } });
-        const over = dec(c.openingPaid.toString()).plus(agg._sum.signedAmount?.toString() ?? 0).plus(r.amount.toString()).minus(c.amount.toString());
-        if (over.gt(0)) why = `переплата ${money(over).toFixed(2)} ${c.currency}`;
-      }
-      if (!why) {
-        await tx.payment.update({ where: { id: p.id }, data: { status: 'APPROVED', approvedById: u.id, approvedAt: new Date(), signedAmount: r.amount } });
-        await this.audit.log({ userId: u.id, userEmail: u.email, action: 'payment.approve', entity: 'Payment', entityId: p.id, before: { status: 'PENDING' }, after: { status: 'APPROVED', signedAmount: r.amount.toFixed(2) }, meta: { selfApproved: true, fromRequest: r.id, contractId: c.id }, ip }, tx);
-      }
-      await this.audit.log({ userId: u.id, userEmail: u.email, action: 'request.paid', entity: 'PaymentRequest', entityId: r.id, after: { status: 'PAID', paymentId: p.id, note, paymentStatus: why ? 'PENDING' : 'APPROVED', pendingReason: why }, ip }, tx);
+      await tx.paymentRequest.update({ where: { id: r.id }, data: { paymentId: res.payment.id } });
+      await this.audit.log({ userId: u.id, userEmail: u.email, action: 'request.paid', entity: 'PaymentRequest', entityId: r.id, after: { status: 'PAID', paymentId: res.payment.id, note, paymentStatus: res.approved ? 'APPROVED' : 'PENDING', pendingReason: res.why }, ip }, tx);
     });
   }
 }

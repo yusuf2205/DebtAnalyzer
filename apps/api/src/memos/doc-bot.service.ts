@@ -7,12 +7,15 @@ import { AuthService } from '../auth/auth.service';
 import { storeBuffer } from '../common/documents';
 import { loadConfig, type Config } from '../config';
 import { PrismaService } from '../prisma/prisma.service';
-import { extractContract, type Extracted, type FileKind } from './contract-extract';
+import { docxText, extractContract, pdfText, type Extracted, type FileKind } from './contract-extract';
+import { looksLikePaymentOrder, parsePaymentOrder, type PaymentOrder } from '../payments/payment-order';
+import { PayMatchService, type PayTarget } from '../payments/pay-match.service';
 import { DEFAULT_WEEK_BOUNDS, validateBounds, weekOfDate, weekRange, type Week, type WeekBounds } from '@pf/shared';
 import { contractTitle, fmtAmount, fmtDateRu, fmtPercent, shownContractNo } from './memo-format';
 import { MEMO_MAX_LINES, MemosService, type MemoChoice } from './memos.service';
 import { AccessService, type Approver } from './access.service';
 import { ReminderService } from './reminder.service';
+import type { MemoApprovalService } from './memo-approval.service';
 
 type TgUser = { id: number; username?: string; first_name?: string };
 type TgMessage = {
@@ -25,7 +28,15 @@ type Button = { text: string; callback_data: string } | { text: string; web_app:
 
 /** Черновик в диалоге: найденные договоры, выбранный договор, данные из файла, ожидание своего ввода. */
 interface ChatState {
-  step: 'idle' | 'find' | 'exec_set' | 'pick' | 'choose' | 'custom' | 'notfound' | 'c_project' | 'c_exec' | 'plan' | 'plan_date' | 'p_name' | 'p_phone' | 'p_start' | 'amend' | 'amend_amount';
+  step: 'idle' | 'apr_reason' | 'payorder' | 'payorder_pick' | 'find' | 'exec_set' | 'pick' | 'choose' | 'custom' | 'notfound' | 'c_project' | 'c_exec' | 'plan' | 'plan_date' | 'p_name' | 'p_phone' | 'p_start' | 'amend' | 'amend_amount';
+  /** Повторная загрузка: найденный договор с тем же файлом и отложенное создание (заказ, исполнитель) */
+  dup?: { id: string; number: string | null; visible: boolean; project: string | null; executor: string | null } | null;
+  forceCreate?: boolean;
+  /** Платёжка: что прочитано и куда можно отнести оплату */
+  payorder?: (PaymentOrder & { file: { filename: string; mime: string; size: number; sha256: string; path: string } }) | null;
+  payTargets?: PayTarget[];
+  /** Отклонение служебной записки: ждём причину текстом */
+  rejectMemo?: string | null;
   /** Доп. соглашение: новая сумма договора, предложенная пользователю */
   amendAmount?: string | null;
   /** Выбор суммы, отложенный до заполнения данных сотрудника (ФИО, телефон, номер записки) */
@@ -69,6 +80,7 @@ const HELP = [
   '/debt поставщик — долг поставщику по валютам (без названия — общий долг)',
   '/week — что запланировано к оплате на эту неделю (/week next — на следующую)',
   '/memos — мои последние служебные записки и их статус',
+  '/pay — провести оплату по платёжке: пришлите PDF платёжного поручения из банк-клиента — я найду заявку и закрою её (платёжку можно прислать и без команды)',
   '/remind — утренние напоминания о платежах по моим договорам: включить или выключить',
   '/me — мои ФИО, телефон и номер записок',
   '/exec — сменить «Исполнителя», которого я ставлю в новые договоры',
@@ -82,6 +94,7 @@ export const BOT_COMMANDS = [
   { command: 'debt', description: 'Долг поставщику (без названия — общий)' },
   { command: 'week', description: 'Платежи по плану на эту неделю' },
   { command: 'memos', description: 'Мои служебные записки' },
+  { command: 'pay', description: 'Провести оплату по платёжке (PDF)' },
   { command: 'remind', description: 'Утренние напоминания: включить или выключить' },
   { command: 'me', description: 'Мои ФИО, телефон, номер записок' },
   { command: 'exec', description: 'Сменить «Исполнителя» для новых договоров' },
@@ -102,7 +115,12 @@ type BotUser = { id: string; email: string; name: string; permissions: readonly 
 export class DocBotService {
   private log = new Logger('DocBot');
   private stopped = false;
-  constructor(private prisma: PrismaService, private memos: MemosService, private auth: AuthService, private audit: AuditService, private access: AccessService, private amendments: AmendmentsService, private reminders: ReminderService) {}
+  constructor(private prisma: PrismaService, private memos: MemosService, private auth: AuthService, private audit: AuditService, private access: AccessService, private amendments: AmendmentsService, private reminders: ReminderService, private payMatch: PayMatchService) {}
+
+  /** Согласование записок: сервис сам пишет через бота, поэтому регистрируется здесь сам (без циклической зависимости). */
+  private approvalSvc: MemoApprovalService | null = null;
+  useApproval(s: MemoApprovalService) { this.approvalSvc = s; }
+  private approval() { if (!this.approvalSvc) throw new Error('согласование записок не подключено'); return this.approvalSvc; }
 
   private cfg(): Config { return loadConfig(); }
   private base() { const c = this.cfg(); return `${(c.NODE_ENV === 'test' && c.DOC_BOT_API_BASE) || 'https://api.telegram.org'}`; }
@@ -149,6 +167,19 @@ export class DocBotService {
     return sent;
   }
 
+  /** Тревога о проблемах системы — администраторам (право «Настройки»), подключившим Telegram; skip — чаты, которым уже отправлено другим ботом. */
+  async notifyAdmins(text: string, skip: Set<string> = new Set()): Promise<number> {
+    if (!this.configured()) return 0;
+    let sent = 0;
+    for (const l of await this.prisma.telegramLink.findMany({ select: { chatId: true, userId: true } })) {
+      if (skip.has(String(l.chatId))) continue;
+      const a = await this.auth.userWithPermissions(l.userId);
+      if (!a?.permissions.includes('settings.manage')) continue;
+      try { await this.send(Number(l.chatId), text); sent++; } catch (e) { this.log.warn(`тревога → ${l.userId}: ${(e as Error).message}`); }
+    }
+    return sent;
+  }
+
   /** Утренние напоминания: каждому, у кого они включены и есть что напомнить. */
   async sendReminders(): Promise<{ sent: number; skipped: number }> {
     if (!this.configured()) return { sent: 0, skipped: 0 };
@@ -171,6 +202,7 @@ export class DocBotService {
     const text = this.reminders.text(user.name, r);
     if (!text) return null;
     const buttons: Button[][] = this.reminders.buttons(r).map((x) => [{ text: `📝 Записка: №${shownContractNo(x.number).slice(0, 20) || '—'} · ${x.supplier.slice(0, 25)}`, callback_data: `memo:${x.contractId}` }]);
+    buttons.push(...r.undelivered.slice(0, 5).map((x) => [{ text: `📦 Товар получен: №${shownContractNo(x.number).slice(0, 20) || '—'} · ${x.supplier.slice(0, 22)}`, callback_data: `dlv:${x.contractId}` }]));
     buttons.push([{ text: '🔕 Выключить напоминания', callback_data: 'rem:off' }]);
     return { text, buttons };
   }
@@ -282,6 +314,12 @@ export class DocBotService {
     try {
       // Заявки на доступ: «одобрить с ролью» / «отклонить» — у администратора, независимо от права на записки
       if (cq?.data && /^ac[cr]:/.test(cq.data)) return await this.onAccessButton(chatId, user, cq.data);
+      // Согласование служебных записок — у согласующих, даже без права на записки
+      if (cq?.data && /^ap[vx]:/.test(cq.data)) return await this.onApprovalButton(chatId, user, cq.data);
+      if (text && !text.startsWith('/')) {
+        const st0 = await this.state(chatId);
+        if (st0.step === 'apr_reason' && st0.rejectMemo) return await this.rejectWithReason(chatId, user, st0.rejectMemo, text);
+      }
       if (!user.permissions.includes('payments.create')) {
         // Роль без записок (просмотр, финансы, администратор): всё, что доступно роли, — в приложении
         const app = this.appUrl();
@@ -296,6 +334,7 @@ export class DocBotService {
       }
       if (text === '/cancel') { await this.setState(chatId, { step: 'idle' }); return await this.send(chatId, 'Отменено.'); }
       if (/^\/remind(?:@\w+)?$/i.test(text)) return await this.remind(chatId, user, 'show');
+      if (/^\/pay(?:@\w+)?$/i.test(text)) { await this.setState(chatId, { step: 'payorder' }); return await this.send(chatId, '💳 Пришлите платёжное поручение — PDF (или Word) из банк-клиента. Я прочитаю сумму, дату и ИНН получателя, найду согласованную заявку или договор и проведу оплату.'); }
       const cmd = /^\/(find|debt|week|memos)(?:@\w+)?(?:\s+([\s\S]*))?$/i.exec(text);
       if (cmd) return await this.command(chatId, user, cmd[1]!.toLowerCase(), (cmd[2] ?? '').trim());
       if (text) return await this.onText(chatId, user, text);
@@ -362,6 +401,25 @@ export class DocBotService {
     return this.send(chatId, `✅ Доступ открыт: ${res.user.name} (${res.user.email}) — ${res.roleLabel}. Telegram подключён, сотруднику отправлено сообщение.`);
   }
 
+  /** ✅ Согласовать / ✖ Отклонить служебную записку (apv:<id> / apx:<id>). */
+  private async onApprovalButton(chatId: number, user: BotUser & { role: string }, data: string) {
+    const [kind, memoId] = data.split(':');
+    if (kind === 'apx') {
+      const m = await this.prisma.paymentMemo.findUnique({ where: { id: memoId }, select: { number: true } });
+      if (!m) return this.send(chatId, 'Записка не найдена.');
+      await this.setState(chatId, { step: 'apr_reason', rejectMemo: memoId });
+      return this.send(chatId, `✖ Отклонение записки ${m.number}. Напишите причину одним сообщением (её увидит автор). Передумали — /cancel.`);
+    }
+    const r = await this.approval().decide(memoId!, user, 'approve', null, 'bot');
+    return this.send(chatId, r.next ? `✅ Записка ${r.number}: ваш шаг «${r.title}» согласован. Записка передана следующему согласующему.` : `✅ Записка ${r.number} согласована${r.title ? ` (последний шаг — «${r.title}»)` : ''}. Автору отправлено сообщение, бухгалтерия может оплачивать.`);
+  }
+
+  private async rejectWithReason(chatId: number, user: BotUser & { role: string }, memoId: string, reason: string) {
+    await this.setState(chatId, { step: 'idle' });
+    const r = await this.approval().decide(memoId, user, 'reject', reason, 'bot');
+    return this.send(chatId, `✖ Записка ${r.number} отклонена. Причина отправлена автору.`);
+  }
+
   private async link(chatId: number, from: TgUser, code: string) {
     const c = await this.prisma.botLinkCode.findUnique({ where: { code } });
     if (!c || c.expiresAt < new Date()) return this.send(chatId, 'Код недействителен или устарел. Получите новый в приложении: «Служебные записки» → «Подключить Telegram».');
@@ -397,8 +455,16 @@ export class DocBotService {
     if (size && size > maxMb * 1024 * 1024) return this.send(chatId, `Файл больше ${maxMb} МБ.`);
     const ext = name.split('.').pop()!.toLowerCase();
     await this.api('sendChatAction', { chat_id: chatId, action: 'typing' }).catch(() => undefined);
-    await this.send(chatId, '📄 Читаю договор…');
+    await this.send(chatId, '📄 Читаю файл…');
     const buf = await this.download(fileId);
+    // Платёжное поручение (по команде /pay или по заголовку документа) — проводим оплату, а не читаем как договор
+    const st0 = await this.state(chatId);
+    if (ext === 'pdf' || ext === 'docx') {
+      const text = await (ext === 'pdf' ? pdfText(buf) : docxText(buf)).catch(() => '');
+      if (st0.step === 'payorder' || looksLikePaymentOrder(text)) return this.onPaymentOrder(chatId, user, buf, name, text);
+    } else if (st0.step === 'payorder') {
+      return this.send(chatId, 'Фото платёжки я пока не читаю — пришлите PDF платёжного поручения из банк-клиента (кнопка «Печать / Сохранить в PDF»).');
+    }
     const file = await storeBuffer(buf, name, this.cfg().UPLOAD_DIR);
     const ownInn = this.cfg().OWN_INN || (await this.memos.template()).ownInn || null;
     const r = await extractContract(this.cfg(), buf, KINDS[ext]!.kind, file.mime, ownInn, m.document?.file_name ?? null);
@@ -419,6 +485,60 @@ export class DocBotService {
     const base: ChatState = { step: 'idle', extracted: ex, method: r.method, file, appendTo: prev.appendTo ?? null, appendNumber: prev.appendNumber ?? null };
     if (!ex.contractNumber) { await this.setState(chatId, { ...base, step: 'notfound' }); return this.send(chatId, 'Номер договора не найден в файле. Напишите его сообщением, например: 1241Ш'); }
     return this.lookup(chatId, user, ex.contractNumber, base);
+  }
+
+  /** «📦 Товар получен» из напоминания: отметка поставки по своему (видимому) договору. */
+  private async markDelivered(chatId: number, user: BotUser, contractId: string) {
+    const c = await this.prisma.contract.findFirst({ where: { AND: [{ id: contractId }, contractScope(user as never)] }, select: { id: true, number: true, deliveredAt: true, supplier: { select: { name: true } } } });
+    if (!c) return this.send(chatId, 'Договор не найден.');
+    if (c.deliveredAt) return this.send(chatId, `📦 Поставка по №${shownContractNo(c.number) || '—'} уже отмечена.`);
+    await this.prisma.contract.update({ where: { id: c.id }, data: { deliveredAt: new Date(), deliveredById: user.id, deliveryNote: 'отмечено в Telegram' } });
+    await this.audit.log({ userId: user.id, userEmail: user.email, action: 'contract.delivery', entity: 'Contract', entityId: c.id, before: { deliveredAt: null }, after: { delivered: true, note: 'отмечено в Telegram' }, meta: { via: 'doc-bot' } });
+    return this.send(chatId, `📦 Отмечено: товар по №${shownContractNo(c.number) || '—'} (${c.supplier.name}) получен. Напоминаний по нему больше не будет.`);
+  }
+
+  /** Платёжка: читаем, ищем заявку/договор поставщика-получателя, предлагаем провести. */
+  private async onPaymentOrder(chatId: number, user: BotUser, buf: Buffer, name: string, text: string) {
+    if (!text.trim()) return this.send(chatId, 'В файле нет текста (скан?). Пришлите PDF платёжного поручения из банк-клиента.');
+    const ownInn = this.cfg().OWN_INN || (await this.memos.template()).ownInn || null;
+    const po = parsePaymentOrder(text, ownInn);
+    const head = `💳 Платёжное поручение${po.docNo ? ` № ${po.docNo}` : ''}${po.date ? ` от ${fmtDateRu(po.date)}` : ''}`;
+    if (!po.amount) return this.send(chatId, `${head}
+⚠ Не нашёл сумму. Проведите оплату на сайте: «Платежи» → «Новый платёж».`);
+    if (!po.recipientInn) return this.send(chatId, `${head}
+Сумма ${fmtAmount(po.amount)} ${po.currency}
+⚠ Не нашёл ИНН получателя — не понимаю, кому оплата.`);
+    const sup = await this.payMatch.supplierByInn(po.recipientInn);
+    if (!sup) return this.send(chatId, `${head}
+Сумма ${fmtAmount(po.amount)} ${po.currency}, получатель ИНН ${po.recipientInn}
+⚠ Контрагента с таким ИНН нет в приложении.`);
+    const targets = (await this.payMatch.targets(sup.id, po.amount, po.currency, user as never)).slice(0, 8);
+    const info = `${head}
+${sup.name} (ИНН ${po.recipientInn}) — ${fmtAmount(po.amount)} ${po.currency}${po.purpose ? `
+Назначение: ${po.purpose.slice(0, 200)}` : ''}`;
+    if (!targets.length) return this.send(chatId, `${info}
+
+⚠ Нет согласованной заявки на эту сумму и договора этого поставщика с долгом не меньше суммы. Проведите оплату на сайте: «Платежи» → «Новый платёж».`);
+    const file = await storeBuffer(buf, name, this.cfg().UPLOAD_DIR);
+    await this.setState(chatId, { step: 'payorder_pick', payorder: { ...po, file }, payTargets: targets });
+    const label = (t: PayTarget) => t.kind === 'request' ? `✅ Заявка: №${shownContractNo(t.contractNo).slice(0, 22) || '—'} — ${fmtAmount(t.amount)}` : `✅ Договор №${shownContractNo(t.contractNo).slice(0, 22) || '—'} (долг ${fmtAmount(t.debt)})`;
+    const lead = targets[0]!.kind === 'request' ? (targets.length === 1 ? 'Нашёл согласованную заявку на эту сумму. Провести оплату и закрыть заявку?' : 'Несколько заявок на эту сумму — выберите, какую закрыть:') : 'Заявки на эту сумму нет. Отнести оплату на договор:';
+    return this.send(chatId, `${info}
+
+${lead}`, [...targets.map((t, i) => [{ text: label(t), callback_data: `pot:${i}` }]), [{ text: '✖ Отмена', callback_data: 'cancel' }]]);
+  }
+
+  private async postPaymentOrder(chatId: number, user: BotUser & { role: string }, st: ChatState, i: number) {
+    const po = st.payorder!, t = st.payTargets?.[i];
+    if (!t) return this.send(chatId, 'Вариант устарел — пришлите платёжку ещё раз.');
+    const today = tashkentToday();
+    const date = po.date && po.date <= today ? po.date : today;
+    await this.setState(chatId, { step: 'idle' });
+    const res = await this.payMatch.post(user, t, { amount: po.amount!, date, docNo: po.docNo, comment: `Платёжка${po.docNo ? ` № ${po.docNo}` : ''} из Telegram${po.purpose ? `: ${po.purpose}` : ''}`, key: `porder:${po.file.sha256}`, via: 'doc-bot', file: po.file });
+    const what = `${fmtAmount(po.amount!)} ${t.currency} · ${t.supplier} · №${shownContractNo(t.contractNo) || '—'}`;
+    return this.send(chatId, res.approved
+      ? `✅ Оплата проведена и подтверждена: ${what}.${t.kind === 'request' ? ' Заявка закрыта.' : ''} Сумма уже в «Оплачено» (дашборд, договор, Google Таблица). Платёжка приложена к платежу.`
+      : `⏳ Платёж создан: ${what}.${t.kind === 'request' ? ' Заявка закрыта.' : ''} Ждёт подтверждения в «Платежах» (${res.why}). Платёжка приложена к платежу.`);
   }
 
   private async onText(chatId: number, user: { id: string; email: string; name: string; permissions: readonly string[] }, text: string) {
@@ -546,6 +666,15 @@ export class DocBotService {
     if (!user.permissions.includes('contracts.manage')) return this.send(chatId, 'Нет права создавать договоры.');
     const orderNo = project?.trim().slice(0, 300) || null;
     const exec = executor?.trim().slice(0, 100) || null;
+    // Тот же файл уже прикреплён к договору — не заводим дубль молча
+    if (!st.forceCreate) {
+      const dup = await this.memos.findDuplicate(st.extracted!, st.file?.sha256, user as never);
+      if (dup?.reason === 'file') {
+        await this.setState(chatId, { ...st, step: 'c_exec', dup: { id: dup.id, number: dup.number, visible: dup.visible, project: orderNo, executor: exec } });
+        return this.send(chatId, `⚠ Этот же файл уже загружен${dup.visible ? ` — договор №${shownContractNo(dup.number) || '—'} (${dup.supplier})` : ' к договору другого сотрудника'}. Создать ещё один договор?`,
+          [...(dup.visible ? [[{ text: `📄 Это он — работать с №${shownContractNo(dup.number).slice(0, 25) || '—'}`, callback_data: 'dup:use' }]] : []), [{ text: '➕ Всё равно создать новый', callback_data: 'dup:new' }], [{ text: '✖ Отмена', callback_data: 'cancel' }]]);
+      }
+    }
     if (exec) await this.memos.rememberExecutor(user.id, exec);
     const c = await this.memos.createContractFromExtract({ ...st.extracted!, orderNo }, user.id, user.email, st.supplierHint, exec);
     await this.send(chatId, `${st.extracted!.specNo ? '' : 'Договор №'}${shownContractNo(c.number)} — создан в реестре${orderNo ? `, заказ/проект: ${orderNo}` : ''}${exec ? `, исполнитель: ${exec}${st.execAuto ? ' (как в прошлый раз; сменить — /exec)' : ' (запомнил — дальше спрашивать не буду; сменить — /exec)'}` : ''}. Он появится и в Google Таблице — новой строкой после последнего договора.`);
@@ -686,6 +815,10 @@ export class DocBotService {
 
   private async onButton(chatId: number, user: { id: string; email: string; name: string; permissions: readonly string[] }, data: string) {
     const st = await this.state(chatId);
+    if (data.startsWith('dlv:')) return this.markDelivered(chatId, user, data.slice(4));
+    if (data === 'dup:new' && st.dup && st.extracted) return this.createFromFile(chatId, user, { ...st, forceCreate: true, dup: null }, st.dup.project, st.dup.executor);
+    if (data === 'dup:use' && st.dup?.visible) return this.choose(chatId, { ...st, step: 'idle', contractId: st.dup.id, dup: null }, user.id);
+    if (data.startsWith('pot:') && st.step === 'payorder_pick' && st.payorder) return this.postPaymentOrder(chatId, user as BotUser & { role: string }, st, Number(data.slice(4)));
     if (data === 'cancel') { await this.setState(chatId, { step: 'idle' }); return this.send(chatId, 'Отменено. Пришлите другой договор, когда понадобится.'); }
     if (data.startsWith('pick:') && st.step === 'pick') {
       const id = st.candidates?.[Number(data.slice(5))];
@@ -894,6 +1027,7 @@ export class DocBotService {
       throw e;
     }
     await this.setState(chatId, { step: 'idle' });
+    if (!memo.addedLine) void this.approval().start(memo.id);   // согласующим — в Telegram (в фоне)
     const d = await this.memos.details(memo.id);
     const { buf, filename } = await this.memos.pdf(memo.id);
     const total = d.totals.map((t) => `${fmtAmount(t.amount)} ${t.currency}`).join(' + ');

@@ -5,15 +5,66 @@ import { api, money } from '@/lib/api';
 import { useLiveRefresh } from '@/lib/live';
 import { useSession } from '@/lib/session';
 import { ContractPicker, Modal, type PickedContract } from '@/lib/ui';
-import { confirmDialog } from '@/lib/dialogs';
+import { confirmDialog, promptDialog } from '@/lib/dialogs';
 import { ProfileForm, type Profile } from '@/lib/memo-profile';
 
 type Memo = {
   id: string; number: string; memoDate: string; contract: { id: string; number: string | null }; supplier: { id: string; name: string };
   amount: string; currency: string; percent: string; stage: string; stageLabel: string; note: string; responsible: string; source: string;
   status: 'ACTIVE' | 'CANCELLED'; requestStatus: string | null; pay: Pay | null; viewUrl: string; mine: boolean;
+  approvals: Approval[]; myTurn: boolean;
   lines: { position: number; contract: { id: string; number: string | null }; supplier: { id: string; name: string }; amount: string; currency: string; note: string; requestStatus: string | null; pay: Pay | null }[];
 };
+type Approval = { step: number; title: string; status: 'WAITING' | 'PENDING' | 'APPROVED' | 'REJECTED'; label: string; approver: string | null; decidedBy: string | null; decidedAt: string | null; reason: string | null };
+type ApprovalSettings = { enabled: boolean; steps: { title: string; userId: string | null }[]; users: { id: string; name: string; email: string; role: string }[] };
+const dtShort = (s: string) => new Date(s).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+
+/** Цепочка подписей записки: кто согласовал и когда, чей шаг сейчас. */
+function ApprovalChain({ list }: { list: Approval[] }) {
+  if (!list.length) return null;
+  return (
+    <ol className="memo-chain text-xs mt-1 space-y-0.5" aria-label="Согласование">
+      {list.map((a) => (
+        <li key={a.step} className={a.status === 'APPROVED' ? 'b-ok' : a.status === 'REJECTED' ? 'b-err' : a.status === 'PENDING' ? 'b-warn' : 'muted'}>
+          {a.status === 'APPROVED' ? '✓' : a.status === 'REJECTED' ? '✖' : a.status === 'PENDING' ? '⏳' : '·'} {a.title}
+          {a.status === 'APPROVED' || a.status === 'REJECTED' ? <> — {a.decidedBy ?? '—'}{a.decidedAt ? `, ${dtShort(a.decidedAt)}` : ''}{a.reason ? `: ${a.reason}` : ''}</> : a.approver ? <span className="muted"> ({a.status === 'PENDING' ? 'ждёт' : 'затем'}: {a.approver})</span> : null}
+        </li>))}
+    </ol>
+  );
+}
+
+/** Настройка электронного согласования: шаги (должности из бланка) и кто согласует каждый шаг. */
+function ApprovalEditor({ onClose }: { onClose: () => void }) {
+  const [a, setA] = useState<ApprovalSettings | null>(null);
+  const [error, setError] = useState('');
+  useEffect(() => { api<ApprovalSettings>('GET', '/memos/approval').then(setA).catch((e) => setError(e.message)); }, []);
+  if (!a) return <Modal title="Согласование записок" onClose={onClose}><p className="muted">{error || 'Загрузка…'}</p></Modal>;
+  const save = async () => { try { await api('PUT', '/memos/approval', { enabled: a.enabled, steps: a.steps }); onClose(); } catch (e) { setError((e as Error).message); } };
+  return (
+    <Modal title="Электронное согласование записок" onClose={onClose}>
+      <p className="muted text-sm">Записка проходит подписи по порядку. Каждый согласующий получает её в Telegram с кнопками «Согласовать» и «Отклонить» и видит на этой странице. Бухгалтерия может оплачивать, только когда согласуют все. На бланке рядом с подписью печатается «согласовано» и время.</p>
+      <label className="flex items-center gap-2 cursor-pointer"><input type="checkbox" checked={a.enabled} onChange={(e) => setA({ ...a, enabled: e.target.checked })} />Включить цепочку согласования</label>
+      <p className="muted text-xs">Выключено — записку в Telegram получают все, кто может согласовывать платежи, и согласуют её одной кнопкой.</p>
+      <div className="space-y-2">
+        {a.steps.map((s, i) => (
+          <div key={i} className="flex gap-2 items-center flex-wrap">
+            <span className="muted text-xs w-5">{i + 1}.</span>
+            <input className="input flex-1" aria-label={`Шаг ${i + 1}: должность`} value={s.title} onChange={(e) => setA({ ...a, steps: a.steps.map((x, j) => (j === i ? { ...x, title: e.target.value } : x)) })} />
+            <select className="input w-56" aria-label={`Шаг ${i + 1}: кто согласует`} value={s.userId ?? ''} onChange={(e) => setA({ ...a, steps: a.steps.map((x, j) => (j === i ? { ...x, userId: e.target.value || null } : x)) })}>
+              <option value="">— выберите сотрудника —</option>
+              {a.users.map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}
+            </select>
+            <button className="btn" aria-label="Убрать шаг" onClick={() => setA({ ...a, steps: a.steps.filter((_, j) => j !== i) })}>×</button>
+          </div>))}
+        <button className="btn" onClick={() => setA({ ...a, steps: [...a.steps, { title: '', userId: null }] })}>+ Шаг</button>
+      </div>
+      <p className="muted text-xs">Должности на бланке должны совпадать с названиями шагов — тогда отметка «согласовано» встанет у нужной подписи.</p>
+      {error && <p role="alert" className="b-err text-sm">{error}</p>}
+      <div className="flex justify-end gap-2"><button className="btn" onClick={onClose}>Отмена</button><button className="btn btn-primary" onClick={save}>Сохранить</button></div>
+    </Modal>
+  );
+}
+
 type Created = { number: string; viewUrl: string; addedLine?: number | null; id?: string };
 /** В эту записку добавляется ещё один договор */
 type AppendTo = { id: string; number: string };
@@ -306,6 +357,8 @@ export default function MemosPage() {
   const [adding, setAdding] = useState(false);
   const [initial, setInitial] = useState<PickedContract | null>(null);
   const [editing, setEditing] = useState(false);
+  const [approvalCfg, setApprovalCfg] = useState(false);
+  const [waiting, setWaiting] = useState(0);
   const [exporting, setExporting] = useState(false);
   const [mine, setMine] = useState(false);
   const [created, setCreated] = useState<Created | null>(null);
@@ -316,7 +369,7 @@ export default function MemosPage() {
   useEffect(() => { const v = new URLSearchParams(window.location.search).get('q'); setQuery(v && v.trim().length >= 2 ? v.trim() : ''); }, []);
   const load = useCallback(() => {
     if (query === null) return;
-    api<{ items: Memo[] }>('GET', `/memos${query ? `?q=${encodeURIComponent(query)}` : ''}`).then((r) => { setItems(r.items); setError(''); }).catch((e) => setError(e.message));
+    api<{ items: Memo[]; waiting: number }>('GET', `/memos${query ? `?q=${encodeURIComponent(query)}` : ''}`).then((r) => { setItems(r.items); setWaiting(r.waiting ?? 0); setError(''); }).catch((e) => setError(e.message));
   }, [query]);
   useEffect(() => { load(); }, [load]);
   useLiveRefresh(load);
@@ -331,6 +384,15 @@ export default function MemosPage() {
     if (!await confirmDialog(`Отменить записку ${m.number}? Заявка на оплату по ней тоже будет отменена.`)) return;
     try { await api('POST', `/memos/${m.id}/cancel`); load(); } catch (e) { setError((e as Error).message); }
   };
+  const approve = async (m: Memo) => {
+    if (!await confirmDialog(`Согласовать записку ${m.number}?`)) return;
+    try { await api('POST', `/memos/${m.id}/approve`); load(); } catch (e) { setError((e as Error).message); }
+  };
+  const reject = async (m: Memo) => {
+    const reason = await promptDialog(`Отклонить записку ${m.number}. Причина (её увидит автор):`, '');
+    if (!reason) return;
+    try { await api('POST', `/memos/${m.id}/reject`, { reason }); load(); } catch (e) { setError((e as Error).message); }
+  };
   const remove = async (m: Memo) => {
     if (!await confirmDialog(`Удалить записку ${m.number} безвозвратно?\n\nОна исчезнет из списка вместе со своими отменёнными заявками на оплату. Вернуть её будет нельзя.`)) return;
     try { await api('DELETE', `/memos/${m.id}`); load(); } catch (e) { setError((e as Error).message); }
@@ -342,10 +404,11 @@ export default function MemosPage() {
           <h1 className="text-xl font-semibold">Служебные записки</h1>
           <p className="muted">Записка на оплату по договору: сумма считается по графику договора или остатку, вместе с запиской создаётся заявка на оплату. Печать — 3 экземпляра на листе A4.</p>
         </div>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
           <button className="btn" onClick={() => setExporting(true)}>⬇ Выгрузить за период</button>
           {can('payments.create') && <button className="btn" onClick={() => setMine(true)}>Мои данные</button>}
           {can('settings.manage') && <button className="btn" onClick={() => setEditing(true)}>Бланк</button>}
+          {can('settings.manage') && <button className="btn" onClick={() => setApprovalCfg(true)}>Согласование</button>}
           {can('payments.create') && <button className="btn btn-primary" onClick={() => setAdding(true)}>+ Записка</button>}
         </div>
       </div>
@@ -354,6 +417,7 @@ export default function MemosPage() {
         <a href={created.viewUrl} target="_blank" rel="noreferrer">Открыть для печати</a>
         {created.id && <button className="btn" style={{ padding: '2px 10px' }} onClick={() => { setAppendTo({ id: created.id!, number: created.number }); setAdding(true); }}>➕ Добавить ещё договор</button>}</p>}
       {error && <p role="alert" className="b-err">{error}</p>}
+      {waiting > 0 && <p role="status" className="panel p-3 b-warn">✍️ Ждут вашего согласования: <b>{waiting}</b> — кнопки «Согласовать» и «Отклонить» у записок ниже (или в Telegram).</p>}
       {query && <p role="status" className="panel p-3 flex gap-3 items-center flex-wrap text-sm"><span>Найдено по «<b>{query}</b>»: {items?.length ?? '…'}</span>
         <button className="btn" style={{ padding: '2px 10px' }} onClick={() => { window.history.replaceState(null, '', '/memos'); setItems(null); setQuery(''); }}>Показать все записки</button></p>}
       {can('payments.create') && !query && <TelegramPanel />}
@@ -375,6 +439,7 @@ export default function MemosPage() {
                   <td><div>
                     <Link className="underline" href={`/contracts/${m.contract.id}`}>{m.contract.number ?? 'договор'}</Link>
                     <div className="muted text-xs">{m.supplier.name}</div>
+                    <ApprovalChain list={m.approvals ?? []} />
                   </div></td>
                   <td className="text-right num"><div>
                     <div className="tabular-nums whitespace-nowrap font-semibold">{money(m.amount, m.currency)}</div>
@@ -384,6 +449,8 @@ export default function MemosPage() {
                   <td><div><span className={`badge ${rt}`}>{rl}</span><PayNote pay={m.pay} amount={m.amount} currency={m.currency} status={m.requestStatus} /></div></td>
                   <td className="text-right memo-act">
                     <div className="memo-btns">
+                      {m.myTurn && <button className="btn btn-primary" onClick={() => approve(m)}>✅ Согласовать</button>}
+                      {m.myTurn && <button className="btn" onClick={() => reject(m)}>✖ Отклонить</button>}
                       <a className="btn" href={`/api/memos/${m.id}/pdf`} target="_blank" rel="noreferrer">Печать</a>
                       {m.status === 'ACTIVE' && m.mine && can('payments.create') && <button className="btn" title="Добавить в эту записку ещё один договор" onClick={() => { setAppendTo({ id: m.id, number: m.number }); setAdding(true); }}>+ Договор</button>}
                       {m.status === 'ACTIVE' && can('payments.create') && <button className="btn" onClick={() => cancel(m)}>Отменить</button>}
@@ -411,6 +478,7 @@ export default function MemosPage() {
       </section>
       {adding && <NewMemo initial={initial} appendTo={appendTo} onDone={(m) => { setCreated(m); load(); }} onClose={() => { setAdding(false); setInitial(null); setAppendTo(null); }} />}
       {editing && <TemplateEditor onClose={() => setEditing(false)} />}
+      {approvalCfg && <ApprovalEditor onClose={() => { setApprovalCfg(false); load(); }} />}
       {mine && <MyMemoData onClose={() => setMine(false)} />}
       {exporting && <ExportMemos onClose={() => setExporting(false)} />}
     </div>

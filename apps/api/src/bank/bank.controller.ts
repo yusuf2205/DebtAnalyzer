@@ -8,10 +8,12 @@ import type { AuthUser } from '../common/types';
 import { parse } from '../common/zod';
 import { PrismaService } from '../prisma/prisma.service';
 import { BankService, LINE_LABEL } from './bank.service';
+import { PayMatchService, type PayTarget } from '../payments/pay-match.service';
+import { dec } from '@pf/shared';
 
 @Controller('bank')
 export class BankController {
-  constructor(private bank: BankService, private prisma: PrismaService, private audit: AuditService) {}
+  constructor(private bank: BankService, private prisma: PrismaService, private audit: AuditService, private payMatch: PayMatchService) {}
 
   @Get('statements')
   @RequirePermission('reconciliation.view')
@@ -45,6 +47,7 @@ export class BankController {
     const lines = await this.prisma.bankLine.findMany({ where: { statementId: id, ...(q.status ? { status: q.status } : {}) }, orderBy: { rowNumber: 'asc' } });
     const contracts = new Map((await this.prisma.contract.findMany({ where: { id: { in: lines.map((l) => l.contractId!).filter(Boolean) } }, select: { id: true, number: true, supplier: { select: { id: true, name: true } } } })).map((c) => [c.id, c]));
     const suppliers = new Map((await this.prisma.supplier.findMany({ where: { id: { in: lines.map((l) => l.supplierId!).filter(Boolean) } }, select: { id: true, name: true } })).map((s) => [s.id, s]));
+    const suggest = await this.suggestions(lines);
     const sum = (st2: string) => lines.filter((l) => l.status === st2).reduce((a, l) => a + Number(l.amount), 0).toFixed(2);
     return {
       statement: { id: st.id, filename: st.filename, accountNo: st.accountNo, currency: st.currency, createdAt: st.createdAt, periodFrom: st.periodFrom?.toISOString().slice(0, 10) ?? null, periodTo: st.periodTo?.toISOString().slice(0, 10) ?? null },
@@ -54,7 +57,9 @@ export class BankController {
         id: l.id, rowNumber: l.rowNumber, date: l.date.toISOString().slice(0, 10), amount: l.amount.toFixed(2), currency: l.currency, counterparty: l.counterparty, inn: l.inn, purpose: l.purpose, docNo: l.docNo,
         status: l.status, matchKind: l.matchKind, paymentId: l.paymentId, sheetChangeId: l.sheetChangeId?.toString() ?? null, note: l.note,
         supplier: l.supplierId ? suppliers.get(l.supplierId) ?? null : null, contract: l.contractId ? contracts.get(l.contractId) ?? null : null,
+        suggest: suggest.has(l.id) ? { requestId: (suggest.get(l.id) as PayTarget & { kind: 'request' }).requestId, contractNo: suggest.get(l.id)!.contractNo } : null,
       })),
+      matched: suggest.size,
       missing: await this.bank.missingInBank(id),
     };
   }
@@ -90,6 +95,44 @@ export class BankController {
   @Post('lines/:id/reopen')
   @RequirePermission('reconciliation.resolve')
   reopen(@CurrentUser() u: AuthUser, @Param('id', ParseUUIDPipe) id: string, @Body() body: unknown, @ClientIp() ip: string | null) { return this.bank.resolve(u, id, 'reopen', this.note(body), ip); }
+
+  /**
+   * Автосверка: строка «нет в учёте», поставщик найден по ИНН, и у него ровно одна согласованная заявка на ту же сумму
+   * (и её не забрала другая строка выписки) — такую строку можно провести одной кнопкой.
+   */
+  private async suggestions(lines: { id: string; status: string; supplierId: string | null; amount: { toFixed(n: number): string }; currency: string }[]) {
+    const out = new Map<string, PayTarget>(), taken = new Set<string>();
+    for (const l of lines) {
+      if (l.status !== 'UNMATCHED' || !l.supplierId) continue;
+      const reqs = (await this.payMatch.targets(l.supplierId, l.amount.toFixed(2), l.currency)).filter((t) => t.kind === 'request' && !taken.has(t.requestId));
+      if (reqs.length !== 1) continue;
+      taken.add((reqs[0] as PayTarget & { kind: 'request' }).requestId);
+      out.set(l.id, reqs[0]!);
+    }
+    return out;
+  }
+
+  /** «Провести все совпавшие»: по каждой такой строке — платёж датой выписки, заявка закрывается, строка — «создан платёж». */
+  @Post('statements/:id/post-matched')
+  @RequirePermission('reconciliation.resolve')
+  async postMatched(@CurrentUser() u: AuthUser, @Param('id', ParseUUIDPipe) id: string, @ClientIp() ip: string | null) {
+    if (!u.permissions.includes('payments.create')) throw new ForbiddenException('Нужно право «Создание платежей»');
+    const lines = await this.prisma.bankLine.findMany({ where: { statementId: id, status: 'UNMATCHED' }, orderBy: { rowNumber: 'asc' } });
+    const sug = await this.suggestions(lines);
+    let posted = 0, approved = 0; const failed: string[] = [];
+    let total = dec(0);
+    for (const l of lines) {
+      const t = sug.get(l.id);
+      if (!t) continue;
+      try {
+        const res = await this.payMatch.post(u, t, { amount: l.amount.toFixed(2), date: l.date.toISOString().slice(0, 10), docNo: l.docNo, comment: `Банковская выписка${l.purpose ? `: ${l.purpose}` : ''}`, key: `bank:${l.fingerprint}`, via: 'bank' }, ip);
+        await this.prisma.bankLine.update({ where: { id: l.id }, data: { status: 'CREATED', paymentId: res.payment.id, contractId: t.contractId, matchKind: 'request', note: res.approved ? 'проведено автосверкой: заявка закрыта, платёж подтверждён' : `проведено автосверкой: заявка закрыта, платёж ждёт подтверждения (${res.why})`, resolvedById: u.id, resolvedAt: new Date() } });
+        posted++; if (res.approved) approved++; total = total.plus(l.amount.toString());
+      } catch (e) { failed.push(`строка ${l.rowNumber}: ${(e as Error).message}`); }
+    }
+    await this.audit.log({ userId: u.id, userEmail: u.email, action: 'bank.post_matched', entity: 'BankStatement', entityId: id, meta: { posted, approved, total: total.toFixed(2), failed }, ip });
+    return { posted, approved, pending: posted - approved, total: total.toFixed(2), failed };
+  }
 
   @Post('lines/:id/payment')
   @RequirePermission('reconciliation.resolve')
