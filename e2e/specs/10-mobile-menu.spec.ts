@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { loginAs } from '../helpers';
+import { loginAs, openAccount } from '../helpers';
 
 test.describe('Выдвижное меню на телефоне', () => {
   test('кнопка открывает меню; переход, Esc и тап по фону закрывают; на компьютере постоянная панель', async ({ browser }) => {
@@ -15,8 +15,10 @@ test.describe('Выдвижное меню на телефоне', () => {
     await burger.click();
     const menu = page.getByRole('dialog', { name: 'Меню' });
     await expect(menu).toBeVisible();
-    await expect(menu.getByRole('button', { name: 'Выйти' })).toBeVisible();      // кнопки аккаунта доступны без прокрутки вбок
-    await expect(menu.getByRole('link', { name: 'Сменить пароль' })).toBeVisible();
+    const profile = await openAccount(page, menu);                                 // своё имя внизу меню → меню профиля
+    await expect(profile.getByRole('button', { name: 'Выйти' })).toBeVisible();     // кнопки аккаунта доступны без прокрутки вбок
+    await expect(profile.getByRole('link', { name: 'Сменить пароль' })).toBeVisible();
+    await expect(profile.getByRole('group', { name: 'Администрирование' })).toHaveCount(0);
     await expect(menu.getByRole('link', { name: 'Пользователи' })).toHaveCount(0); // права учитываются так же, как на компьютере
 
     await page.keyboard.press('Escape');

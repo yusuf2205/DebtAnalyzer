@@ -43,6 +43,9 @@ const schema = z.object({
   APP_BASE_URL: z.string().url().optional(),
   // Бот документов (отдельный от бота уведомлений): договор -> служебная записка на оплату.
   DOC_BOT_TOKEN: z.string().optional(),
+  // Push-уведомления: ключи VAPID (необязательно — без них создаются один раз и хранятся в базе)
+  VAPID_PUBLIC_KEY: z.string().optional(),
+  VAPID_PRIVATE_KEY: z.string().optional(),
   DOC_BOT_API_BASE: z.string().optional(), // только при NODE_ENV=test
   /** Ключ Claude API: чтение договоров (в т. ч. сканов и фото). Без ключа читаются только DOCX и PDF с текстом. */
   ANTHROPIC_API_KEY: z.string().optional(),

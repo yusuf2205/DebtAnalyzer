@@ -1,5 +1,6 @@
 'use client';
 import { useEffect, useState, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import { api, money } from './api';
 import { Icon } from './icons';
 
@@ -165,9 +166,9 @@ export function ExportLink({ href, children }: { href: string; children: ReactNo
   return <a className="btn" href={`/api${href}`} download>{children}</a>;
 }
 
-/** Простое модальное окно (Esc и клик по фону закрывают). */
+/** Простое модальное окно (Esc и клик по фону закрывают). Выводится поверх всей страницы (в body), где бы ни была кнопка. */
 export function Modal({ title, onClose, children, wide }: { title: string; onClose: () => void; children: ReactNode; wide?: boolean | 'xl' }) {
-  return (
+  const box = (
     <div role="dialog" aria-modal="true" aria-label={title} className="modal-backdrop"
       onMouseDown={(e) => e.target === e.currentTarget && onClose()} onKeyDown={(e) => e.key === 'Escape' && onClose()}>
       <div className={`panel modal-card w-full ${wide === 'xl' ? 'max-w-4xl' : wide ? 'max-w-xl' : 'max-w-lg'} p-5 space-y-3 max-h-[90vh] overflow-auto`} style={{ borderRadius: 22 }}>
@@ -176,6 +177,8 @@ export function Modal({ title, onClose, children, wide }: { title: string; onClo
       </div>
     </div>
   );
+  // Иначе окно из боковой панели (у неё свой слой) оказывалось под карточками страницы
+  return typeof document === 'undefined' ? box : createPortal(box, document.body);
 }
 
 /** Выбор контрагента поиском (для фильтров). */

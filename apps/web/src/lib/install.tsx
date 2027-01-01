@@ -23,7 +23,8 @@ const isIos = () => typeof navigator !== 'undefined' && /iphone|ipad|ipod/i.test
  * Chrome, Edge, Android — системное окно установки; iPhone/iPad — короткая инструкция (Safari не даёт установить кнопкой).
  * Уже установленное приложение кнопку не показывает.
  */
-export function InstallButton() {
+/** variant="menu" — пункт меню профиля. */
+export function InstallButton({ variant }: { variant?: 'menu' } = {}) {
   const [, force] = useState(0);
   const [help, setHelp] = useState(false);
   const [installed, setInstalled] = useState(true);   // до проверки на клиенте не показываем (без мигания при серверной отрисовке)
@@ -50,7 +51,9 @@ export function InstallButton() {
   const inst = INSTALLER[detectOs()];
   return (
     <>
-      <button className="btn whitespace-nowrap" title="Установить приложение" onClick={click}><Icon name="download" size={16} /><span className="nl-label">Установить приложение</span></button>
+      {variant === 'menu'
+        ? <button type="button" className="am-item" onClick={click}><Icon name="download" size={16} /><span className="flex-1 text-left">Установить приложение</span></button>
+        : <button className="btn whitespace-nowrap" title="Установить приложение" onClick={click}><Icon name="download" size={16} /><span className="nl-label">Установить приложение</span></button>}
       {help && (
         <Modal title="Установить приложение" onClose={() => setHelp(false)}>
           {inst ? (<>

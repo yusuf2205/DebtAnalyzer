@@ -1,14 +1,20 @@
 // Procurement Finance для Windows и Linux: окно приложения с сайтом https://finance.toppro.uz.
-// Интерфейс и данные приходят с сервера, поэтому обновлять приложение при изменениях сайта не нужно.
+// Интерфейс и данные приходят с сервера (сайт сам переходит на новую версию, данные обновляются без перезагрузки).
+// Само приложение-окно обновляется в фоне (electron-updater): новая версия скачивается тихо и ставится при закрытии.
 // Безопасность: в окне нет доступа к Node.js (contextIsolation + sandbox), открываются только страницы своего сайта,
 // остальные ссылки — во внешнем браузере.
 const { app, BrowserWindow, Menu, shell, session } = require('electron');
+let autoUpdater = null;
+try { ({ autoUpdater } = require('electron-updater')); } catch { /* запуск из исходников без зависимостей */ }
 const path = require('node:path');
 
 const APP_URL = process.env.PF_APP_URL || 'https://finance.toppro.uz';
 const ORIGIN = new URL(APP_URL).origin;
 const START = `${ORIGIN}/dashboard`;
 const isOwn = (url) => { try { return new URL(url).origin === ORIGIN; } catch { return false; } };
+
+// Windows: уведомления сайта показываются от имени приложения (иначе система их не выводит)
+if (process.platform === 'win32') app.setAppUserModelId('uz.toppro.finance');
 
 // Второй запуск — показать уже открытое окно
 if (!app.requestSingleInstanceLock()) app.quit();
@@ -78,7 +84,20 @@ app.whenReady().then(() => {
   });
 
   createWindow();
+  startAutoUpdate();
 });
+
+// Фоновое обновление приложения: проверка при запуске и каждые 4 часа; новая версия скачивается тихо и
+// устанавливается при закрытии приложения (следующий запуск — уже новая). Ошибки сети не мешают работе.
+function startAutoUpdate() {
+  if (!autoUpdater || !app.isPackaged || process.env.PF_NO_UPDATE) return;
+  autoUpdater.autoDownload = true;
+  autoUpdater.autoInstallOnAppQuit = true;
+  autoUpdater.on('error', () => {});
+  const check = () => autoUpdater.checkForUpdates().catch(() => {});
+  setTimeout(check, 15_000);
+  setInterval(check, 4 * 60 * 60 * 1000);
+}
 
 app.on('window-all-closed', () => app.quit());
 

@@ -90,6 +90,8 @@ model User {
   twoFactor          String?
   /// Подсказки для новых пользователей: когда сотрудник прошёл или пропустил знакомство с сайтом (null — покажутся при входе)
   tourSeenAt         DateTime?
+  pushSubscriptions  PushSubscription[]
+  notifications      UserNotification[]
   contractsCreated   Contract[]        @relation("ContractCreatedBy")
   contractComments   ContractComment[]
   loginChallenges    LoginChallenge[]
@@ -867,4 +869,34 @@ model ContractItem {
 
   @@index([contractId])
   @@index([nameKey])
+}
+
+/// Push-уведомления: подписка браузера или приложения (Android, Chrome, Edge, Firefox, iPhone с сайтом на экране «Домой»)
+model PushSubscription {
+  id         String    @id @default(uuid())
+  userId     String
+  user       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  endpoint   String    @unique
+  p256dh     String
+  auth       String
+  userAgent  String?
+  failures   Int       @default(0)
+  lastOkAt   DateTime?
+  createdAt  DateTime  @default(now())
+
+  @@index([userId])
+}
+
+/// Личные уведомления сотрудника (колокольчик на сайте; они же уходят push и в Telegram)
+model UserNotification {
+  id        String    @id @default(uuid())
+  userId    String
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  title     String
+  body      String
+  url       String?
+  createdAt DateTime  @default(now())
+  readAt    DateTime?
+
+  @@index([userId, createdAt])
 }

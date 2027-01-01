@@ -1,4 +1,4 @@
-import { expect, type APIRequestContext, type Browser, type BrowserContext, type Page } from '@playwright/test';
+import { expect, type APIRequestContext, type Browser, type BrowserContext, type Locator, type Page } from '@playwright/test';
 import ExcelJS from 'exceljs';
 
 export const API = 'http://localhost:4100/api';
@@ -69,4 +69,13 @@ export async function answerDialogs(page: Page, answer?: string | (() => string)
     await dlg.locator('.dlg-actions button').last().click();
     await dlg.waitFor({ state: 'detached' });
   }, opts.once ? { times: 1 } : undefined);
+}
+
+/** Открыть меню профиля (нажатие на своё имя внизу меню): пароль, администрирование, тема, шрифт, подсказки, выход. */
+export async function openAccount(page: Page, scope?: Locator) {
+  const root = scope ?? page.getByRole('complementary');
+  const menu = page.getByRole('dialog', { name: 'Профиль' });
+  if (!(await menu.isVisible())) await root.getByRole('button', { name: /^Меню профиля/ }).click();
+  await expect(menu).toBeVisible();
+  return menu;
 }

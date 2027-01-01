@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { api, loginAs, answerDialogs } from '../helpers';
+import { api, loginAs, answerDialogs, openAccount } from '../helpers';
 
 test.describe('Смена пароля из интерфейса', () => {
   test('ссылка «Сменить пароль» в меню; пароль от 8 символов принимается, короткий и простой — нет; вход с новым паролем', async ({ browser }) => {
@@ -35,7 +35,7 @@ test.describe('Смена пароля из интерфейса', () => {
     await expect(page).toHaveURL(/\/dashboard/);
 
     // добровольная смена через ссылку в меню
-    await page.getByRole('complementary').getByRole('link', { name: 'Сменить пароль' }).click();
+    await (await openAccount(page)).getByRole('link', { name: 'Сменить пароль' }).click();
     await expect(page).toHaveURL(/\/change-password/);
     await page.getByPlaceholder('Текущий пароль', { exact: true }).fill('синий кот 7');
     await page.getByPlaceholder('Новый пароль', { exact: true }).fill('mango-river-41');
@@ -44,7 +44,7 @@ test.describe('Смена пароля из интерфейса', () => {
     await expect(page).toHaveURL(/\/dashboard/);
 
     // вход с новым паролем
-    await page.getByRole('button', { name: 'Выйти' }).click();
+    await (await openAccount(page)).getByRole('button', { name: 'Выйти' }).click();
     await expect(page).toHaveURL(/\/login/);
     await page.getByLabel('Email').fill(email);
     await page.getByLabel('Пароль').fill('mango-river-41');

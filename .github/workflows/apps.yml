@@ -1,6 +1,8 @@
 # Приложения для компьютера (Windows .exe, Linux AppImage и .deb): сборка и публикация в GitHub Release «apps».
 # Страница «Установить приложение» ссылается на файлы этого релиза (постоянные имена, всегда последняя версия).
 # Приложения — окно с сайтом finance.toppro.uz, поэтому пересобирать их нужно только при изменениях в clients/desktop.
+# Установленные приложения обновляются сами (electron-updater): читают latest.yml / latest-linux.yml из того же релиза,
+# скачивают новую версию в фоне и ставят её при закрытии. Номер версии — 1.1.<номер сборки>, он растёт с каждой сборкой.
 # Android-приложение (clients/android) подписывается ключом, который не хранится в репозитории, и собирается локально
 # (см. clients/README.md); готовый APK лежит в apps/web/public/downloads.
 name: Apps
@@ -25,12 +27,16 @@ jobs:
         include:
           - os: windows-latest
             script: dist:win
-            files: clients/desktop/dist/ProcurementFinance-Setup.exe
+            files: |
+              clients/desktop/dist/ProcurementFinance-Setup.exe
+              clients/desktop/dist/ProcurementFinance-Setup.exe.blockmap
+              clients/desktop/dist/latest.yml
           - os: ubuntu-latest
             script: dist:linux
             files: |
               clients/desktop/dist/ProcurementFinance.AppImage
               clients/desktop/dist/ProcurementFinance.deb
+              clients/desktop/dist/latest-linux.yml
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     defaults:
@@ -44,6 +50,9 @@ jobs:
           cache: npm
           cache-dependency-path: clients/desktop/package-lock.json
       - run: npm ci
+      - name: Версия сборки (для автообновления установленных приложений)
+        shell: bash
+        run: npm version "1.1.${{ github.run_number }}" --no-git-tag-version --allow-same-version
       - run: npm run ${{ matrix.script }}
       - uses: actions/upload-artifact@v4
         with:

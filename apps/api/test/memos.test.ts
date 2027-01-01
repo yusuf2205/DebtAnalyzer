@@ -4,7 +4,9 @@ import JSZip from 'jszip';
 import { randomUUID } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
 import request from 'supertest';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import webpush from 'web-push';
+import { createECDH, randomBytes } from 'node:crypto';
 import { checkAgainstText, docAmendment, docSpec, findAmount, parseContractText, parseFilename, parseSupplier, wordsToAmount } from '../src/memos/contract-extract';
 import { memoContractCell, numberHasDate, specOf, splitSupplierInn } from '../src/memos/memo-format';
 import { MemosService, specContractNo } from '../src/memos/memos.service';
@@ -2366,5 +2368,72 @@ describe('подсказки для новых пользователей', () =
       await put(admin, '/api/auth/tour/settings').send({ enabled: true });
     }
     expect((await get(admin, '/api/auth/tour/settings')).body).toEqual({ enabled: true });
+  });
+});
+
+describe('push-уведомления и колокольчик', () => {
+  const b64u = (b: Buffer) => b.toString('base64url');
+  const subOf = (endpoint: string) => { const e = createECDH('prime256v1'); e.generateKeys(); return { endpoint, keys: { p256dh: b64u(e.getPublicKey()), auth: b64u(randomBytes(16)) } }; };
+
+  it('подписка устройства; уведомление бота уходит push и в колокольчик (без Telegram); ссылка — страница сайта; прочитано; «версия данных» меняется', async () => {
+    const sent: { endpoint: string; payload: any }[] = [];
+    const spy = vi.spyOn(webpush, 'sendNotification').mockImplementation((async (s: { endpoint: string }, payload: string) => { sent.push({ endpoint: s.endpoint, payload: JSON.parse(payload) }); return { statusCode: 201, body: '', headers: {} }; }) as never);
+    try {
+      const u = await user(admin, `push-${uniq()}@e2e.local`, { role: 'MANAGER' });
+      const k = (await get(u, '/api/push/key')).body;
+      expect(k.publicKey).toMatch(/^[A-Za-z0-9_-]{80,}$/); expect(k.devices).toBe(0);
+      expect((await get(admin, '/api/push/key')).body.publicKey).toBe(k.publicKey);   // одна пара ключей на сервер
+
+      const sub = subOf(`https://push.example.test/${uniq()}`);
+      expect((await post(u, '/api/push/subscribe').send({ subscription: sub, userAgent: 'Android' })).status).toBe(204);
+      expect((await get(u, '/api/push/key')).body.devices).toBe(1);
+      expect((await post(u, '/api/push/subscribe').send({ subscription: { endpoint: 'nope', keys: {} } })).status).toBe(400);
+
+      const v0 = (await get(u, '/api/sheet-sync/version')).body.v;
+      const before = (await get(u, '/api/push/notifications')).body;
+      expect(before).toMatchObject({ items: [], unread: 0, last: null });
+
+      const { DocBotService } = await import('../src/memos/doc-bot.service');
+      const base = process.env.APP_BASE_URL ?? 'https://finance.example.test';
+      await app.get(DocBotService).notifyUser(u.id, '✍️ Служебная записка TEST-1 на согласование\nАвтор: TESTOV\n• TESTOV MCHJ — 100 UZS', [[{ text: 'PDF', url: `${base}/api/memos/public/x.pdf` }, { text: 'На сайте', url: `${base}/memos` }]]);
+      expect(sent).toHaveLength(1);
+      expect(sent[0]!.endpoint).toBe(sub.endpoint);
+      expect(sent[0]!.payload).toMatchObject({ title: '✍️ Служебная записка TEST-1 на согласование', url: '/memos' });
+      expect(sent[0]!.payload.body).toContain('TESTOV MCHJ');
+
+      const list = (await get(u, '/api/push/notifications')).body;
+      expect(list.unread).toBe(1);
+      expect(list.items[0]).toMatchObject({ title: '✍️ Служебная записка TEST-1 на согласование', url: '/memos', readAt: null });
+      expect((await get(u, '/api/sheet-sync/version')).body.v).not.toBe(v0);   // открытые экраны узнают о новом уведомлении сразу
+
+      await app.get(DocBotService).notifyUser(u.id, '💸 По записке TEST-1 поступила оплата');
+      const fresh = (await get(u, `/api/push/notifications?after=${list.last}`)).body;
+      expect(fresh.fresh.map((n: any) => n.title)).toEqual(['💸 По записке TEST-1 поступила оплата']);
+      expect(fresh.unread).toBe(2);
+      expect((await post(u, '/api/push/notifications/read')).status).toBe(204);
+      expect((await get(u, '/api/push/notifications')).body.unread).toBe(0);
+      expect((await get(admin, '/api/push/notifications')).body.items.some((n: any) => n.title.includes('TEST-1'))).toBe(false);   // чужие не видны
+
+      // проверка кнопкой «Включить»: тестовое уведомление себе
+      expect((await post(u, '/api/push/test')).body).toEqual({ sent: 1 });
+
+      // устройство перешло к другому сотруднику (вошёл под своим именем) — уведомления первого туда больше не идут
+      const other = await user(admin, `push-${uniq()}@e2e.local`, { role: 'MANAGER' });
+      expect((await post(other, '/api/push/subscribe').send({ subscription: sub })).status).toBe(204);
+      expect((await get(u, '/api/push/key')).body.devices).toBe(0);
+      sent.length = 0;
+      await app.get(DocBotService).notifyUser(u.id, 'только в колокольчик');
+      expect(sent).toHaveLength(0);
+
+      // подписка больше не существует (приложение удалено) — удаляется
+      spy.mockImplementation((async () => { throw Object.assign(new Error('gone'), { statusCode: 410 }); }) as never);
+      await app.get(DocBotService).notifyUser(other.id, 'проверка');
+      expect((await get(other, '/api/push/key')).body.devices).toBe(0);
+
+      const sub2 = subOf(`https://push.example.test/${uniq()}`);
+      await post(other, '/api/push/subscribe').send({ subscription: sub2 });
+      expect((await s_del(other, '/api/push/subscribe').send({ endpoint: sub2.endpoint })).status).toBe(204);
+      expect((await get(other, '/api/push/key')).body.devices).toBe(0);
+    } finally { spy.mockRestore(); }
   });
 });

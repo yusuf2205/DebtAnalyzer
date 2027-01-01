@@ -18,7 +18,8 @@ let lastStreamV: string | null = null;
 function ensureStream() {
   if (es || typeof EventSource === 'undefined') return;
   es = new EventSource('/api/sheet-sync/stream');
-  es.onopen = () => { streamOpen = true; };
+  // (пере)подключение потока — например, после обновления сервера: повод проверить, не вышла ли новая версия сайта
+  es.onopen = () => { streamOpen = true; window.dispatchEvent(new Event('pf-live-open')); };
   es.onerror = () => { streamOpen = false; };   // браузер переподключится сам (retry: 3 с), пока работает запасной опрос
   es.onmessage = (e) => {
     streamOpen = true;
@@ -27,6 +28,15 @@ function ensureStream() {
     lastStreamV = v;
     subs.forEach((f) => f(v));
   };
+}
+/**
+ * Подписка на новые версии данных и в скрытой/свёрнутой вкладке (колокольчик и всплывающие уведомления на компьютере).
+ * Поток остаётся открытым, пока есть подписчики. Возвращает отписку.
+ */
+export function onLiveVersion(f: (v: string) => void): () => void {
+  subs.add(f);
+  ensureStream();
+  return () => { subs.delete(f); setTimeout(dropStream, 2000); };
 }
 function dropStream() {
   if (subs.size || !es) return;

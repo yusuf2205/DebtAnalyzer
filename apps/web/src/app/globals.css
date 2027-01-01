@@ -512,6 +512,8 @@ tr[aria-selected='true'] td { background: var(--accent-soft); }
 
 /* ───────── Шапка с поиском (компьютер) ───────── */
 .topbar { position: sticky; top: 0; z-index: 20; align-items: center; gap: 12px; padding: 12px 32px; background: color-mix(in srgb, var(--bg) 88%, transparent); backdrop-filter: blur(8px); border-bottom: 1px solid var(--border); max-width: 1600px; }
+.topbar-right { margin-left: auto; }
+.topbar-right + .topbar-cta { margin-left: 0; }
 .topbar-cta { margin-left: auto; white-space: nowrap; padding: 10px 18px; font-weight: 650; box-shadow: 0 4px 12px color-mix(in srgb, var(--accent) 30%, transparent); }
 .topbar-search { max-width: 760px; cursor: text; font: inherit; }
 .topbar-ph { color: color-mix(in srgb, var(--muted) 85%, transparent); font-size: 15px; }
@@ -548,3 +550,31 @@ html.font-big .search-field input, html.font-big .topbar-ph { font-size: 17px; }
 @keyframes tour-pop { from { opacity: 0; transform: translateY(8px) scale(.98); } to { opacity: 1; transform: none; } }
 @keyframes tour-text { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
 @media (prefers-reduced-motion: reduce) { .tour, .tour-leaving, .tour-card, .tour-body { animation: none; } .tour-spot, .tour-card, .tour-bar span { transition: none; } }
+
+/* ───────── Колокольчик уведомлений ───────── */
+.bell-dot { position: absolute; top: -5px; right: -5px; min-width: 19px; height: 19px; padding: 0 5px; border-radius: 10px; background: var(--debt); color: #fff; font-size: 11px; font-weight: 700; line-height: 19px; text-align: center; box-shadow: 0 0 0 2px var(--panel); }
+.bell-panel { position: absolute; right: 0; top: calc(100% + 8px); z-index: 50; width: min(380px, calc(100vw - 24px)); background: var(--panel); border: 1px solid var(--border); border-radius: 16px; box-shadow: var(--shadow-md); animation: tour-pop .2s cubic-bezier(.4, 0, .2, 1) both; }
+@media (max-width: 767px) { .bell-panel { position: fixed; left: 12px; right: 12px; top: 60px; width: auto; } }
+.bell-cta { margin: 0 12px 10px; padding: 10px 12px; border-radius: 12px; background: var(--accent-soft); }
+.bell-list { max-height: min(60vh, 460px); overflow-y: auto; padding: 0 6px 6px; }
+.bell-item { display: block; width: 100%; text-align: left; padding: 9px 10px; border-radius: 10px; background: none; border: 0; color: var(--text); font: inherit; cursor: pointer; }
+.bell-item:hover { background: var(--panel-2); }
+.bell-new { background: color-mix(in srgb, var(--accent) 7%, transparent); }
+.bell-body { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+/* Плашка «обновите приложение» (старое приложение-обёртка) */
+.app-update { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 12px 16px 0; padding: 10px 14px; border-color: var(--accent); }
+@media (min-width: 768px) { .app-update { margin: 16px 32px 0; } }
+.app-update > span { flex: 1 1 240px; }
+
+/* ───────── Меню профиля ───────── */
+.account-btn { display: flex; align-items: center; gap: 10px; width: 100%; padding: 6px; border-radius: 12px; border: 1px solid transparent; background: none; color: var(--text); font: inherit; cursor: pointer; transition: background .15s, border-color .15s; }
+.account-btn:hover, .account-btn[aria-expanded='true'] { background: var(--panel-2); border-color: var(--border); }
+.rail .account-btn { justify-content: center; }
+.account-menu { position: fixed; z-index: 55; background: var(--panel); border: 1px solid var(--border); border-radius: 16px; box-shadow: var(--shadow-md); max-height: calc(100vh - 24px); overflow-y: auto; padding-bottom: 6px; animation: tour-pop .18s cubic-bezier(.4, 0, .2, 1) both; }
+.am-group { padding: 4px 6px; border-top: 1px solid var(--border); }
+.am-title { padding: 6px 8px 2px; font-size: 11px; font-weight: 650; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); }
+.am-item { display: flex; align-items: center; gap: 10px; width: 100%; padding: 8px; border-radius: 9px; background: none; border: 0; color: var(--text); font: inherit; font-size: 14px; text-decoration: none; cursor: pointer; white-space: nowrap; }
+.am-item:hover { background: var(--panel-2); }
+.am-item[aria-current='page'] { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.am-item svg { flex: none; }
+.am-danger { color: var(--debt); }

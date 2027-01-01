@@ -2,6 +2,7 @@ import type { Metadata, Viewport } from 'next';
 import { headers } from 'next/headers';
 import type { ReactNode } from 'react';
 import { RegisterSW } from '@/lib/register-sw';
+import { AppUpdate } from '@/lib/app-update';
 import { SPLASH_BOOT_SCRIPT, Splash } from '@/lib/splash';
 import { SessionProvider } from '@/lib/session';
 import { DialogHost } from '@/lib/dialogs';
@@ -25,7 +26,7 @@ export default async function RootLayout({ children }: { children: ReactNode }) 
         {/* До первой отрисовки: тема и решение о заставке (см. lib/splash.tsx) */}
         <script nonce={nonce} dangerouslySetInnerHTML={{ __html: SPLASH_BOOT_SCRIPT }} />
       </head>
-      <body><Splash /><SessionProvider>{children}</SessionProvider><DialogHost /><RegisterSW /></body>
+      <body><Splash /><SessionProvider>{children}</SessionProvider><DialogHost /><RegisterSW /><AppUpdate /></body>
     </html>
   );
 }

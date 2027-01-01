@@ -1,6 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Procurement Finance</string>
-    <string name="launch_url">https://finance.toppro.uz/dashboard</string>
+    <!-- app и v — сайт узнаёт версию приложения и предлагает обновить устаревшее (lib/app-update.tsx, ANDROID_LATEST) -->
+    <string name="launch_url">https://finance.toppro.uz/dashboard?app=android&amp;v=2</string>
+    <!-- «Поделиться» → Procurement Finance: файл уходит на /share-target (его принимает служебный скрипт сайта, sw.js) -->
+    <string name="share_target" translatable="false">{\"action\":\"https://finance.toppro.uz/share-target\",\"method\":\"POST\",\"enctype\":\"multipart/form-data\",\"params\":{\"title\":\"title\",\"text\":\"text\",\"url\":\"url\",\"files\":[{\"name\":\"files\",\"accept\":[\"application/pdf\",\"application/vnd.openxmlformats-officedocument.wordprocessingml.document\",\"image/jpeg\",\"image/png\"]}]}}</string>
     <string name="asset_statements" translatable="false">[{ \"relation\": [\"delegate_permission/common.handle_all_urls\"], \"target\": { \"namespace\": \"web\", \"site\": \"https://finance.toppro.uz\" } }]</string>
 </resources>

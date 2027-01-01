@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { api, loginAs, registryXlsx, answerDialogs } from '../helpers';
+import { api, loginAs, registryXlsx, answerDialogs, openAccount } from '../helpers';
 
 test.describe('Качество данных, установка приложения, настройки', () => {
   test('строка без валюты: плашка на Dashboard → «Качество данных» → выбрать валюту → договор загружен', async ({ browser }) => {
@@ -41,7 +41,7 @@ test.describe('Качество данных, установка приложе�
     await expect(page.getByRole('heading', { name: 'Качество данных' })).toBeVisible();
     await expect(page.getByRole('button', { name: 'Загрузить договор' })).toHaveCount(0);
     await expect(page.getByRole('button', { name: 'Разобрано' })).toHaveCount(0);
-    const install = page.getByRole('complementary').getByRole('button', { name: 'Установить приложение' });
+    const install = (await openAccount(page)).getByRole('button', { name: 'Установить приложение' });
     await expect(install).toBeVisible();
     // Windows: сама выбирает установщик для Windows, скачивает его в новой вкладке и показывает шаги; система остаётся открытой
     // вкладка с noopener сначала пустая — ждём сам запрос установщика, а не адрес вкладки

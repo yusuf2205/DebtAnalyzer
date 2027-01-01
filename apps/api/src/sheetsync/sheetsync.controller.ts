@@ -27,8 +27,12 @@ export class SheetSyncController {
    */
   @Get('version')
   async version() {
-    const last = await this.prisma.auditLog.findFirst({ orderBy: { id: 'desc' }, select: { id: true } });
-    return { v: last ? last.id.toString() : '0' };
+    const [last, note] = await Promise.all([
+      this.prisma.auditLog.findFirst({ orderBy: { id: 'desc' }, select: { id: true } }),
+      // новое личное уведомление (колокольчик) — тоже повод открытым экранам проверить, что пришло
+      this.prisma.userNotification.findFirst({ orderBy: { createdAt: 'desc' }, select: { createdAt: true } }),
+    ]);
+    return { v: `${last ? last.id.toString() : '0'}${note ? `.${note.createdAt.getTime()}` : ''}` };
   }
 
   /**

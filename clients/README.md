@@ -4,6 +4,23 @@
 поэтому при обновлении сайта приложения переустанавливать не нужно. Пересобирать — только если меняется
 сама обёртка (адрес, значок, название). Страница для пользователей: https://finance.toppro.uz/install
 
+## Обновление и уведомления
+
+- **Сайт** сам узнаёт о новой версии на сервере (`/build-id`) и переходит на неё незаметно: при следующем переходе
+  по ссылке или сразу, если окно свёрнуто (`apps/web/src/lib/app-update.tsx`). Данные на экранах обновляются без
+  перезагрузки (поток событий `/api/sheet-sync/stream`).
+- **Windows / Linux (AppImage)** — приложение обновляется само (electron-updater): раз в 4 часа проверяет
+  `latest.yml` / `latest-linux.yml` в релизе `apps`, скачивает новую версию в фоне и ставит при закрытии.
+  Версия 1.0.0 (до автообновления) видит на сайте плашку «Скачать» — один раз поставить новую поверх.
+- **Android** — APK не может заменить себя сам: при устаревшем приложении сайт показывает плашку «Обновить»
+  (номер версии приходит в адресе запуска `?app=android&v=N`; последняя — `ANDROID_LATEST` в `app-update.tsx`).
+- **Push-уведомления** (Web Push, ключи VAPID — в .env `VAPID_PUBLIC_KEY`/`VAPID_PRIVATE_KEY` или создаются сами):
+  Android-приложение, Chrome/Edge/Firefox, iPhone с сайтом на экране «Домой». Приложение для компьютера
+  показывает уведомления всплывающими окнами, пока оно открыто или свёрнуто. Включает сотрудник: колокольчик →
+  «Включить уведомления на этом устройстве».
+- **«Поделиться» → Procurement Finance** (Android): файл из Telegram, WhatsApp, почты уходит на `/share-target`,
+  служебный скрипт (`apps/web/public/sw.js`) сохраняет его и открывает «Загрузить договор».
+
 | Платформа | Что это | Где берётся файл |
 |---|---|---|
 | Android | Trusted Web Activity (Chrome без адресной строки), `clients/android` | `apps/web/public/downloads/ProcurementFinance.apk` (собирается локально) |
@@ -26,7 +43,10 @@ cp %USERPROFILE%/procurement-signing/keystore.properties clients/android/
 cd clients/android && ./gradlew assembleRelease
 cp app/build/outputs/apk/release/app-release.apk ../../apps/web/public/downloads/ProcurementFinance.apk
 ```
-Перед новой сборкой увеличьте версию: `APP_VERSION_CODE=2 APP_VERSION_NAME=1.1 ./gradlew assembleRelease`.
+Перед новой сборкой увеличьте версию: `APP_VERSION_CODE=3 APP_VERSION_NAME=1.2 ./gradlew assembleRelease`, а также
+`v=` в `launch_url` (`app/src/main/res/values/strings.xml`) и `ANDROID_LATEST` в `apps/web/src/lib/app-update.tsx` —
+тогда у тех, кто на старой версии, сайт покажет «Обновить». Текущая версия: 2 (1.1). Gradle — 8.14 (плагин Android 8.13
+не работает с Gradle 9.6+).
 
 ## Windows и Linux
 

@@ -231,7 +231,8 @@ describe('живая синхронизация: таблица → прилож
     const v1 = (await get(viewer, '/api/sheet-sync/version')).body.v;
     await patch(admin, `/api/contracts/${(await contractBy('Л-1 от 01.03.2026')).id}`).send({ executor: 'Мария' });
     const v2 = (await get(viewer, '/api/sheet-sync/version')).body.v;
-    expect(BigInt(v2)).toBeGreaterThan(BigInt(v1));
+    // версия: «номер записи журнала[.время последнего уведомления]» — номер журнала растёт при любой правке
+    expect(BigInt(v2.split('.')[0])).toBeGreaterThan(BigInt(v1.split('.')[0]));
   });
 
   it('данные загружены файлом, таблица подключена позже: файл той же таблицы становится базой, изменения применяются сами; чужой файл с тем же листом — нет', async () => {

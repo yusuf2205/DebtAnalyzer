@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test';
 import ExcelJS from 'exceljs';
 import { readFile } from 'node:fs/promises';
-import { api, loginAs } from '../helpers';
+import { api, loginAs, openAccount } from '../helpers';
 
 const uniq = () => Math.random().toString(36).slice(2, 8);
 
@@ -75,7 +75,7 @@ test.describe('Удобство: поиск в шапке, комментари�
     const { ctx, page } = await loginAs(browser, 'viewer');
     const size = () => page.evaluate(() => parseFloat(getComputedStyle(document.body).fontSize));
     const before = await size();
-    await page.getByRole('button', { name: 'Крупный шрифт' }).click();
+    await (await openAccount(page)).getByRole('button', { name: 'Крупный шрифт' }).click();
     await expect(page.locator('html')).toHaveClass(/font-big/);
     expect(await size()).toBeGreaterThan(before);
     await page.getByRole('button', { name: 'Тёмная тема' }).click();
@@ -83,7 +83,7 @@ test.describe('Удобство: поиск в шапке, комментари�
     await expect(page.locator('html')).toHaveClass(/font-big/);
     await expect(page.locator('html')).toHaveClass(/dark/);
     if (process.env.E2E_SHOTS) { await page.waitForTimeout(800); await page.screenshot({ path: `${process.env.E2E_SHOTS}/big-dark.png` }); }
-    await page.getByRole('button', { name: 'Обычный шрифт' }).click();
+    await (await openAccount(page)).getByRole('button', { name: 'Обычный шрифт' }).click();
     await page.getByRole('button', { name: 'Светлая тема' }).click();
     await expect(page.locator('html')).not.toHaveClass(/font-big/);
     await ctx.close();

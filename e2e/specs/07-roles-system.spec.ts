@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { api, loginAs } from '../helpers';
+import { api, loginAs, openAccount } from '../helpers';
 
 test.describe('Роли и права (интерфейс и сервер)', () => {
   test('наблюдатель: нет кнопок изменения и админских разделов; прямые запросы отклоняются сервером', async ({ browser }) => {
@@ -8,6 +8,8 @@ test.describe('Роли и права (интерфейс и сервер)', () 
     await expect(nav.getByRole('link', { name: 'Отчёты' })).toBeVisible();
     await expect(nav.getByRole('link', { name: 'Пользователи' })).toHaveCount(0);
     await expect(nav.getByRole('link', { name: 'Система' })).toHaveCount(0);
+    await expect((await openAccount(v.page)).getByRole('group', { name: 'Администрирование' })).toHaveCount(0);   // и в меню профиля нет
+    await v.page.keyboard.press('Escape');
 
     await v.page.goto('/payments');
     await expect(v.page.getByRole('heading', { name: 'Платежи' })).toBeVisible();
@@ -22,6 +24,25 @@ test.describe('Роли и права (интерфейс и сервер)', () 
     await v.page.goto('/system');
     await expect(v.page.locator('p[role=alert]')).toContainText('Недостаточно прав');
     await v.ctx.close();
+  });
+
+  test('администратор: «Пользователи», «Роли и права», «Уведомления», «Система» — в меню профиля (нажатие на своё имя), а не в боковом меню', async ({ browser }) => {
+    const a = await loginAs(browser, 'admin');
+    const nav = a.page.getByRole('navigation', { name: 'Разделы' });
+    await expect(nav.getByRole('link', { name: 'Пользователи' })).toHaveCount(0);
+    const menu = await openAccount(a.page);
+    const admin = menu.getByRole('group', { name: 'Администрирование' });
+    for (const n of ['Пользователи', 'Роли и права', 'Уведомления', 'Система']) await expect(admin.getByRole('link', { name: n })).toBeVisible();
+    await expect(menu.getByRole('link', { name: 'Вход с кодом' })).toBeVisible();
+    await admin.getByRole('link', { name: 'Роли и права' }).click();
+    await expect(a.page).toHaveURL(/\/roles/);
+    await expect(menu).toHaveCount(0);                                  // после перехода меню закрылось
+    await a.page.waitForFunction(() => document.documentElement.dataset.shortcuts === 'on');
+    await a.page.keyboard.press('Control+k');                           // быстрый поиск по-прежнему находит админские разделы
+    const dlg = a.page.getByRole('dialog', { name: 'Быстрый поиск' });
+    await dlg.getByRole('combobox').fill('пользоват');
+    await expect(dlg.getByRole('option', { name: /Пользователи/ }).first()).toBeVisible();
+    await a.ctx.close();
   });
 
   test('наблюдатель может смотреть и выгружать отчёты', async ({ browser }) => {

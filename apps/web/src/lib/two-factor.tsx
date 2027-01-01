@@ -58,7 +58,7 @@ export function TwoFactorSettings() {
     </label>
   );
   return (
-    <section className="panel w-full max-w-sm p-6 space-y-3" aria-label="Вход с кодом" style={{ boxShadow: 'var(--shadow-md)' }}>
+    <section id="two-factor" className="panel w-full max-w-sm p-6 space-y-3" aria-label="Вход с кодом" style={{ boxShadow: 'var(--shadow-md)' }}>
       <h2 className="font-semibold">🔐 Вход с кодом</h2>
       <p className="muted text-xs">После пароля сайт спросит одноразовый код — даже если пароль узнают, без вашего телефона или почты не войти.{s.required ? ' Для вашей роли вход с кодом обязателен.' : ''}</p>
       {!s.required && opt('off', 'Выключен', 'Только пароль')}

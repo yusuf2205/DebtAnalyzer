@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { USERS, api, loginAs } from '../helpers';
+import { USERS, api, loginAs, openAccount } from '../helpers';
 
 test.describe('Вход и сессии', () => {
   test('неверный пароль — понятная ошибка, остаёмся на странице входа', async ({ page }) => {
@@ -22,7 +22,7 @@ test.describe('Вход и сессии', () => {
     const { ctx, page } = await loginAs(browser, 'manager');
     await expect(page.getByRole('heading', { name: /Добр(ое утро|ый день|ый вечер)|Доброй ночи/ })).toBeVisible(); // приветствие Dashboard
     await expect(page.getByText(/e2e-mgr|MANAGER/).first()).toBeVisible();
-    await page.getByRole('button', { name: 'Выйти' }).click();
+    await (await openAccount(page)).getByRole('button', { name: 'Выйти' }).click();
     await expect(page).toHaveURL(/\/login/);
     await page.goto('/dashboard');
     await expect(page).toHaveURL(/\/login/);

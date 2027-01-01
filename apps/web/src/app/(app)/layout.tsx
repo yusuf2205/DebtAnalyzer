@@ -10,9 +10,11 @@ import { GlobalSearch } from '@/lib/global-search';
 import { Logo } from '@/lib/logo';
 import { useSheetSummary } from '@/lib/sheet-changes';
 import { useDataQualitySummary } from '@/lib/data-quality';
-import { InstallButton } from '@/lib/install';
 import { GROUPS, NAV as ALL_NAV, type NavEntry } from '@/lib/nav';
 import { Tour } from '@/lib/tour';
+import { NotificationBell } from '@/lib/notifications';
+import { AppShellUpdate } from '@/lib/app-update';
+import { AccountMenu } from '@/lib/account-menu';
 import { api } from '@/lib/api';
 
 const TAB_LEFT = ['/dashboard', '/contracts'], TAB_RIGHT = ['/payments'];
@@ -133,7 +135,7 @@ export default function AppLayout({ children }: { children: ReactNode }) {
   );
   // Группы с заголовками; пустые (нет прав ни на один раздел) не показываются. «Главное» — без заголовка.
   // collapsible (меню телефона): категория — кнопка, разделы раскрываются по нажатию; категория текущей страницы открыта.
-  const renderNav = (collapsible: boolean) => GROUPS.map((g) => {
+  const renderNav = (collapsible: boolean) => GROUPS.filter((g) => g !== 'Администрирование').map((g) => {
     const items = NAV.filter((n) => n.group === g && can(n.perm));
     if (!items.length) return null;
     if (!collapsible || g === 'Главное') return (
@@ -155,19 +157,11 @@ export default function AppLayout({ children }: { children: ReactNode }) {
   const navLinks = renderNav(false);
   // «Загрузить договор» — главная кнопка: в шапке (компьютер) и в верхней панели (телефон), если раздел доступен
   const canUpload = can('payments.create') && NAV.some((n) => n.href === '/upload');
+  // Меню профиля: пароль и вход с кодом, администрирование, тема, шрифт, установка, подсказки, выход
   const account = (
-    <>
-      <div className="flex items-center gap-2.5 px-1">
-        <span className="avatar" aria-hidden="true">{initials(me.name || me.email)}</span>
-        <span className="min-w-0 leading-tight nl-label"><span className="block text-sm font-semibold truncate">{me.name}</span><span className="block text-xs muted">{roleName}</span></span>
-      </div>
-      <InstallButton />
-      <button className="btn whitespace-nowrap" title="Подсказки: знакомство с сайтом" onClick={() => { setOpen(false); setTouring(true); }}><span aria-hidden="true" className="font-semibold" style={{ width: 16, textAlign: 'center' }}>?</span><span className="nl-label">Подсказки</span></button>
-      <Link href="/change-password" title="Сменить пароль" className="btn whitespace-nowrap"><Icon name="key" size={16} /><span className="nl-label">Сменить пароль</span></Link>
-      <button className="btn whitespace-nowrap" title={dark ? 'Светлая тема' : 'Тёмная тема'} onClick={toggle}><Icon name={dark ? 'sun' : 'moon'} size={16} /><span className="nl-label">{dark ? 'Светлая тема' : 'Тёмная тема'}</span></button>
-      <button className="btn whitespace-nowrap" title={big ? 'Обычный шрифт' : 'Крупный шрифт'} aria-pressed={big} onClick={toggleBig}><span aria-hidden="true" className="font-semibold" style={{ width: 16, textAlign: 'center' }}>{big ? 'A' : 'A+'}</span><span className="nl-label">{big ? 'Обычный шрифт' : 'Крупный шрифт'}</span></button>
-      <button className="btn whitespace-nowrap" title="Выйти" onClick={logout}><Icon name="logout" size={16} /><span className="nl-label">Выйти</span></button>
-    </>
+    <AccountMenu name={me.name} email={me.email} role={roleName} initials={initials(me.name || me.email)} path={path}
+      admin={NAV.filter((n) => n.group === 'Администрирование' && can(n.perm))}
+      dark={dark} onTheme={toggle} big={big} onFont={toggleBig} onTour={() => { setOpen(false); setTouring(true); }} onLogout={logout} />
   );
   return (
     <div className="min-h-screen md:flex">
@@ -176,6 +170,7 @@ export default function AppLayout({ children }: { children: ReactNode }) {
         <Brand />
         <div className="flex gap-1.5">
         {canUpload && <Link data-tour="upload" href="/upload" className="btn btn-primary" style={{ padding: '7px 10px' }} aria-label="Загрузить договор" title="Загрузить договор"><Icon name="upload" size={20} /></Link>}
+        <NotificationBell compact />
         <button className="btn" style={{ padding: '7px 10px' }} data-tour="search" onClick={() => openSearch()} aria-label="Поиск"><Icon name="search" size={20} /></button>
         <button ref={openRef} className="btn" style={{ padding: '7px 10px' }} onClick={() => setOpen(true)} aria-label="Открыть меню" aria-expanded={open} aria-controls="mobile-menu"><Icon name="menu" size={20} /></button>
         </div>
@@ -192,10 +187,10 @@ export default function AppLayout({ children }: { children: ReactNode }) {
         </div>)}
 
       {/* Компьютер: постоянная боковая панель */}
-      <aside className="rail hidden md:flex md:w-[76px] lg:w-64 md:h-screen md:sticky md:top-0 md:shrink-0 md:border-r p-4 flex-col gap-1 items-stretch overflow-y-auto" style={{ borderColor: 'var(--border)', background: 'var(--panel)' }}>
+      <aside className="rail hidden md:flex md:z-[35] md:w-[76px] lg:w-64 md:h-screen md:sticky md:top-0 md:shrink-0 md:border-r p-4 flex-col gap-1 items-stretch overflow-y-auto" style={{ borderColor: 'var(--border)', background: 'var(--panel)' }}>
         <div className="mb-3"><Brand /></div>
         <nav className="flex flex-col gap-0.5 flex-1" aria-label="Разделы">{navLinks}</nav>
-        <div data-tour="account" className="mt-3 pt-3 border-t flex flex-col gap-2 items-stretch shrink-0" style={{ borderColor: 'var(--border)' }}>{account}</div>
+        <div className="mt-3 pt-3 border-t flex flex-col gap-2 items-stretch shrink-0" style={{ borderColor: 'var(--border)' }}>{account}</div>
       </aside>
       {/* Телефон: нижняя панель вкладок, как в мобильных приложениях (главные разделы + «Ещё» — полное меню) */}
       <nav className="tabbar md:hidden" aria-label="Главные разделы">
@@ -231,8 +226,10 @@ export default function AppLayout({ children }: { children: ReactNode }) {
             <span className="flex-1 text-left truncate topbar-ph">Поиск: договор, контрагент, ИНН, товар, служебная записка, платёж…</span>
             <kbd className="text-xs">Ctrl K</kbd>
           </button>
+          <span className="topbar-right"><NotificationBell /></span>
           {canUpload && <Link data-tour="upload" href="/upload" className="btn btn-primary topbar-cta" aria-current={path.startsWith('/upload') ? 'page' : undefined}><Icon name="upload" size={18} />Загрузить договор</Link>}
         </div>
+        <AppShellUpdate />
         <main ref={mainRef} className="flex-1 p-4 md:p-8 md:pt-5 min-w-0 max-w-[1600px] max-md:pb-28">{children}</main>
       </div>
     </div>

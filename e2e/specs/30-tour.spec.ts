@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { loginAs } from '../helpers';
+import { loginAs, openAccount } from '../helpers';
 
 /** Подсказки для новых пользователей: знакомство с сайтом при первом входе, только по своим разделам; заново — «Подсказки». */
 async function setTour(page: Page, enabled: boolean) {
@@ -38,7 +38,7 @@ test.describe('Подсказки для новых пользователей',
 
       // с анимацией (как у обычного пользователя): переходы между шагами и плавное закрытие не мешают работе
       await page.emulateMedia({ reducedMotion: 'no-preference' });
-      await page.getByRole('complementary').getByRole('button', { name: 'Подсказки' }).click();
+      await (await openAccount(page)).getByRole('button', { name: 'Подсказки' }).click();
       await expect(page.getByRole('dialog', { name: 'Добро пожаловать!' })).toBeVisible();
       await page.getByRole('button', { name: 'Далее →' }).click();
       await expect(page.getByRole('dialog', { name: 'Загрузить договор' })).toBeVisible();
@@ -50,7 +50,7 @@ test.describe('Подсказки для новых пользователей',
       // Телефон: через «Ещё» → «Подсказки»; карточка и подсветка не выходят за экран
       await page.setViewportSize({ width: 390, height: 780 });
       await page.getByRole('button', { name: 'Ещё: полное меню' }).click();
-      await page.getByRole('dialog', { name: 'Меню' }).getByRole('button', { name: 'Подсказки' }).click();
+      await (await openAccount(page, page.getByRole('dialog', { name: 'Меню' }))).getByRole('button', { name: 'Подсказки' }).click();
       await expect(page.getByRole('dialog', { name: 'Добро пожаловать!' })).toBeVisible();
       await page.getByRole('button', { name: 'Далее →' }).click();
       await expect(page.getByRole('dialog', { name: 'Загрузить договор' })).toBeVisible();

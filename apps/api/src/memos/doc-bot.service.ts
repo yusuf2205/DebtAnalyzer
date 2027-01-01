@@ -21,6 +21,7 @@ import { contractTitle, fmtAmount, fmtDateRu, fmtPercent, shownContractNo } from
 import { MEMO_MAX_LINES, MemosService, type MemoChoice } from './memos.service';
 import { AccessService, type Approver } from './access.service';
 import { ReminderService } from './reminder.service';
+import { PushService, fromText, urlFromButtons } from '../notifications/push.service';
 import type { MemoApprovalService } from './memo-approval.service';
 
 type TgUser = { id: number; username?: string; first_name?: string };
@@ -130,7 +131,7 @@ type BotUser = { id: string; email: string; name: string; permissions: readonly 
 export class DocBotService {
   private log = new Logger('DocBot');
   private stopped = false;
-  constructor(private prisma: PrismaService, private memos: MemosService, private auth: AuthService, private audit: AuditService, private access: AccessService, private amendments: AmendmentsService, private reminders: ReminderService, private payMatch: PayMatchService, private delivery: DeliveryService, private reports: ReportsService) {}
+  constructor(private prisma: PrismaService, private memos: MemosService, private auth: AuthService, private audit: AuditService, private access: AccessService, private amendments: AmendmentsService, private reminders: ReminderService, private payMatch: PayMatchService, private delivery: DeliveryService, private reports: ReportsService, private pushes: PushService) {}
 
   /** Согласование записок: сервис сам пишет через бота, поэтому регистрируется здесь сам (без циклической зависимости). */
   private approvalSvc: MemoApprovalService | null = null;
@@ -173,6 +174,8 @@ export class DocBotService {
    * уведомление не должно ломать действие, которое его вызвало. Возвращает, скольким чатам отправлено.
    */
   async notifyUser(userId: string, text: string, buttons?: Button[][]): Promise<number> {
+    // ещё и push на телефон/компьютер и колокольчик на сайте — даже если Telegram не подключён
+    await this.pushes.notify(userId, { ...fromText(text), url: urlFromButtons(buttons) });
     if (!this.configured()) return 0;
     const links = await this.prisma.telegramLink.findMany({ where: { userId }, select: { chatId: true } });
     let sent = 0;
@@ -196,6 +199,11 @@ export class DocBotService {
   async hasTelegram(userId: string) { return this.configured() && (await this.prisma.telegramLink.count({ where: { userId } })) > 0; }
 
   async notifyAdmins(text: string, skip: Set<string> = new Set()): Promise<number> {
+    // push и колокольчик — администраторам, включившим уведомления на телефоне или компьютере
+    for (const u of await this.prisma.user.findMany({ where: { isActive: true, deletedAt: null, pushSubscriptions: { some: {} } }, select: { id: true } })) {
+      const a = await this.auth.userWithPermissions(u.id);
+      if (a?.permissions.includes('settings.manage')) await this.pushes.notify(u.id, { ...fromText(text), url: '/system' });
+    }
     if (!this.configured()) return 0;
     let sent = 0;
     for (const l of await this.prisma.telegramLink.findMany({ select: { chatId: true, userId: true } })) {
@@ -209,17 +217,20 @@ export class DocBotService {
 
   /** Утренние напоминания: каждому, у кого они включены и есть что напомнить. */
   async sendReminders(): Promise<{ sent: number; skipped: number }> {
-    if (!this.configured()) return { sent: 0, skipped: 0 };
     let sent = 0, skipped = 0;
-    for (const l of await this.reminders.recipients()) {
+    const chats = this.configured() ? await this.reminders.recipients() : [];
+    // и тем, кто включил push (без Telegram): напоминание придёт на телефон или компьютер
+    const pushOnly = await this.prisma.user.findMany({ where: { isActive: true, deletedAt: null, botReminders: true, pushSubscriptions: { some: {} } }, select: { id: true } });
+    const users = [...new Set([...chats.map((l) => l.userId), ...pushOnly.map((u) => u.id)])];
+    for (const uid of users) {
       try {
-        const user = await this.auth.userWithPermissions(l.userId);
+        const user = await this.auth.userWithPermissions(uid);
         if (!user || !user.permissions.includes('payments.create')) { skipped++; continue; }
         const msg = await this.reminderMessage(user);
         if (!msg) { skipped++; continue; }
-        await this.send(Number(l.chatId), msg.text, msg.buttons);
-        sent++;
-      } catch (e) { this.log.warn(`напоминание → ${l.userId}: ${(e as Error).message}`); }
+        await this.pushes.notify(uid, { ...fromText(msg.text), url: '/dashboard' });
+        for (const l of chats.filter((c) => c.userId === uid)) { await this.send(Number(l.chatId), msg.text, msg.buttons); sent++; }
+      } catch (e) { this.log.warn(`напоминание → ${uid}: ${(e as Error).message}`); }
     }
     return { sent, skipped };
   }

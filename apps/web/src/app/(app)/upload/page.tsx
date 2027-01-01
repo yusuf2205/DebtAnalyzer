@@ -1,7 +1,7 @@
 'use client';
 import { MoneyInput } from '@/lib/money-input';
 import Link from 'next/link';
-import { useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { confirmDialog } from '@/lib/dialogs';
 import { api, money } from '@/lib/api';
 import { useSession } from '@/lib/session';
@@ -63,6 +63,29 @@ export default function UploadPage() {
   };
   const addFiles = async (files: FileList | File[]) => { for (const f of Array.from(files)) await readOne(f); };   // по очереди — как в боте
 
+  // «Поделиться» → Procurement Finance (Android): файлы ждут в хранилище служебного скрипта — забираем и читаем сразу
+  const [shareNote, setShareNote] = useState('');
+  useEffect(() => {
+    // и без ?shared: если после «Поделиться» пришлось сначала войти, файлы всё равно дождались
+    const wasShared = new URLSearchParams(location.search).has('shared');
+    if (wasShared) history.replaceState(null, '', '/upload');
+    if (typeof caches === 'undefined') return;
+    (async () => {
+      const files: File[] = [];
+      try {
+        const cache = await caches.open('pf-share');
+        for (const req of await cache.keys()) {
+          const res = await cache.match(req);
+          if (res) files.push(new File([await res.blob()], decodeURIComponent(res.headers.get('x-name') ?? 'file'), { type: res.headers.get('content-type') ?? '' }));
+          await cache.delete(req);
+        }
+      } catch { /* хранилище недоступно */ }
+      if (!files.length) { if (wasShared) setShareNote('Файл из «Поделиться» не дошёл — выберите его здесь ещё раз.'); return; }
+      setShareNote(`Получено из «Поделиться»: ${files.length} ${files.length === 1 ? 'файл' : 'файла(ов)'}`);
+      await addFiles(files);
+    })();
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
   const save = async (it: Item, body: { create: true; confirmDuplicate?: boolean } | { contractId: string; amendment?: AmendBody }) => {
     patch(it.key, { state: 'saving', error: undefined });
     const f = it.f!;
@@ -107,6 +130,7 @@ export default function UploadPage() {
         <div className="muted text-sm">PDF, Word (.docx) или фото (JPG, PNG), до 20 МБ. Можно несколько сразу.</div>
       </div>
 
+      {shareNote && <p className="panel p-3 text-sm" role="status">📲 {shareNote}</p>}
       {items.map((it) => <UploadCard key={it.key} it={it} canCreate={canCreate} onChange={(f) => patch(it.key, { f })} onSave={(b) => save(it, b)} onRemove={() => setItems((xs) => xs.filter((x) => x.key !== it.key))} />)}
     </div>
   );

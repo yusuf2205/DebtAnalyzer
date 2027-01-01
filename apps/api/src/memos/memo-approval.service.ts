@@ -124,9 +124,9 @@ export class MemoApprovalService {
 
   /** Без цепочки: всем, кто может согласовывать платежи и подключил Telegram (кроме автора). */
   private async notifyApprovers(memoId: string) {
-    if (!this.bot.configured()) return;
     const s = await this.summary(memoId);
-    const links = await this.prisma.telegramLink.findMany({ select: { userId: true } });
+    // все активные сотрудники (не только с Telegram): уведомление уходит и push, и в колокольчик на сайте
+    const links = await this.prisma.user.findMany({ where: { isActive: true, deletedAt: null }, select: { id: true } }).then((us) => us.map((u) => ({ userId: u.id })));
     const text = [`✍️ Служебная записка ${s.number} — нужно согласование`, `Автор: ${s.author}`, s.text].join('\n');
     const link = this.links(s.viewToken);
     for (const uid of new Set(links.map((l) => l.userId))) {
