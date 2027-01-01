@@ -36,8 +36,14 @@ test.describe('Подсказки для новых пользователей',
       await page.waitForTimeout(1500);
       await expect(page.getByTestId('tour')).toHaveCount(0);  // прошёл один раз — больше сам не появляется
 
+      // с анимацией (как у обычного пользователя): переходы между шагами и плавное закрытие не мешают работе
+      await page.emulateMedia({ reducedMotion: 'no-preference' });
       await page.getByRole('complementary').getByRole('button', { name: 'Подсказки' }).click();
       await expect(page.getByRole('dialog', { name: 'Добро пожаловать!' })).toBeVisible();
+      await page.getByRole('button', { name: 'Далее →' }).click();
+      await expect(page.getByRole('dialog', { name: 'Загрузить договор' })).toBeVisible();
+      const spot = await page.locator('.topbar-cta').boundingBox();
+      await expect.poll(async () => Math.round((await page.locator('.tour-spot').boundingBox())!.x)).toBe(Math.round(spot!.x - 6)); // подсветка доехала до кнопки
       await page.keyboard.press('Escape');
       await expect(page.getByTestId('tour')).toHaveCount(0);
 

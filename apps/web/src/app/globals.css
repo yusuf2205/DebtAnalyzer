@@ -530,12 +530,21 @@ html.font-big .nav-group-title { font-size: 12.5px; }
 html.font-big .search-field input, html.font-big .topbar-ph { font-size: 17px; }
 
 /* ───────── Подсказки для новых пользователей ───────── */
-.tour { position: fixed; inset: 0; z-index: 60; }
+/* Плавно: появление и исчезновение — затухание; между шагами подсветка и карточка переезжают, текст сменяется мягко */
+.tour { position: fixed; inset: 0; z-index: 60; --tour-ease: cubic-bezier(.4, 0, .2, 1); animation: tour-fade .3s var(--tour-ease) both; }
+.tour-leaving { animation: tour-fade-out .22s var(--tour-ease) both; }
 .tour-block { position: absolute; inset: 0; }
-.tour-dim { position: absolute; inset: 0; background: rgba(15, 23, 42, .55); }
-.tour-spot { position: fixed; border-radius: 12px; box-shadow: 0 0 0 9999px rgba(15, 23, 42, .55), 0 0 0 3px var(--accent); pointer-events: none; transition: left .2s, top .2s, width .2s, height .2s; }
-.tour-card { position: fixed; background: var(--panel); color: var(--text); border: 1px solid var(--border); border-radius: 16px; padding: 14px 16px; box-shadow: var(--shadow-md); max-height: calc(100vh - 24px); overflow-y: auto; }
+.tour-spot { position: fixed; border-radius: 12px; box-shadow: 0 0 0 9999px rgba(15, 23, 42, .55), 0 0 0 3px var(--accent); pointer-events: none;
+  transition: left .4s var(--tour-ease), top .4s var(--tour-ease), width .4s var(--tour-ease), height .4s var(--tour-ease), box-shadow .4s var(--tour-ease); }
+.tour-spot-none { box-shadow: 0 0 0 9999px rgba(15, 23, 42, .55), 0 0 0 0 transparent; }
+.tour-card { position: fixed; background: var(--panel); color: var(--text); border: 1px solid var(--border); border-radius: 16px; padding: 14px 16px; box-shadow: var(--shadow-md); max-height: calc(100vh - 24px); overflow-y: auto;
+  transition: left .4s var(--tour-ease), top .4s var(--tour-ease); animation: tour-pop .3s var(--tour-ease) both; }
+.tour-body { animation: tour-text .35s var(--tour-ease) both; }
 .tour-bar { height: 4px; border-radius: 4px; background: var(--panel-2); overflow: hidden; }
-.tour-bar span { display: block; height: 100%; background: var(--accent); transition: width .2s; }
+.tour-bar span { display: block; height: 100%; background: var(--accent); transition: width .4s var(--tour-ease); }
 .tour-skip { background: none; border: 0; color: var(--muted); font: inherit; font-size: 13px; cursor: pointer; text-decoration: underline; }
-@media (prefers-reduced-motion: reduce) { .tour-spot, .tour-bar span { transition: none; } }
+@keyframes tour-fade { from { opacity: 0; } to { opacity: 1; } }
+@keyframes tour-fade-out { from { opacity: 1; } to { opacity: 0; } }
+@keyframes tour-pop { from { opacity: 0; transform: translateY(8px) scale(.98); } to { opacity: 1; transform: none; } }
+@keyframes tour-text { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) { .tour, .tour-leaving, .tour-card, .tour-body { animation: none; } .tour-spot, .tour-card, .tour-bar span { transition: none; } }

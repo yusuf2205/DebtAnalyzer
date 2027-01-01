@@ -45,7 +45,12 @@ export function Tour({ nav, can, all, onClose }: { nav: string[]; can: (p: Permi
   const steps = useMemo(() => STEPS.filter((s) => (!s.href || nav.includes(s.href)) && (!s.perm || can(s.perm))), [nav, can]);
   const [i, setI] = useState(0);
   const [rect, setRect] = useState<DOMRect | null>(null);
-  const [vw, setVw] = useState(0), [vh, setVh] = useState(0);
+  // Размер окна сразу (компонент только в браузере) — чтобы первая позиция была верной и не «прилетала» из угла
+  const [vw, setVw] = useState(() => window.innerWidth), [vh, setVh] = useState(() => window.innerHeight);
+  const reduced = useMemo(() => window.matchMedia('(prefers-reduced-motion: reduce)').matches, []);
+  const [leaving, setLeaving] = useState(false);
+  // Закрытие — с плавным исчезновением
+  const close = useCallback(() => { setLeaving(true); setTimeout(onClose, reduced ? 0 : 220); }, [onClose, reduced]);
   const cardRef = useRef<HTMLDivElement>(null);
   const nextRef = useRef<HTMLButtonElement>(null);
   const [cardH, setCardH] = useState(220);
@@ -60,9 +65,9 @@ export function Tour({ nav, can, all, onClose }: { nav: string[]; can: (p: Permi
   }, [sel]);
 
   useLayoutEffect(() => {
-    findTarget(sel)?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    findTarget(sel)?.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: reduced ? 'auto' : 'smooth' });   // пока прокручивается — подсветка едет следом (scroll → measure)
     measure();
-  }, [measure, sel]);
+  }, [measure, sel, reduced]);
   useLayoutEffect(() => { if (cardRef.current) setCardH(cardRef.current.offsetHeight); });
   useEffect(() => {
     window.addEventListener('resize', measure);
@@ -72,17 +77,18 @@ export function Tour({ nav, can, all, onClose }: { nav: string[]; can: (p: Permi
   useEffect(() => { nextRef.current?.focus(); }, [i]);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') { e.preventDefault(); onClose(); }
+      if (e.key === 'Escape') { e.preventDefault(); close(); }
       else if (e.key === 'ArrowRight') setI((n) => Math.min(n + 1, steps.length - 1));
       else if (e.key === 'ArrowLeft') setI((n) => Math.max(n - 1, 0));
     };
     document.addEventListener('keydown', onKey);   // прокрутку страницы не блокируем: подсветка следует за элементом
     return () => document.removeEventListener('keydown', onKey);
-  }, [onClose, steps.length]);
+  }, [close, steps.length]);
 
-  // Где карточка: справа от пункта бокового меню, иначе под элементом (или над ним, если снизу мало места); без элемента — по центру
+  // Где карточка: справа от пункта бокового меню, иначе под элементом (или над ним, если снизу мало места); без элемента — по центру.
+  // Всё в пикселях — тогда между шагами карточка и подсветка плавно переезжают (CSS-переходы left/top/width/height).
   const W = Math.min(380, vw - 24), PAD = 6, GAP = 12;
-  let pos: React.CSSProperties = { left: '50%', top: '50%', transform: 'translate(-50%, -50%)' };
+  let pos: { left: number; top: number } = { left: Math.max(12, (vw - W) / 2), top: Math.max(12, (vh - cardH) / 2) };
   if (rect && vw) {
     const clampTop = (t: number) => Math.max(12, Math.min(t, vh - cardH - 12));
     const clampLeft = (l: number) => Math.max(12, Math.min(l, vw - W - 12));
@@ -93,23 +99,25 @@ export function Tour({ nav, can, all, onClose }: { nav: string[]; can: (p: Permi
   const text = typeof step.text === 'function' ? step.text({ all }) : step.text;
 
   return (
-    <div className="tour" data-testid="tour">
+    <div className={`tour${leaving ? ' tour-leaving' : ''}`} data-testid="tour">
       {/* затемнение с «окном» вокруг подсвеченного элемента; клики по странице во время подсказок не проходят */}
       <div className="tour-block" aria-hidden="true" />
-      {rect
-        ? <div className="tour-spot" aria-hidden="true" style={{ left: rect.left - PAD, top: rect.top - PAD, width: rect.width + PAD * 2, height: rect.height + PAD * 2 }} />
-        : <div className="tour-dim" aria-hidden="true" />}
+      {/* одна подсветка на все шаги: без элемента она сжимается в точку в центре (остаётся только затемнение) — переход плавный */}
+      <div className={`tour-spot${rect ? '' : ' tour-spot-none'}`} aria-hidden="true"
+        style={rect ? { left: rect.left - PAD, top: rect.top - PAD, width: rect.width + PAD * 2, height: rect.height + PAD * 2 } : { left: vw / 2, top: vh / 2, width: 0, height: 0 }} />
       <div ref={cardRef} className="tour-card" role="dialog" aria-modal="true" aria-labelledby="tour-title" aria-describedby="tour-text" style={{ ...pos, width: W }}>
         <div className="flex items-center justify-between gap-2 mb-1">
           <span className="muted text-xs">{i + 1} из {steps.length}</span>
-          <button type="button" className="tour-skip" onClick={onClose}>Пропустить</button>
+          <button type="button" className="tour-skip" onClick={close}>Пропустить</button>
         </div>
         <div className="tour-bar" aria-hidden="true"><span style={{ width: `${((i + 1) / steps.length) * 100}%` }} /></div>
-        <h2 id="tour-title" className="font-semibold text-lg mt-2">{step.title}</h2>
-        <p id="tour-text" className="text-sm mt-1" style={{ lineHeight: 1.5 }}>{text}</p>
+        <div key={step.id} className="tour-body">
+          <h2 id="tour-title" className="font-semibold text-lg mt-2">{step.title}</h2>
+          <p id="tour-text" className="text-sm mt-1" style={{ lineHeight: 1.5 }}>{text}</p>
+        </div>
         <div className="flex justify-end gap-2 mt-3">
           {i > 0 && <button type="button" className="btn" onClick={() => setI(i - 1)}>← Назад</button>}
-          <button ref={nextRef} type="button" className="btn btn-primary" onClick={() => (last ? onClose() : setI(i + 1))}>{last ? 'Готово' : 'Далее →'}</button>
+          <button ref={nextRef} type="button" className="btn btn-primary" onClick={() => (last ? close() : setI(i + 1))}>{last ? 'Готово' : 'Далее →'}</button>
         </div>
       </div>
     </div>
