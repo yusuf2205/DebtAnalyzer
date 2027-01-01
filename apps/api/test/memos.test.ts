@@ -2345,3 +2345,26 @@ describe('история цен по товару и вход с кодом (Tel
     expect((await s_del(u, '/api/auth/two-factor/devices')).status).toBe(204);
   });
 });
+
+describe('подсказки для новых пользователей', () => {
+  it('показываются при первом входе один раз; «пропустить» запоминается на сервере; администратор может выключить для всех', async () => {
+    const u = await user(admin, `tour-${uniq()}@e2e.local`, { role: 'MANAGER' });
+    expect((await get(u, '/api/auth/tour')).body).toMatchObject({ show: true, seenAt: null });
+    expect((await post(u, '/api/auth/tour/done')).status).toBe(204);
+    const after = (await get(u, '/api/auth/tour')).body;
+    expect(after.show).toBe(false); expect(after.seenAt).toBeTruthy();
+    expect((await post(u, '/api/auth/tour/done')).status).toBe(204);                       // повторно — без ошибки, дата не меняется
+    expect((await get(u, '/api/auth/tour')).body.seenAt).toBe(after.seenAt);
+
+    expect((await put(u, '/api/auth/tour/settings').send({ enabled: false })).status).toBe(403); // выключать может только администратор
+    expect((await put(admin, '/api/auth/tour/settings').send({ enabled: false })).body).toEqual({ enabled: false });
+    try {
+      const fresh = await user(admin, `tour-${uniq()}@e2e.local`, { role: 'MANAGER' });
+      expect((await get(fresh, '/api/auth/tour')).body.show).toBe(false);
+      expect(await prisma.auditLog.count({ where: { action: 'settings.onboarding_tour' } })).toBeGreaterThan(0);
+    } finally {
+      await put(admin, '/api/auth/tour/settings').send({ enabled: true });
+    }
+    expect((await get(admin, '/api/auth/tour/settings')).body).toEqual({ enabled: true });
+  });
+});

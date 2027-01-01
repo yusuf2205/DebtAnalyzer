@@ -12,6 +12,8 @@ import { useSheetSummary } from '@/lib/sheet-changes';
 import { useDataQualitySummary } from '@/lib/data-quality';
 import { InstallButton } from '@/lib/install';
 import { GROUPS, NAV as ALL_NAV, type NavEntry } from '@/lib/nav';
+import { Tour } from '@/lib/tour';
+import { api } from '@/lib/api';
 
 const TAB_LEFT = ['/dashboard', '/contracts'], TAB_RIGHT = ['/payments'];
 /** Быстрое создание (кнопка «+» на телефоне): только то, на что у пользователя есть право. */
@@ -48,6 +50,15 @@ export default function AppLayout({ children }: { children: ReactNode }) {
   const openSearch = (initial = '') => { setSearchInit(initial); setSearching(true); };
   const [big, setBig] = useState(false); // крупный шрифт (запоминается в браузере)
   const [creating, setCreating] = useState(false);
+  // Подсказки: при первом входе (сервер помнит, что сотрудник их прошёл); заново — кнопка «Подсказки»
+  const [touring, setTouring] = useState(false);
+  useEffect(() => {
+    if (!me || me.mustChangePassword) return;
+    let t: ReturnType<typeof setTimeout> | undefined;
+    api<{ show: boolean }>('GET', '/auth/tour').then((r) => { if (r.show) t = setTimeout(() => setTouring(true), 900); }).catch(() => {});
+    return () => clearTimeout(t);
+  }, [me?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  const endTour = () => { setTouring(false); api('POST', '/auth/tour/done').catch(() => {}); };
   const sheet = useSheetSummary();
   const dq = useDataQualitySummary();   // значок «строки реестра не загружены»   // значок «новых изменений из таблицы» (только у тех, у кого есть право)
   const closeRef = useRef<HTMLButtonElement>(null);
@@ -151,6 +162,7 @@ export default function AppLayout({ children }: { children: ReactNode }) {
         <span className="min-w-0 leading-tight nl-label"><span className="block text-sm font-semibold truncate">{me.name}</span><span className="block text-xs muted">{roleName}</span></span>
       </div>
       <InstallButton />
+      <button className="btn whitespace-nowrap" title="Подсказки: знакомство с сайтом" onClick={() => { setOpen(false); setTouring(true); }}><span aria-hidden="true" className="font-semibold" style={{ width: 16, textAlign: 'center' }}>?</span><span className="nl-label">Подсказки</span></button>
       <Link href="/change-password" title="Сменить пароль" className="btn whitespace-nowrap"><Icon name="key" size={16} /><span className="nl-label">Сменить пароль</span></Link>
       <button className="btn whitespace-nowrap" title={dark ? 'Светлая тема' : 'Тёмная тема'} onClick={toggle}><Icon name={dark ? 'sun' : 'moon'} size={16} /><span className="nl-label">{dark ? 'Светлая тема' : 'Тёмная тема'}</span></button>
       <button className="btn whitespace-nowrap" title={big ? 'Обычный шрифт' : 'Крупный шрифт'} aria-pressed={big} onClick={toggleBig}><span aria-hidden="true" className="font-semibold" style={{ width: 16, textAlign: 'center' }}>{big ? 'A' : 'A+'}</span><span className="nl-label">{big ? 'Обычный шрифт' : 'Крупный шрифт'}</span></button>
@@ -163,8 +175,8 @@ export default function AppLayout({ children }: { children: ReactNode }) {
       <header className="md:hidden sticky top-0 z-30 flex items-center justify-between gap-2 px-3 py-2 border-b safe-top" style={{ borderColor: 'var(--border)', background: 'var(--panel)' }}>
         <Brand />
         <div className="flex gap-1.5">
-        {canUpload && <Link href="/upload" className="btn btn-primary" style={{ padding: '7px 10px' }} aria-label="Загрузить договор" title="Загрузить договор"><Icon name="upload" size={20} /></Link>}
-        <button className="btn" style={{ padding: '7px 10px' }} onClick={() => openSearch()} aria-label="Поиск"><Icon name="search" size={20} /></button>
+        {canUpload && <Link data-tour="upload" href="/upload" className="btn btn-primary" style={{ padding: '7px 10px' }} aria-label="Загрузить договор" title="Загрузить договор"><Icon name="upload" size={20} /></Link>}
+        <button className="btn" style={{ padding: '7px 10px' }} data-tour="search" onClick={() => openSearch()} aria-label="Поиск"><Icon name="search" size={20} /></button>
         <button ref={openRef} className="btn" style={{ padding: '7px 10px' }} onClick={() => setOpen(true)} aria-label="Открыть меню" aria-expanded={open} aria-controls="mobile-menu"><Icon name="menu" size={20} /></button>
         </div>
       </header>
@@ -183,7 +195,7 @@ export default function AppLayout({ children }: { children: ReactNode }) {
       <aside className="rail hidden md:flex md:w-[76px] lg:w-64 md:h-screen md:sticky md:top-0 md:shrink-0 md:border-r p-4 flex-col gap-1 items-stretch overflow-y-auto" style={{ borderColor: 'var(--border)', background: 'var(--panel)' }}>
         <div className="mb-3"><Brand /></div>
         <nav className="flex flex-col gap-0.5 flex-1" aria-label="Разделы">{navLinks}</nav>
-        <div className="mt-3 pt-3 border-t flex flex-col gap-2 items-stretch shrink-0" style={{ borderColor: 'var(--border)' }}>{account}</div>
+        <div data-tour="account" className="mt-3 pt-3 border-t flex flex-col gap-2 items-stretch shrink-0" style={{ borderColor: 'var(--border)' }}>{account}</div>
       </aside>
       {/* Телефон: нижняя панель вкладок, как в мобильных приложениях (главные разделы + «Ещё» — полное меню) */}
       <nav className="tabbar md:hidden" aria-label="Главные разделы">
@@ -209,16 +221,17 @@ export default function AppLayout({ children }: { children: ReactNode }) {
               </Link>))}
           </div>
         </div>)}
+      {touring && <Tour nav={NAV.filter((n) => can(n.perm)).map((n) => n.href)} can={can} all={can('contracts.all')} onClose={endTour} />}
       {searching && <GlobalSearch nav={NAV} initial={searchInit} onClose={() => setSearching(false)} />}
       <div className="flex-1 min-w-0 flex flex-col">
         {/* Компьютер: шапка с поиском по всему сайту — договоры, контрагенты, ИНН, товар, записки, платежи */}
         <div className="topbar hidden md:flex">
-          <button type="button" className="search-field topbar-search" onClick={() => openSearch()} aria-label="Поиск по сайту (Ctrl+K)">
+          <button type="button" data-tour="search" className="search-field topbar-search" onClick={() => openSearch()} aria-label="Поиск по сайту (Ctrl+K)">
             <Icon name="search" size={18} />
             <span className="flex-1 text-left truncate topbar-ph">Поиск: договор, контрагент, ИНН, товар, служебная записка, платёж…</span>
             <kbd className="text-xs">Ctrl K</kbd>
           </button>
-          {canUpload && <Link href="/upload" className="btn btn-primary topbar-cta" aria-current={path.startsWith('/upload') ? 'page' : undefined}><Icon name="upload" size={18} />Загрузить договор</Link>}
+          {canUpload && <Link data-tour="upload" href="/upload" className="btn btn-primary topbar-cta" aria-current={path.startsWith('/upload') ? 'page' : undefined}><Icon name="upload" size={18} />Загрузить договор</Link>}
         </div>
         <main ref={mainRef} className="flex-1 p-4 md:p-8 md:pt-5 min-w-0 max-w-[1600px] max-md:pb-28">{children}</main>
       </div>

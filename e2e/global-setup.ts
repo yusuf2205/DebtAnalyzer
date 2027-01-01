@@ -19,6 +19,9 @@ export default async function globalSetup() {
   const ch0 = await call('POST', '/auth/change-password', { current: 'E2eInitialPassw0rd!', next: USERS.admin.password }, s.cookie, s.csrf);
   if (ch0.status !== 204) throw new Error(`Смена пароля администратора: ${ch0.status} ${JSON.stringify(ch0.json)}`);
   s = await login(USERS.admin.email, USERS.admin.password);
+  // Подсказки при первом входе закрывали бы страницу в каждом сценарии — выключены; их проверяет 30-tour.spec.ts
+  const t = await call('PUT', '/auth/tour/settings', { enabled: false }, s.cookie, s.csrf);
+  if (t.status !== 200) throw new Error(`Выключение подсказок: ${t.status} ${JSON.stringify(t.json)}`);
   for (const u of [USERS.manager, USERS.finance, USERS.viewer]) {
     const c = await call('POST', '/users', { email: u.email, name: u.email.split('@')[0], role: u.role, password: PW + 'tmp', }, s.cookie, s.csrf);
     if (c.status !== 201) throw new Error(`Не удалось создать ${u.email}: ${c.status} ${JSON.stringify(c.json)}`);

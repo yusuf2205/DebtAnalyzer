@@ -1,0 +1,117 @@
+'use client';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import type { Permission } from '@pf/shared';
+
+/**
+ * Подсказки для новых пользователей: при первом входе — короткое знакомство с сайтом, шаг за шагом.
+ * Нужный элемент подсвечивается, рядом — 2–3 предложения, что это и зачем. Шаги зависят от прав: каждый видит только свои разделы.
+ * Показывается один раз на сотрудника (отметка на сервере), заново — кнопка «Подсказки» в меню.
+ */
+type Ctx = { all: boolean };
+type Step = { id: string; title: string; text: string | ((c: Ctx) => string); href?: string; target?: string; perm?: Permission };
+
+const navTarget = (href: string) => `aside a[href="${href}"], .tabbar a[href="${href}"]`;
+
+const STEPS: Step[] = [
+  { id: 'welcome', title: 'Добро пожаловать!', text: 'Здесь ведётся учёт договоров с поставщиками и оплат по ним: сумма договора, сколько оплачено и какой остался долг. Покажем главное за минуту — нажимайте «Далее».' },
+  { id: 'upload', title: 'Загрузить договор', href: '/upload', target: '[data-tour="upload"]', text: 'Главная кнопка. Выберите PDF, Word или фото договора, спецификации или доп. соглашения — номер, дата, поставщик, ИНН, сумма и товары прочитаются сами. Проверьте данные и сохраните.' },
+  { id: 'search', title: 'Поиск по сайту', target: '[data-tour="search"]', text: 'Ищет всё сразу: номер договора, поставщика, ИНН, товар, номер заказа, служебную записку, платёж. Быстрый вызов — Ctrl+K. Можно набирать в любой раскладке.' },
+  { id: 'dashboard', title: 'Dashboard', href: '/dashboard', text: 'Сводка на одном экране: сумма договоров, сколько оплачено, долг поставщикам, что оплатить на этой неделе и что требует внимания.' },
+  { id: 'contracts', title: 'Договоры', href: '/contracts', text: (c) => `${c.all ? 'Все договоры компании.' : 'Ваши договоры — загруженные вами на сайте или через Telegram.'} Сверху — фильтр «Оплачено полностью / Частичная оплата / Долг». Нажмите на договор — откроется карточка: платежи, документы, товары, доп. соглашения, комментарии.` },
+  { id: 'suppliers', title: 'Контрагенты', href: '/suppliers', text: 'Поставщики: реквизиты (копируются одной кнопкой), договоры, долг и акт сверки в PDF или Excel.' },
+  { id: 'projects', title: 'Проекты и заказы', href: '/projects', text: 'Введите номер заказа или проекта — увидите все договоры по нему, поставщиков, сколько закуплено и сколько денег уже ушло.' },
+  { id: 'prices', title: 'История цен', href: '/prices', text: 'Почём и у кого покупали товар: последняя и самая низкая цена, поставщики от дешёвого к дорогому, изменение к прошлой покупке.' },
+  { id: 'payments', title: 'Платежи', href: '/payments', text: 'Оплаты поставщикам. После подтверждения платёж сразу входит в «Оплачено» — на дашборде, в договоре и в Google Таблице.' },
+  { id: 'requests', title: 'Заявки на оплату', href: '/payment-requests', text: 'Просьба оплатить договор: кто просит, сколько и к какому сроку. После оплаты заявка отмечается «Оплачено».' },
+  { id: 'memos', title: 'Служебные записки', href: '/memos', text: 'Записка на оплату создаётся из карточки договора или контрагента и печатается в PDF. Статус виден сразу; согласовать можно на сайте и кнопками в Telegram.' },
+  { id: 'calendar', title: 'Календарь платежей', href: '/calendar', text: 'План оплат по неделям: что и кому нужно заплатить и сколько уже оплачено по плану.' },
+  { id: 'reconciliation', title: 'Сверка', href: '/reconciliation', text: 'Сверка оплат с реестром: расхождения видны сразу, их можно разобрать и закрыть.' },
+  { id: 'bank', title: 'Сверка с банком', href: '/bank', text: 'Загрузите выписку банка — строки сами сопоставятся с заявками; «Провести все совпавшие» проведёт платежи одной кнопкой.' },
+  { id: 'reports', title: 'Отчёты', href: '/reports', text: 'Выгрузки в Excel и PDF: долги, платежи, план и факт за период.' },
+  { id: 'users', title: 'Пользователи и роли', href: '/users', perm: 'users.view', text: 'Сотрудники и их роли. В «Роли и права» настраивается, какие разделы видит каждая роль и что ей можно делать.' },
+  { id: 'telegram', title: 'Бот в Telegram', text: 'Почти всё можно делать с телефона: отправьте боту файл договора, платёжки или накладной — он разберёт сам. Команды: /find — найти договор, /debt — долги, /akt — акт сверки, /price — цены, /help — все команды.' },
+  { id: 'account', title: 'Ваши настройки', target: 'aside [data-tour="account"]', text: 'Внизу меню: смена пароля и вход с кодом, тёмная тема, крупный шрифт и выход. Кнопка «Подсказки» покажет это знакомство ещё раз.' },
+  { id: 'done', title: 'Готово!', text: 'Начните с кнопки «Загрузить договор». Если что-то забудется — откройте «Подсказки» в меню.' },
+];
+
+const visible = (el: Element | null): el is HTMLElement => {
+  if (!el) return false;
+  const r = el.getBoundingClientRect();
+  return r.width > 0 && r.height > 0;
+};
+const findTarget = (sel?: string) => (sel ? Array.from(document.querySelectorAll(sel)).find(visible) ?? null : null) as HTMLElement | null;
+
+export function Tour({ nav, can, all, onClose }: { nav: string[]; can: (p: Permission) => boolean; all: boolean; onClose: () => void }) {
+  const steps = useMemo(() => STEPS.filter((s) => (!s.href || nav.includes(s.href)) && (!s.perm || can(s.perm))), [nav, can]);
+  const [i, setI] = useState(0);
+  const [rect, setRect] = useState<DOMRect | null>(null);
+  const [vw, setVw] = useState(0), [vh, setVh] = useState(0);
+  const cardRef = useRef<HTMLDivElement>(null);
+  const nextRef = useRef<HTMLButtonElement>(null);
+  const [cardH, setCardH] = useState(220);
+  const step = steps[i]!;
+  const last = i === steps.length - 1;
+
+  const sel = step.target ?? (step.href ? navTarget(step.href) : undefined);
+  const measure = useCallback(() => {
+    setVw(window.innerWidth); setVh(window.innerHeight);
+    const el = findTarget(sel);
+    setRect(el ? el.getBoundingClientRect() : null);
+  }, [sel]);
+
+  useLayoutEffect(() => {
+    findTarget(sel)?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    measure();
+  }, [measure, sel]);
+  useLayoutEffect(() => { if (cardRef.current) setCardH(cardRef.current.offsetHeight); });
+  useEffect(() => {
+    window.addEventListener('resize', measure);
+    window.addEventListener('scroll', measure, true);
+    return () => { window.removeEventListener('resize', measure); window.removeEventListener('scroll', measure, true); };
+  }, [measure]);
+  useEffect(() => { nextRef.current?.focus(); }, [i]);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') { e.preventDefault(); onClose(); }
+      else if (e.key === 'ArrowRight') setI((n) => Math.min(n + 1, steps.length - 1));
+      else if (e.key === 'ArrowLeft') setI((n) => Math.max(n - 1, 0));
+    };
+    document.addEventListener('keydown', onKey);   // прокрутку страницы не блокируем: подсветка следует за элементом
+    return () => document.removeEventListener('keydown', onKey);
+  }, [onClose, steps.length]);
+
+  // Где карточка: справа от пункта бокового меню, иначе под элементом (или над ним, если снизу мало места); без элемента — по центру
+  const W = Math.min(380, vw - 24), PAD = 6, GAP = 12;
+  let pos: React.CSSProperties = { left: '50%', top: '50%', transform: 'translate(-50%, -50%)' };
+  if (rect && vw) {
+    const clampTop = (t: number) => Math.max(12, Math.min(t, vh - cardH - 12));
+    const clampLeft = (l: number) => Math.max(12, Math.min(l, vw - W - 12));
+    if (rect.right + GAP + W + 12 <= vw && rect.left < 320 && rect.width < 320) pos = { left: rect.right + PAD + GAP, top: clampTop(rect.top - 8) };
+    else if (rect.bottom + PAD + GAP + cardH + 12 <= vh) pos = { left: clampLeft(rect.left + rect.width / 2 - W / 2), top: rect.bottom + PAD + GAP };
+    else pos = { left: clampLeft(rect.left + rect.width / 2 - W / 2), top: Math.max(12, rect.top - PAD - GAP - cardH) };
+  }
+  const text = typeof step.text === 'function' ? step.text({ all }) : step.text;
+
+  return (
+    <div className="tour" data-testid="tour">
+      {/* затемнение с «окном» вокруг подсвеченного элемента; клики по странице во время подсказок не проходят */}
+      <div className="tour-block" aria-hidden="true" />
+      {rect
+        ? <div className="tour-spot" aria-hidden="true" style={{ left: rect.left - PAD, top: rect.top - PAD, width: rect.width + PAD * 2, height: rect.height + PAD * 2 }} />
+        : <div className="tour-dim" aria-hidden="true" />}
+      <div ref={cardRef} className="tour-card" role="dialog" aria-modal="true" aria-labelledby="tour-title" aria-describedby="tour-text" style={{ ...pos, width: W }}>
+        <div className="flex items-center justify-between gap-2 mb-1">
+          <span className="muted text-xs">{i + 1} из {steps.length}</span>
+          <button type="button" className="tour-skip" onClick={onClose}>Пропустить</button>
+        </div>
+        <div className="tour-bar" aria-hidden="true"><span style={{ width: `${((i + 1) / steps.length) * 100}%` }} /></div>
+        <h2 id="tour-title" className="font-semibold text-lg mt-2">{step.title}</h2>
+        <p id="tour-text" className="text-sm mt-1" style={{ lineHeight: 1.5 }}>{text}</p>
+        <div className="flex justify-end gap-2 mt-3">
+          {i > 0 && <button type="button" className="btn" onClick={() => setI(i - 1)}>← Назад</button>}
+          <button ref={nextRef} type="button" className="btn btn-primary" onClick={() => (last ? onClose() : setI(i + 1))}>{last ? 'Готово' : 'Далее →'}</button>
+        </div>
+      </div>
+    </div>
+  );
+}

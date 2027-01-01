@@ -88,6 +88,8 @@ model User {
   botReminders       Boolean           @default(true)
   /// Вход с кодом: telegram | email | null (выключен; если код обязателен для роли — канал выбирается сам: Telegram, иначе почта)
   twoFactor          String?
+  /// Подсказки для новых пользователей: когда сотрудник прошёл или пропустил знакомство с сайтом (null — покажутся при входе)
+  tourSeenAt         DateTime?
   contractsCreated   Contract[]        @relation("ContractCreatedBy")
   contractComments   ContractComment[]
   loginChallenges    LoginChallenge[]

@@ -26,6 +26,7 @@ import { ReportsService } from './reports/reports.service';
 import { DeliveryService } from './contracts/delivery.service';
 import { PricesService } from './prices/prices.service';
 import { TwoFactorController, TwoFactorService } from './auth/two-factor.service';
+import { TourController } from './auth/tour.controller';
 import { PricesController } from './prices/prices.controller';
 import { ProjectsController } from './projects/projects.controller';
 import { SystemController } from './system/system.controller';
@@ -61,7 +62,7 @@ import { AccessService } from './memos/access.service';
 
 @Module({
   imports: [ThrottlerModule.forRoot([{ ttl: 60_000, limit: 300 }]), PrismaModule, AuditModule, AuthModule],
-  controllers: [TwoFactorController, PricesController, ProjectsController, HealthController, UsersController, RolesController, ImportsController, FxController, SuppliersController, ContractsController, ContractCommentsController, GoogleController, PaymentsController, ReconciliationController, CalendarController, DashboardController, ReportsController, SystemController, NotificationsController, SheetSyncController, DataQualityController, PeriodController, RequestsController, BankController, MemosController, TgAppController],
+  controllers: [TourController, TwoFactorController, PricesController, ProjectsController, HealthController, UsersController, RolesController, ImportsController, FxController, SuppliersController, ContractsController, ContractCommentsController, GoogleController, PaymentsController, ReconciliationController, CalendarController, DashboardController, ReportsController, SystemController, NotificationsController, SheetSyncController, DataQualityController, PeriodController, RequestsController, BankController, MemosController, TgAppController],
   providers: [TwoFactorService, PricesService, DeliveryService, MemosService, ReminderService, MemoNotifyService, MemoApprovalService, PayMatchService, AmendmentsService, AccessService, DocBotService, PeriodService, BankService, DriveBackupService, DriveDocsService, OpsService, DataQualityService, SheetActionsService, SheetPushService, LiveSyncService, CbuService, ImportsService, AnalyticsService, DigestService, NotificationsService, ReportsService, GoogleClient, GoogleSyncService, { provide: APP_GUARD, useClass: ThrottlerGuard }, { provide: APP_INTERCEPTOR, useClass: PushKickInterceptor }],
 })
 export class AppModule {}

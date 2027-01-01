@@ -16,6 +16,9 @@ export default function SystemPage() {
   const [requireDoc, setRequireDoc] = useState<boolean | null>(null);
   useEffect(() => { api<{ requireDocument: boolean }>('GET', '/system/policy').then((r) => setRequireDoc(r.requireDocument)).catch(() => {}); }, []);
   const toggleDoc = async (v: boolean) => { try { const r = await api<{ requireDocument: boolean }>('PUT', '/system/policy', { requireDocument: v }); setRequireDoc(r.requireDocument); } catch (e) { setError((e as Error).message); } };
+  const [tour, setTour] = useState<boolean | null>(null);
+  useEffect(() => { api<{ enabled: boolean }>('GET', '/auth/tour/settings').then((r) => setTour(r.enabled)).catch(() => {}); }, []);
+  const toggleTour = async (v: boolean) => { try { const r = await api<{ enabled: boolean }>('PUT', '/auth/tour/settings', { enabled: v }); setTour(r.enabled); } catch (e) { setError((e as Error).message); } };
   const up = s ? `${Math.floor(s.uptimeSec / 3600)} ч ${Math.floor((s.uptimeSec % 3600) / 60)} мин` : '';
   return (
     <div className="space-y-4 max-w-4xl">
@@ -38,6 +41,12 @@ export default function SystemPage() {
             <h2 className="font-semibold">Правила платежей</h2>
             <label className="flex items-center gap-2 cursor-pointer"><input type="checkbox" style={{ accentColor: 'var(--accent)', width: 16, height: 16 }} checked={requireDoc} onChange={(e) => toggleDoc(e.target.checked)} />Для подтверждения платежа нужен приложенный документ (платёжное поручение или выписка)</label>
             <p className="muted text-xs">Если включено, «Подтвердить» вернёт ошибку, пока к платежу не приложен файл. Изменение записывается в журнал аудита.</p>
+          </section>)}
+        {tour !== null && (
+          <section className="panel p-4 space-y-1">
+            <h2 className="font-semibold">Подсказки для новых пользователей</h2>
+            <label className="flex items-center gap-2 cursor-pointer"><input type="checkbox" style={{ accentColor: 'var(--accent)', width: 16, height: 16 }} checked={tour} onChange={(e) => toggleTour(e.target.checked)} />Показывать знакомство с сайтом при первом входе</label>
+            <p className="muted text-xs">Каждый сотрудник видит подсказки один раз — только по своим разделам. Заново — кнопка «Подсказки» в меню (работает всегда).</p>
           </section>)}
         <OpsPanel />
         <details className="panel p-4">
