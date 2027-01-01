@@ -5,6 +5,7 @@ import { useState, type FormEvent } from 'react';
 import { api } from '@/lib/api';
 import { Icon } from '@/lib/icons';
 import { useSession } from '@/lib/session';
+import { TwoFactorSettings } from '@/lib/two-factor';
 
 export default function ChangePasswordPage() {
   const router = useRouter();
@@ -24,7 +25,7 @@ export default function ChangePasswordPage() {
   }
 
   return (
-    <main className="min-h-screen grid place-items-center p-4" style={{ background: 'radial-gradient(900px 480px at 50% -10%, var(--accent-soft), transparent 70%), var(--bg)' }}>
+    <main className="min-h-screen flex flex-col items-center justify-center gap-4 p-4" style={{ background: 'radial-gradient(900px 480px at 50% -10%, var(--accent-soft), transparent 70%), var(--bg)' }}>
       <form onSubmit={submit} className="panel w-full max-w-sm p-7 space-y-4" style={{ boxShadow: 'var(--shadow-md)' }}>
         <div className="flex items-center gap-3">
           <span className="brand-mark" style={{ width: 40, height: 40, borderRadius: 12 }}><Icon name="key" size={20} /></span>
@@ -37,6 +38,7 @@ export default function ChangePasswordPage() {
         <button className="btn btn-primary w-full" style={{ padding: '10px 14px' }} disabled={busy}>Сменить пароль</button>
         {me && !me.mustChangePassword && <Link href="/dashboard" className="btn w-full">Отмена</Link>}
       </form>
+      {me && !me.mustChangePassword && <TwoFactorSettings />}
     </main>
   );
 }

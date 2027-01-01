@@ -13,9 +13,10 @@ import { looksLikeInvoice, parseInvoice, type Invoice } from '../payments/invoic
 import { DeliveryService } from '../contracts/delivery.service';
 import { ReportsService } from '../reports/reports.service';
 import { pdfBuffer, reportFileName } from '../reports/exporters';
+import { purchases, summarize as summarizePrices } from '../prices/prices.controller';
 import { scanDocument, scanToInvoice, scanToPaymentOrder } from './doc-scan';
 import { PayMatchService, type PayTarget } from '../payments/pay-match.service';
-import { DEFAULT_WEEK_BOUNDS, validateBounds, weekOfDate, weekRange, type Week, type WeekBounds } from '@pf/shared';
+import { DEFAULT_WEEK_BOUNDS, fuzzyFilter, validateBounds, weekOfDate, weekRange, type Week, type WeekBounds } from '@pf/shared';
 import { contractTitle, fmtAmount, fmtDateRu, fmtPercent, shownContractNo } from './memo-format';
 import { MEMO_MAX_LINES, MemosService, type MemoChoice } from './memos.service';
 import { AccessService, type Approver } from './access.service';
@@ -91,6 +92,7 @@ const HELP = [
   '/pay — провести оплату по платёжке: пришлите PDF платёжного поручения из банк-клиента — я найду заявку и закрою её (платёжку можно прислать и без команды)',
   '/nakl — товар получен: пришлите накладную или счёт-фактуру (PDF или фото) — отмечу поставку датой накладной и приложу её к договору',
   '/akt поставщик — акт сверки с поставщиком в PDF (название или ИНН)',
+  '/price товар — по каким ценам и у кого покупали (например: /price кабель)',
   '/remind — утренние напоминания о платежах по моим договорам: включить или выключить',
   '/me — мои ФИО, телефон и номер записок',
   '/exec — сменить «Исполнителя», которого я ставлю в новые договоры',
@@ -107,6 +109,7 @@ export const BOT_COMMANDS = [
   { command: 'pay', description: 'Провести оплату по платёжке (PDF или фото)' },
   { command: 'nakl', description: 'Товар получен — по накладной (PDF или фото)' },
   { command: 'akt', description: 'Акт сверки с поставщиком (PDF)' },
+  { command: 'price', description: 'История цен по товару' },
   { command: 'remind', description: 'Утренние напоминания: включить или выключить' },
   { command: 'me', description: 'Мои ФИО, телефон, номер записок' },
   { command: 'exec', description: 'Сменить «Исполнителя» для новых договоров' },
@@ -180,6 +183,18 @@ export class DocBotService {
   }
 
   /** Тревога о проблемах системы — администраторам (право «Настройки»), подключившим Telegram; skip — чаты, которым уже отправлено другим ботом. */
+  /** Личное сообщение сотруднику в его Telegram (код входа и т. п.). false — Telegram не подключён или бот не настроен. */
+  async sendToUser(userId: string, text: string): Promise<boolean> {
+    if (!this.configured()) return false;
+    let sent = false;
+    for (const l of await this.prisma.telegramLink.findMany({ where: { userId }, select: { chatId: true } })) {
+      try { await this.send(Number(l.chatId), text); sent = true; } catch (e) { this.log.warn(`сообщение → ${userId}: ${(e as Error).message}`); }
+    }
+    return sent;
+  }
+
+  async hasTelegram(userId: string) { return this.configured() && (await this.prisma.telegramLink.count({ where: { userId } })) > 0; }
+
   async notifyAdmins(text: string, skip: Set<string> = new Set()): Promise<number> {
     if (!this.configured()) return 0;
     let sent = 0;
@@ -359,7 +374,7 @@ export class DocBotService {
         await this.setState(chatId, { step: 'invoice' });
         return await this.send(chatId, '🚚 Пришлите накладную, счёт-фактуру или ТТН — PDF, Word или фото. Я найду договор поставщика, отмечу «Товар получен» датой накладной и приложу её к договору.');
       }
-      const cmd = /^\/(find|debt|week|memos)(?:@\w+)?(?:\s+([\s\S]*))?$/i.exec(text);
+      const cmd = /^\/(find|debt|week|memos|price)(?:@\w+)?(?:\s+([\s\S]*))?$/i.exec(text);
       if (cmd) return await this.command(chatId, user, cmd[1]!.toLowerCase(), (cmd[2] ?? '').trim());
       if (text) return await this.onText(chatId, user, text);
     } catch (e) {
@@ -1014,6 +1029,25 @@ ${lead}`, [...targets.map((t, i) => [{ text: label(t), callback_data: `pot:${i}`
       const lines = [arg ? `💰 Долг по «${arg}»: ${fmtCur(byCur)}` : `💰 Общий долг: ${fmtCur(byCur)}`, `Договоров с долгом: ${list.length}${arg ? '' : `, поставщиков: ${sups.size}`}`];
       for (const s of top) lines.push('', `${s.name} — ${fmtCur(s.cur)} (договоров: ${s.n})`);
       if (arg) lines.push('', `Подробно по договорам: /find ${arg}`);
+      return this.send(chatId, lines.join('\n'));
+    }
+    if (cmd === 'price') {
+      if (deny('contracts.view')) return this.send(chatId, 'У вашей роли нет права смотреть договоры.');
+      if (arg.length < 2) return this.send(chatId, 'Напишите товар: /price кабель');
+      const groups = new Map<string, Awaited<ReturnType<typeof purchases>>>();
+      for (const r of await purchases(this.prisma, user)) groups.set(r.nameKey, [...(groups.get(r.nameKey) ?? []), r]);
+      const found = fuzzyFilter([...groups.values()].map(summarizePrices), arg, (i) => [i.name], { sort: true }).slice(0, 6);
+      if (!found.length) return this.send(chatId, `🏷 По «${arg}» цен нет. Цены берутся из таблицы товаров в договорах (файл договора или «Товары» в карточке договора).`);
+      const money = (v: string) => `${fmtAmount(v)}`;
+      const lines = [`🏷 Цены: «${arg}»`];
+      for (const i of found) {
+        lines.push('', `${i.name}${i.unit ? ` (${i.unit})` : ''}`,
+          `   последняя: ${money(i.last.price)} ${i.currency} — ${i.last.supplier}, ${fmtDateRu(i.last.date)}${i.change !== null ? ` (${i.change > 0 ? '▲ +' : i.change < 0 ? '▼ ' : ''}${i.change}% к прошлой)` : ''}`,
+          ...(i.purchases > 1 ? [`   мин.: ${money(i.min.price)} — ${i.min.supplier}, ${fmtDateRu(i.min.date)} · макс.: ${money(i.max.price)} — ${i.max.supplier}`] : []),
+          `   покупок: ${i.purchases}, поставщиков: ${i.suppliers}`);
+      }
+      const url = this.memos.appUrl(`/prices?q=${encodeURIComponent(arg)}`);
+      if (url) lines.push('', `🔗 Подробно: ${url}`);
       return this.send(chatId, lines.join('\n'));
     }
     if (cmd === 'week') {

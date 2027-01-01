@@ -66,6 +66,7 @@ test.describe('Ежедневная работа: панели, массовые
     const u = await loginAs(browser, 'manager');
     const page = u.page;
     await page.goto('/dashboard');
+    await page.waitForFunction(() => document.documentElement.dataset.shortcuts === 'on');
     await page.keyboard.press('Control+k');
     const dlg = page.getByRole('dialog', { name: 'Быстрый поиск' });
     await expect(dlg).toBeVisible();
@@ -134,6 +135,7 @@ test.describe('Ежедневная работа: панели, массовые
     const u = await loginAs(browser, 'manager');
     const page = u.page;
     await page.goto('/dashboard');
+    await page.waitForFunction(() => document.documentElement.dataset.shortcuts === 'on');
     const prevented = await page.evaluate(() => {
       const ev = new KeyboardEvent('keydown', { key: 'л', code: 'KeyK', ctrlKey: true, bubbles: true, cancelable: true });
       document.dispatchEvent(ev);

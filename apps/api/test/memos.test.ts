@@ -284,6 +284,7 @@ const post = (s: S, u: string) => s.agent.post(u).set('x-csrf-token', s.csrf);
 const put = (s: S, u: string) => s.agent.put(u).set('x-csrf-token', s.csrf);
 const get = (s: S, u: string) => s.agent.get(u);
 const s_patch = (s: S, u: string) => s.agent.patch(u).set('x-csrf-token', s.csrf);
+const s_del = (s: S, u: string) => s.agent.delete(u).set('x-csrf-token', s.csrf);
 async function user(admin: S, email: string, who: { role?: string }, name?: string) {
   const c = await post(admin, '/api/users').send({ email, name: name ?? email.split('@')[0], ...who, password: PW });
   expect(c.status, JSON.stringify(c.body)).toBe(201);
@@ -1245,7 +1246,7 @@ describe('бот документов', () => {
     const a = await contract(`FIND-${tag}-1`, '1000', '400', '301000111');
     const b = await contract(`FIND-${tag}-2`, '2000', '2000');
     await prisma.contract.update({ where: { id: a }, data: { goods: `Арматура ${tag}` } });
-    expect(BOT_COMMANDS.map((c) => c.command)).toEqual(['app', 'find', 'debt', 'week', 'memos', 'pay', 'nakl', 'akt', 'remind', 'me', 'exec', 'cancel', 'help']);
+    expect(BOT_COMMANDS.map((c) => c.command)).toEqual(['app', 'find', 'debt', 'week', 'memos', 'pay', 'nakl', 'akt', 'price', 'remind', 'me', 'exec', 'cancel', 'help']);
 
     calls.length = 0;
     await bot.handle(msg({ text: `/find FIND-${tag}` }));
@@ -2194,5 +2195,153 @@ describe('фото через ИИ, накладная — «Товар полу
     const mine = (await get(mgr, `/api/projects/detail?name=${order}`)).body;
     expect(mine).toMatchObject({ contractsCount: 2, totals: [{ amount: '3000000.00', paid: '2400000.00', debt: '600000.00' }] });
     expect((await get(mgr, '/api/projects/detail?name=NO-SUCH-PROJECT')).status).toBe(404);
+  });
+});
+
+describe('история цен по товару и вход с кодом (Telegram / почта)', () => {
+  const chat = 998000 + Math.floor(Math.random() * 1000);
+  const sentTo = (c: number) => calls.filter((x) => x.method === 'sendMessage' && Number(x.body.chat_id) === c);
+  let bot: any;
+  const say = (text: string) => bot.handle({ update_id: Math.floor(Math.random() * 1e9), message: { message_id: 1, chat: { id: chat, type: 'private' }, from: { id: chat }, text } });
+  const docxOf = (lines: string[]) => { const z = new JSZip(); z.file('word/document.xml', `<w:document><w:body>${lines.map((l) => `<w:p><w:r><w:t>${l}</w:t></w:r></w:p>`).join('')}</w:body></w:document>`); return z.generateAsync({ type: 'nodebuffer' }); };
+  beforeAll(async () => {
+    const { DocBotService } = await import('../src/memos/doc-bot.service');
+    bot = app.get(DocBotService);
+    await prisma.telegramLink.deleteMany({ where: { userId: mgr.id } });
+    await prisma.telegramLink.create({ data: { telegramUserId: BigInt(chat), chatId: BigInt(chat), userId: mgr.id } });
+  });
+  afterAll(async () => { await prisma.telegramLink.deleteMany({ where: { telegramUserId: BigInt(chat) } }); });
+
+  it('разбор таблицы товаров: разряды через пробел, перенос названия, ячейки DOCX по строкам; раздел «1. Предмет договора» — не товар', async () => {
+    const { parseItems, itemKey } = await import('../src/memos/items-extract');
+    expect(parseItems('1. ПРЕДМЕТ ДОГОВОРА\n1.1 Поставщик обязуется\n1 Тепловая пушка ТВ-3М, 230 В, 3\nреж. вентилятор, 1500/3000 Вт шт 2 450 000,00 900 000,00 12 108 000,00 1 008 000,00\n2 Удлинитель 50 м шт 10 85 000,00 850 000,00\nИтого 1 750 000,00'))
+      .toEqual([{ name: 'Тепловая пушка ТВ-3М, 230 В, 3 реж. вентилятор, 1500/3000 Вт', unit: 'шт', qty: '2', price: '450000.00', amount: '900000.00' }, { name: 'Удлинитель 50 м', unit: 'шт', qty: '10', price: '85000.00', amount: '850000.00' }]);
+    expect(parseItems('№\nНаименование\nЕд.\nКол-во\nЦена\nСумма\n1\nКабель ВВГ 3x2,5\nм\n1 000\n12 500,00\n12 500 000,00\n2\nАвтомат 16А\nшт\n2\n45 000,00\n90 000,00\nИтого'))
+      .toMatchObject([{ name: 'Кабель ВВГ 3x2,5', unit: 'м', qty: '1000', price: '12500.00' }, { name: 'Автомат 16А', qty: '2', price: '45000.00' }]);
+    expect(parseItems('ДОГОВОР № 5\n1. Предмет договора\nПоставщик обязуется поставить товар')).toEqual([]);
+    expect(itemKey('Кабель  «ВВГ» 3x2,5.')).toBe(itemKey('кабель ВВГ 3х2.5'));
+  });
+
+  it('цены: товары из файла договора; вторая покупка дороже — ▲ к прошлой, «дешевле было»; поиск; ручное добавление; /price в боте', async () => {
+    const tag = uniq(), item = `Кабель ВВГ ${tag} 3х2,5`;
+    const mk = async (name: string, date: string, price: string) => {
+      const s = await post(admin, '/api/suppliers').send({ name });
+      const c = await post(mgr, '/api/contracts').send({ supplierId: s.body.id, number: `PR-${uniq()}`, contractDate: date, amount: '50000000', currency: 'UZS', openingPaid: '0' });
+      const file = await docxOf(['СПЕЦИФИКАЦИЯ', '№ Наименование Ед Кол Цена Сумма', `1 ${item} м 1 000 ${price} ${(Number(price.replace(/\s/g, '').replace(',', '.')) * 1000).toLocaleString('ru-RU').replace(/\u00a0/g, ' ')},00`, 'ИТОГО']);
+      const r = await post(mgr, '/api/memos/read-file').field('mode', 'upload').attach('file', file, 'spec.docx');
+      expect(r.status, JSON.stringify(r.body)).toBe(201);
+      expect((await post(mgr, '/api/memos/attach-file').send({ token: r.body.token, contractId: c.body.id })).status).toBe(201);
+      return c.body.id as string;
+    };
+    const a = await mk(`ООО "CABLE A ${tag}"`, '2026-10-01', '12 000,00');
+    const b = await mk(`ООО "CABLE B ${tag}"`, '2026-12-01', '13 200,00');
+    const items = (await get(mgr, `/api/contracts/${b}/items`)).body.items;
+    expect(items).toEqual([expect.objectContaining({ name: item, unit: 'м', qty: '1000', price: '13200.00', source: 'file', purchases: 2,
+      prev: expect.objectContaining({ price: '12000.00', supplier: `ООО "CABLE A ${tag}"`, change: 10 }), best: expect.objectContaining({ price: '12000.00' }) })]);
+    expect((await get(mgr, `/api/contracts/${a}/items`)).body.items[0].prev).toBeNull();
+    const list = (await get(mgr, `/api/prices?q=${encodeURIComponent(`кабель ${tag}`)}`)).body;
+    expect(list.items[0]).toMatchObject({ name: item, purchases: 2, suppliers: 2, last: { price: '13200.00' }, min: { price: '12000.00' }, change: 10 });
+    const d = (await get(mgr, `/api/prices/item?key=${encodeURIComponent(items[0].key)}`)).body;
+    expect(d.rows.map((r: any) => [r.price, r.change])).toEqual([['13200.00', 10], ['12000.00', null]]);
+    expect(d.suppliers.map((s: any) => s.lastPrice)).toEqual(['12000.00', '13200.00']);
+    // повторная загрузка того же файла не дублирует товары
+    expect(await prisma.contractItem.count({ where: { contractId: b } })).toBe(1);
+    // вручную
+    const add = await post(mgr, `/api/contracts/${a}/items`).send({ name: `Автомат ${tag} 16А`, unit: 'шт', qty: '4', price: '45 000' });
+    expect(add.status, JSON.stringify(add.body)).toBe(201);
+    expect((await get(mgr, `/api/contracts/${a}/items`)).body.items[1]).toMatchObject({ price: '45000.00', amount: '180000.00', source: 'manual' });
+    expect((await post(viewer, `/api/contracts/${a}/items`).send({ name: 'x', price: '1' })).status).toBe(403);
+    expect((await s_del(mgr, `/api/contracts/${a}/items/${add.body.id}`)).status).toBe(204);
+    // бот
+    calls.length = 0;
+    await say(`/price кабель ${tag}`);
+    const t = sentTo(chat).at(-1)!.body.text;
+    expect(t).toContain(`🏷 Цены: «кабель ${tag}»`);
+    expect(t).toMatch(new RegExp(`последняя: 13 200 UZS — ООО "CABLE B ${tag}", 01\\.12\\.2026 \\(▲ \\+10% к прошлой\\)`));
+    expect(t).toMatch(/мин\.: 12 000 — ООО "CABLE A/);
+  });
+
+  it('товары из уже загруженных файлов договоров — один раз после обновления', async () => {
+    const { PricesService } = await import('../src/prices/prices.service');
+    const { writeFile, mkdtemp } = await import('node:fs/promises');
+    const { join } = await import('node:path');
+    const { tmpdir } = await import('node:os');
+    const id = await contract(`BF-${uniq()}`, '1000000', '0', undefined, mgr);
+    const path = join(await mkdtemp(join(tmpdir(), 'pf-bf-')), 'old.docx');
+    await writeFile(path, await docxOf(['СПЕЦИФИКАЦИЯ', '1 Болт М12 шт 100 1 500,00 150 000,00', 'ИТОГО 150 000,00']));
+    await prisma.contractDocument.create({ data: { contractId: id, filename: 'old.docx', mime: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', size: 1, sha256: uniq(), path, uploadedById: mgr.id } });
+    await prisma.appSetting.deleteMany({ where: { key: 'itemsBackfill' } });
+    const r = await app.get(PricesService).backfill();
+    expect(r.items).toBeGreaterThanOrEqual(1);
+    expect(await prisma.contractItem.findMany({ where: { contractId: id }, select: { name: true, price: true, qty: true } })).toEqual([{ name: 'Болт М12', price: expect.anything(), qty: expect.anything() }]);
+    expect((await app.get(PricesService).backfill()).items).toBe(0);   // второй раз — уже сделано
+  });
+
+  it('вход с кодом в Telegram: пароль → код → сессия; неверный код — попытки; «запомнить устройство» — без кода; обязателен для роли', async () => {
+    const email = `tf-${uniq()}@example.test`;
+    const u = await user(admin, email, { role: 'FINANCE' });
+    const tchat = chat + 1;
+    await prisma.telegramLink.create({ data: { telegramUserId: BigInt(tchat), chatId: BigInt(tchat), userId: u.id } });
+    expect((await put(u, '/api/auth/two-factor').send({ mode: 'email' })).status).toBe(400);   // почта не настроена
+    expect((await put(u, '/api/auth/two-factor').send({ mode: 'telegram' })).status).toBe(200);
+    const codeFrom = () => /(\d{6})/.exec(sentTo(tchat).at(-1)!.body.text)![1]!;
+    calls.length = 0;
+    const agent = request.agent(app.getHttpServer());
+    const r1 = await agent.post('/api/auth/login').send({ email, password: PW + '2' });
+    expect(r1.status).toBe(200);
+    expect(r1.body.user).toBeUndefined();
+    expect(r1.body.twoFactor).toMatchObject({ channel: 'telegram', hint: 'Telegram (бот документов)' });
+    expect(sentTo(tchat).at(-1)!.body.text).toMatch(/🔐 Код для входа на сайт Procurement Finance: \d{6}/);
+    expect((await agent.get('/api/auth/me')).status).toBe(401);   // сессии ещё нет
+    const code = codeFrom();
+    const wrong = await agent.post('/api/auth/login/code').send({ challengeId: r1.body.twoFactor.id, code: code === '000000' ? '111111' : '000000' });
+    expect(wrong.status).toBe(401);
+    expect(wrong.body.message).toMatch(/Неверный код \(осталось попыток: 4\)/);
+    const ok = await agent.post('/api/auth/login/code').send({ challengeId: r1.body.twoFactor.id, code, remember: true });
+    expect(ok.status, JSON.stringify(ok.body)).toBe(200);
+    expect(ok.body.user.email).toBe(email);
+    expect((await agent.get('/api/auth/me')).status).toBe(200);
+    expect(ok.headers['set-cookie'].join(';')).toMatch(/pf_trusted=/);
+    expect((await agent.post('/api/auth/login/code').send({ challengeId: r1.body.twoFactor.id, code })).status).toBe(401);   // код одноразовый
+    // то же устройство (cookie) — без кода
+    const r2 = await agent.post('/api/auth/login').send({ email, password: PW + '2' });
+    expect(r2.body.user?.email).toBe(email);
+    // новое устройство — снова код; «отправить ещё раз» — новый код
+    calls.length = 0;
+    const other = request.agent(app.getHttpServer());
+    const r3 = await other.post('/api/auth/login').send({ email, password: PW + '2' });
+    const first = codeFrom();
+    const again = await other.post('/api/auth/login/resend').send({ challengeId: r3.body.twoFactor.id });
+    expect(again.status).toBe(200);
+    expect(sentTo(tchat)).toHaveLength(2);
+    if (codeFrom() !== first) expect((await other.post('/api/auth/login/code').send({ challengeId: r3.body.twoFactor.id, code: first })).status).toBe(401);
+    expect((await other.post('/api/auth/login/code').send({ challengeId: r3.body.twoFactor.id, code: codeFrom() })).status).toBe(200);
+    expect(await prisma.auditLog.count({ where: { userId: u.id, action: { in: ['auth.2fa_sent', 'auth.2fa_failed'] } } })).toBeGreaterThanOrEqual(3);
+
+    // Обязателен для роли: выключить нельзя; без Telegram и почты — вход без кода (с записью в журнал)
+    const pol = await put(admin, '/api/auth/two-factor/policy').send({ required: ['VIEWER'] });
+    expect(pol.status).toBe(200);
+    expect((await put(u, '/api/auth/two-factor/policy').send({ required: [] })).status).toBe(403);
+    const vEmail = `tf-v-${uniq()}@example.test`;
+    const v = await user(admin, vEmail, { role: 'VIEWER' });
+    expect((await get(v, '/api/auth/two-factor')).body).toMatchObject({ mode: 'off', required: true, channels: { telegram: false, email: false } });
+    expect((await put(v, '/api/auth/two-factor').send({ mode: 'off' })).status).toBe(400);
+    expect((await login(vEmail, PW + '2')).body.user?.email).toBe(vEmail);
+    expect(await prisma.auditLog.count({ where: { userId: v.id, action: 'auth.2fa_unavailable' } })).toBeGreaterThan(0);
+    // почта настроена — код на почту
+    const { testOutbox } = await import('../src/notifications/channels');
+    const keep = { h: process.env.SMTP_HOST, f: process.env.SMTP_FROM };
+    process.env.SMTP_HOST = 'test:json'; process.env.SMTP_FROM = 'pf@example.test';
+    try {
+      testOutbox.length = 0;
+      const e1 = await request.agent(app.getHttpServer()).post('/api/auth/login').send({ email: vEmail, password: PW + '2' });
+      expect(e1.body.twoFactor).toMatchObject({ channel: 'email', hint: `${vEmail.slice(0, 2)}***@example.test` });
+      expect(testOutbox.at(-1)).toMatchObject({ to: vEmail, subject: expect.stringMatching(/^Код для входа: \d{6}$/) });
+    } finally {
+      if (keep.h === undefined) delete process.env.SMTP_HOST; else process.env.SMTP_HOST = keep.h;
+      if (keep.f === undefined) delete process.env.SMTP_FROM; else process.env.SMTP_FROM = keep.f;
+      await put(admin, '/api/auth/two-factor/policy').send({ required: [] });
+    }
+    expect((await s_del(u, '/api/auth/two-factor/devices')).status).toBe(204);
   });
 });

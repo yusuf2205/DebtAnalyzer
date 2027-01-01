@@ -45,6 +45,14 @@ export function checkPasswordPolicy(pw: string, email?: string) {
   if (w) throw new BadRequestException(w);
 }
 
+/** Второй шаг входа: null — код не нужен (выключен или устройство запомнено). */
+export interface SecondFactor {
+  challenge(user: { id: string; email: string; role: string; customRoleId: string | null; twoFactor: string | null }, trustedToken: string | null, ip: string | null, userAgent: string | null): Promise<{ id: string; channel: 'telegram' | 'email'; hint: string } | null>;
+  verify(challengeId: string, code: string, ip: string | null): Promise<string>;
+  resend(challengeId: string, ip: string | null): Promise<{ id: string; channel: 'telegram' | 'email'; hint: string }>;
+  trust(userId: string, userAgent: string | null): Promise<{ token: string; expiresAt: Date }>;
+}
+
 @Injectable()
 export class AuthService implements OnApplicationBootstrap {
   private log = new Logger('Auth');
@@ -65,10 +73,42 @@ export class AuthService implements OnApplicationBootstrap {
     this.log.log(`Создан начальный SUPER_ADMIN ${u.email} (смена пароля обязательна при первом входе)`);
   }
 
-  async login(emailRaw: string, password: string, ip: string | null, userAgent: string | null) {
+  /** Второй шаг входа (код в Telegram / на почту) — регистрирует TwoFactorService (он в модуле приложения, рядом с ботом). */
+  private second?: SecondFactor;
+  useSecondFactor(s: SecondFactor) { this.second = s; }
+
+  /**
+   * Вход по паролю. Если для пользователя включён вход с кодом (и устройство не «запомнено») — сессии ещё нет:
+   * возвращается challenge, сессия создаётся после кода (loginWithCode).
+   */
+  async login(emailRaw: string, password: string, ip: string | null, userAgent: string | null, trustedToken: string | null = null) {
     const user = await this.verifyCredentials(emailRaw, password, ip);
+    const challenge = this.second ? await this.second.challenge(user, trustedToken, ip, userAgent) : null;
+    if (challenge) return { challenge } as const;
+    return { ...(await this.startSession(user.id, ip, userAgent, { via: 'password' })), challenge: null } as const;
+  }
+
+  async loginWithCode(challengeId: string, code: string, ip: string | null, userAgent: string | null) {
+    if (!this.second) throw new UnauthorizedException('Вход с кодом недоступен');
+    const userId = await this.second.verify(challengeId, code, ip);
+    return this.startSession(userId, ip, userAgent, { via: 'password+code' });
+  }
+
+  resendCode(challengeId: string, ip: string | null) {
+    if (!this.second) throw new UnauthorizedException('Вход с кодом недоступен');
+    return this.second.resend(challengeId, ip);
+  }
+
+  trustDevice(userId: string, userAgent: string | null) {
+    if (!this.second) throw new UnauthorizedException('Вход с кодом недоступен');
+    return this.second.trust(userId, userAgent);
+  }
+
+  private async startSession(userId: string, ip: string | null, userAgent: string | null, meta: Record<string, unknown>) {
+    const user = await this.prisma.user.findUniqueOrThrow({ where: { id: userId }, include: { customRole: true } });
+    if (!user.isActive || user.deletedAt) throw new UnauthorizedException('Пользователь отключён');
     const { token, csrfToken, session } = await this.newSession(user.id, ip, userAgent, this.cfg.SESSION_TTL_HOURS);
-    await this.audit.log({ userId: user.id, userEmail: user.email, action: 'auth.login', entity: 'Session', entityId: session.id, ip });
+    await this.audit.log({ userId: user.id, userEmail: user.email, action: 'auth.login', entity: 'Session', entityId: session.id, meta, ip });
     return { token, expiresAt: session.expiresAt, user: await this.toAuthUser(user, session.id, csrfToken) };
   }
 

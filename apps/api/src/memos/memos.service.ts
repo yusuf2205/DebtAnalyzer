@@ -12,6 +12,7 @@ import { AuditService } from '../audit/audit.service';
 import { contractDebt, netPaidMap } from '../common/metrics';
 import { requestCoverage } from '../common/request-coverage';
 import { loadConfig } from '../config';
+import { PricesService } from '../prices/prices.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { storeBuffer } from '../common/documents';
 import { extractContract, type Extracted, type ExtractResult, type FileKind } from './contract-extract';
@@ -61,7 +62,7 @@ export interface ContractState {
  */
 @Injectable()
 export class MemosService {
-  constructor(private prisma: PrismaService, private audit: AuditService, private google: GoogleClient, private driveDocs: DriveDocsService) {}
+  constructor(private prisma: PrismaService, private audit: AuditService, private google: GoogleClient, private driveDocs: DriveDocsService, private prices: PricesService) {}
 
   /** Сохраняет файл договора и читает из него номер, поставщика, сумму и график оплаты. */
   async readContractFile(buf: Buffer, name: string): Promise<ExtractResult & { file: StoredFile }> {
@@ -86,6 +87,7 @@ export class MemosService {
       this.driveDocs.push(doc.id);   // копия в Google Drive — в фоне (не подключён Google — пропускается)
     }
     if (ex?.paymentTerms?.length) await this.rememberTerms(contractId, ex.paymentTerms);
+    if (ex?.items?.length) await this.prices.rememberItems(contractId, ex.items);
     if (ex?.goods?.trim()) await this.prisma.contract.updateMany({ where: { id: contractId, OR: [{ goods: null }, { goods: '' }] }, data: { goods: ex.goods.trim().slice(0, 500) } });
     if (ex?.supplierInn) {
       const c = await this.prisma.contract.findUnique({ where: { id: contractId }, select: { supplierId: true } });
@@ -430,6 +432,7 @@ export class MemosService {
       },
     });
     await this.audit.log({ userId, userEmail, action: 'contract.create', entity: 'Contract', entityId: c.id, after: c, meta: { via: 'doc-bot' } });
+    if (ex.items?.length) await this.prices.rememberItems(c.id, ex.items);
     return c;
   }
 

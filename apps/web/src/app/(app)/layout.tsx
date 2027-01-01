@@ -78,7 +78,8 @@ export default function AppLayout({ children }: { children: ReactNode }) {
       if (((e.ctrlKey || e.metaKey) && isK) || (isSlash && !typing && !e.ctrlKey && !e.metaKey)) { e.preventDefault(); setSearchInit(''); setSearching(true); }
     };
     document.addEventListener('keydown', onKey);
-    return () => document.removeEventListener('keydown', onKey);
+    document.documentElement.dataset.shortcuts = 'on';   // сочетания клавиш подключены (по этому признаку ждут браузерные тесты)
+    return () => { document.removeEventListener('keydown', onKey); delete document.documentElement.dataset.shortcuts; };
   }, []);
 
   // Выдвижное меню (телефон): закрывается при переходе, по Esc и по тапу на затемнение; фон не прокручивается; фокус возвращается на кнопку.

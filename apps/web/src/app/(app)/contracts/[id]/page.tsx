@@ -15,6 +15,7 @@ import { alertDialog, confirmDialog } from '@/lib/dialogs';
 import { OwnerSelect, useOwners } from '@/lib/owner-select';
 import { AmendmentsBlock } from '@/lib/amendments';
 import { DeliveryBlock } from '@/lib/delivery';
+import { ItemsBlock } from '@/lib/contract-items';
 
 const MONTHS = ['янв', 'фев', 'мар', 'апр', 'май', 'июн', 'июл', 'авг', 'сен', 'окт', 'ноя', 'дек'];
 
@@ -79,6 +80,7 @@ export default function ContractPage() {
       <AmendmentsBlock contractId={id} currency={c.currency} amount={c.amount} paid={c.paid} manage={manage} onChanged={load} />
 
       <DeliveryBlock contractId={id} delivery={c.delivery} paid={Number(c.paid) > 0} manage={can('contracts.manage')} onChanged={load} />
+      <ItemsBlock contractId={id} currency={c.currency} manage={can('contracts.manage')} />
 
       {edit && <ContractEditor id={id} onClose={() => setEdit(false)} onSaved={() => { setEdit(false); load(); }} />}
 

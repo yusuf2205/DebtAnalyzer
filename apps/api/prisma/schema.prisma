@@ -86,8 +86,44 @@ model User {
   deletedAt          DateTime?
   /// Личные напоминания в Telegram (бот документов): по утрам — просроченные и плановые платежи по своим договорам. Включает/выключает сам сотрудник
   botReminders       Boolean           @default(true)
+  /// Вход с кодом: telegram | email | null (выключен; если код обязателен для роли — канал выбирается сам: Telegram, иначе почта)
+  twoFactor          String?
   contractsCreated   Contract[]        @relation("ContractCreatedBy")
   contractComments   ContractComment[]
+  loginChallenges    LoginChallenge[]
+  trustedDevices     TrustedDevice[]
+}
+
+/// Вход с кодом: одноразовый код после пароля (в Telegram или на почту)
+model LoginChallenge {
+  id        String    @id @default(uuid())
+  userId    String
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  codeHash  String
+  channel   String
+  attempts  Int       @default(0)
+  resends   Int       @default(0)
+  ip        String?
+  userAgent String?
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  @@index([userId, createdAt])
+}
+
+/// «Запомнить это устройство»: 30 дней вход без кода (в cookie — токен, здесь — его хеш)
+model TrustedDevice {
+  id         String    @id @default(uuid())
+  userId     String
+  user       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tokenHash  String    @unique
+  userAgent  String?
+  expiresAt  DateTime
+  lastUsedAt DateTime?
+  createdAt  DateTime  @default(now())
+
+  @@index([userId])
 }
 
 /// Настраиваемая роль: набор прав, который отмечает SUPER_ADMIN. Удалить роль с назначенными пользователями нельзя.
@@ -203,6 +239,7 @@ model Contract {
   memoLines     PaymentMemoLine[]
   amendments    ContractAmendment[]
   comments      ContractComment[]
+  items         ContractItem[]
   /// График оплаты из файла договора: [{ percent, label }] (заполняется при разборе договора ботом/в приложении)
   paymentTerms  Json?
   /// Товар получен (поставка закрыта): когда, кем, пометка. Пусто — поставка не отмечена (напоминание, если оплата уже была)
@@ -806,4 +843,26 @@ model AccessRequest {
 
   @@index([telegramUserId, status])
   @@index([status, createdAt])
+}
+
+/// Товар договора (строка спецификации): для истории цен. Из файла договора (текст или ИИ) или вручную
+model ContractItem {
+  id         String       @id @default(uuid())
+  contractId String
+  contract   Contract     @relation(fields: [contractId], references: [id], onDelete: Cascade)
+  position   Int
+  name       String
+  /// Название для группировки: без регистра, кавычек и лишних пробелов
+  nameKey    String
+  unit       String?
+  qty        Decimal?     @db.Decimal(24, 4)
+  price      Decimal      @db.Decimal(24, 2)
+  amount     Decimal?     @db.Decimal(24, 2)
+  currency   CurrencyCode
+  /// text | ai | manual
+  source     String
+  createdAt  DateTime     @default(now())
+
+  @@index([contractId])
+  @@index([nameKey])
 }

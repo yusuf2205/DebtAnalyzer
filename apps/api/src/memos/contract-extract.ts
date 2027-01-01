@@ -4,6 +4,7 @@ import JSZip from 'jszip';
 import { z } from 'zod';
 import type { Config } from '../config';
 import { contractNoRe, specOf } from './memo-format';
+import { parseItems } from './items-extract';
 
 /** Что удалось прочитать из файла договора. Все поля необязательны: пользователь подтверждает их в боте. */
 export const ExtractedSchema = z.object({
@@ -24,6 +25,13 @@ export const ExtractedSchema = z.object({
     percent: z.number().describe('Процент от суммы договора для этого этапа'),
     label: z.string().nullable().describe('Кратко: когда платится этап, например «предоплата», «после поставки»'),
   })).describe('График оплаты по порядку этапов; пустой массив, если не указан'),
+  items: z.array(z.object({
+    name: z.string().describe('Наименование товара, как в таблице'),
+    unit: z.string().nullable().describe('Единица измерения: шт, кг, м, м3, компл…'),
+    qty: z.string().nullable().describe('Количество числом, точка — дробная часть'),
+    price: z.string().describe('Цена за единицу числом, точно как в таблице (с тийинами), например "450000.00"'),
+    amount: z.string().nullable().describe('Сумма строки (количество × цена) числом'),
+  })).describe('Строки таблицы товаров (спецификации) по порядку; пустой массив, если таблицы с ценами нет'),
 });
 /** Реквизиты поставщика из блока «Юридические адреса и реквизиты сторон» в конце договора (чего нет — null). */
 export interface Requisites { name: string | null; inn: string | null; mfo: string | null; account: string | null; bank: string | null; address: string | null; phone: string | null }
@@ -31,7 +39,7 @@ export type Extracted = z.infer<typeof ExtractedSchema> & { supplierInns?: strin
 export interface ExtractResult { data: Extracted; method: 'ai' | 'text' | 'none'; warning?: string; /** номер взят из имени файла */ fromFilename?: boolean }
 
 export type FileKind = 'pdf' | 'docx' | 'image';
-export const EMPTY: Extracted = { contractNumber: null, contractDate: null, supplierName: null, supplierInn: null, amount: null, currency: null, orderNo: null, goods: null, specNo: null, specDate: null, amendmentNo: null, amendmentDate: null, amountDelta: null, paymentTerms: [] };
+export const EMPTY: Extracted = { contractNumber: null, contractDate: null, supplierName: null, supplierInn: null, amount: null, currency: null, orderNo: null, goods: null, specNo: null, specDate: null, amendmentNo: null, amendmentDate: null, amountDelta: null, paymentTerms: [], items: [] };
 
 // unpdf распространяется только как ES-модуль; tsc (commonjs) превратил бы import() в require — вызываем нативный import.
 const esmImport = new Function('s', 'return import(s)') as <T>(s: string) => Promise<T>;
@@ -62,7 +70,7 @@ const MONTHS: Record<string, string> = { январ: '01', феврал: '02', �
 /** Разбор текста договора без ИИ: номер, дата, ИНН, сумма, валюта, график в процентах. Лучшее, что можно сделать правилами. */
 export function parseContractText(raw: string, ownInn?: string | null): Extracted {
   const text = raw.replace(/ /g, ' ').replace(/[ \t]+/g, ' ');
-  const out: Extracted = { ...EMPTY, paymentTerms: [] };
+  const out: Extracted = { ...EMPTY, paymentTerms: [], items: [] };
   const num = contractNoRe(60).exec(text);
   if (num) out.contractNumber = num[1]!.replace(/[-_/]+$/, '').replace(/\s+/g, ' ');
   const near = num ? text.slice(num.index, num.index + 200) : text.slice(0, 600);
@@ -111,6 +119,7 @@ export function parseContractText(raw: string, ownInn?: string | null): Extracte
   const total = terms.reduce((a, t) => a + t.percent, 0);
   if (terms.length && Math.abs(total - 100) < 0.01) out.paymentTerms = terms;
   out.goods = parseGoods(text);
+  out.items = parseItems(text);
   const sp = docSpec(text);
   if (sp) { out.specNo = sp.no; out.specDate = sp.date; }
   const am = docAmendment(text);
@@ -547,6 +556,8 @@ async function extractInner(cfg: Config, buf: Buffer, kind: FileKind, mime: stri
       const req = text ? parseRequisites(text, ownInn) : null;
       if (req) { d.supplierName ??= req.name; d.supplierInn ??= req.inn; }
       if (text.trim()) checkAgainstText(d, parseContractText(text, ownInn));
+      d.items = cleanItems(d.items ?? []);
+      if (!d.items.length && text.trim()) d.items = parseItems(text);
       return { data: { ...d, requisites: req, paymentTerms: d.paymentTerms.filter((t) => t.percent > 0 && t.percent <= 100) }, method: 'ai' };
     } catch (e) {
       const msg = e instanceof Anthropic.APIError ? `Claude API: ${e.status ?? ''} ${e.message}` : (e as Error).message;
@@ -560,4 +571,11 @@ async function extractInner(cfg: Config, buf: Buffer, kind: FileKind, mime: stri
       : 'Не удалось прочитать текст файла.' };
   }
   return { data: parseContractText(text, ownInn), method: 'text' };
+}
+
+/** Строки товаров от ИИ: числа — как в документе (с тийинами), строки без цены отбрасываются. */
+export function cleanItems(items: Extracted['items']): Extracted['items'] {
+  const n = (v: string | null) => { if (!v) return null; const t = v.replace(/[\s\u00a0]/g, '').replace(',', '.'); return /^\d+(\.\d+)?$/.test(t) && Number(t) > 0 ? t : null; };
+  return items.map((i) => ({ name: i.name.replace(/\s+/g, ' ').trim().slice(0, 300), unit: i.unit?.trim().slice(0, 30) || null, qty: n(i.qty), price: n(i.price) ? Number(n(i.price)).toFixed(2) : '', amount: n(i.amount) ? Number(n(i.amount)).toFixed(2) : null }))
+    .filter((i) => i.name.length >= 2 && i.price).slice(0, 200);
 }

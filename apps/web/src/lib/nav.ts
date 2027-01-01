@@ -12,6 +12,7 @@ export const NAV: NavEntry[] = [
   { href: '/suppliers', label: 'Контрагенты', perm: 'suppliers.view', icon: 'suppliers', group: 'Учёт' },
   { href: '/contracts', label: 'Договоры', perm: 'contracts.view', icon: 'contracts', group: 'Учёт' },
   { href: '/projects', label: 'Проекты и заказы', perm: 'contracts.view', icon: 'folder', group: 'Учёт' },
+  { href: '/prices', label: 'История цен', perm: 'contracts.view', icon: 'reports', group: 'Учёт' },
   { href: '/upload', label: 'Загрузить договор', perm: 'payments.create', icon: 'import', group: 'Учёт' },
   { href: '/payments', label: 'Платежи', perm: 'payments.view', icon: 'payments', group: 'Учёт' },
   { href: '/payment-requests', label: 'Заявки на оплату', perm: 'payments.view', icon: 'request', group: 'Оплата' },

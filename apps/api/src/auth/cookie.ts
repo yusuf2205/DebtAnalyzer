@@ -6,3 +6,6 @@ import { loadConfig } from '../config';
  */
 export const sessionCookieName = () => (loadConfig().cookieSecure ? '__Host-pf_session' : 'pf_session');
 export const sessionCookieOptions = (expires?: Date) => ({ httpOnly: true, secure: loadConfig().cookieSecure, sameSite: 'lax' as const, path: '/', ...(expires ? { expires } : {}) });
+
+/** «Запомнить это устройство» (вход без кода 30 дней). */
+export const trustedCookieName = () => (loadConfig().cookieSecure ? '__Host-pf_trusted' : 'pf_trusted');
