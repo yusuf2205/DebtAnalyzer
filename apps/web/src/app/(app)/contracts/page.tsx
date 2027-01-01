@@ -86,7 +86,7 @@ function Contracts() {
           {([['', `Все${data?.counts ? ` (${data.counts.all})` : ''}`], ['CLOSED', 'Оплачено полностью'], ['OPEN', 'Частичная оплата / Долг']] as const).map(([v, l]) => (
             <button key={v} type="button" aria-pressed={(f.state === 'OPEN' || f.state === 'CLOSED' ? f.state : '') === v} onClick={() => set({ state: v })}>{l}</button>))}
         </div>
-        {can('contracts.manage') && <div className="flex gap-2 flex-wrap"><Link className="btn" href="/upload">📄 Загрузить файлом</Link><button className="btn btn-primary" onClick={() => setAdding(true)}>＋ Добавить договор</button></div>}
+        {can('contracts.manage') && <div className="flex gap-2 flex-wrap"><Link className="btn btn-primary" href="/upload">📄 Загрузить договор</Link><button className="btn" onClick={() => setAdding(true)}>＋ Добавить вручную</button></div>}
       </div>
       {error && <p role="alert" className="b-err">{error}</p>}
       <SearchField placeholder="Поиск: номер, поставщик, товар, проект…" label="Поиск договоров" value={f.q} onChange={(v) => set({ q: v })} />

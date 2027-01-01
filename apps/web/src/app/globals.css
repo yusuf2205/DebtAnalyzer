@@ -167,6 +167,9 @@ select.input { padding-right: 28px; }
 .nav-link:hover { background: var(--panel-2); color: var(--text); }
 .nav-link[aria-current='page'] { background: var(--accent-soft); color: var(--accent); font-weight: 650; }
 .nav-link svg { flex: none; }
+/* «Загрузить договор» в меню — выделен как главное действие */
+.nav-link.nav-cta { background: var(--accent); color: var(--on-accent); font-weight: 650; margin: 4px 0; box-shadow: 0 4px 12px color-mix(in srgb, var(--accent) 30%, transparent); }
+.nav-link.nav-cta:hover, .nav-link.nav-cta[aria-current='page'] { background: var(--accent-hover); color: var(--on-accent); }
 .nav-group { display: flex; flex-direction: column; gap: 2px; }
 .nav-group + .nav-group { margin-top: 10px; }
 .nav-group-title { padding: 0 10px 4px; font-size: 11px; font-weight: 650; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); opacity: .8; }
@@ -509,6 +512,7 @@ tr[aria-selected='true'] td { background: var(--accent-soft); }
 
 /* ───────── Шапка с поиском (компьютер) ───────── */
 .topbar { position: sticky; top: 0; z-index: 20; align-items: center; gap: 12px; padding: 12px 32px; background: color-mix(in srgb, var(--bg) 88%, transparent); backdrop-filter: blur(8px); border-bottom: 1px solid var(--border); max-width: 1600px; }
+.topbar-cta { margin-left: auto; white-space: nowrap; padding: 10px 18px; font-weight: 650; box-shadow: 0 4px 12px color-mix(in srgb, var(--accent) 30%, transparent); }
 .topbar-search { max-width: 760px; cursor: text; font: inherit; }
 .topbar-ph { color: color-mix(in srgb, var(--muted) 85%, transparent); font-size: 15px; }
 .topbar-search kbd { border: 1px solid var(--border); border-radius: 6px; padding: 1px 6px; background: var(--panel-2); }

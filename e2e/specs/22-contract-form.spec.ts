@@ -8,7 +8,7 @@ test.describe('Форма договора, фильтр «оплачено/до
     const m = await loginAs(browser, 'manager');
     const tag = uniq().toUpperCase();
     await m.page.goto('/contracts');
-    await m.page.getByRole('button', { name: '＋ Добавить договор' }).click();
+    await m.page.getByRole('button', { name: '＋ Добавить вручную' }).click();
     const dlg = m.page.getByRole('dialog', { name: 'Новый договор' });
     await dlg.getByLabel('Проект').fill(`E2E-FORM ${tag}`);
     await dlg.getByLabel('Номер контракта').fill(`Договор №16-${tag} от 04.08.2026`);

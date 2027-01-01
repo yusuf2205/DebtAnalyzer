@@ -24,7 +24,8 @@ test.describe('Загрузить договор (как в Telegram, но на 
     const m = await loginAs(browser, 'manager');
     const page = m.page;
     await page.goto('/contracts');
-    await page.getByRole('link', { name: '📄 Загрузить файлом' }).click();
+    await expect(page.locator('.topbar').getByRole('link', { name: 'Загрузить договор' })).toBeVisible(); // главная кнопка — в шапке на каждой странице
+    await page.getByRole('link', { name: '📄 Загрузить договор' }).click();
     await expect(page.getByRole('heading', { name: 'Загрузить договор' })).toBeVisible();
     await expect(page.getByRole('complementary').getByRole('link', { name: 'Загрузить договор' })).toBeVisible();
     const no = `У ${100 + Math.floor(Math.random() * 900)}`;

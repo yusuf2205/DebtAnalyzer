@@ -16,6 +16,7 @@ import { GROUPS, NAV as ALL_NAV, type NavEntry } from '@/lib/nav';
 const TAB_LEFT = ['/dashboard', '/contracts'], TAB_RIGHT = ['/payments'];
 /** Быстрое создание (кнопка «+» на телефоне): только то, на что у пользователя есть право. */
 const CREATE: { href: string; label: string; hint: string; perm: Permission; icon: IconName }[] = [
+  { href: '/upload', label: 'Загрузить договор', hint: 'PDF, Word или фото — данные прочитаются сами', perm: 'payments.create', icon: 'upload' },
   { href: '/payments/new', label: 'Платёж', hint: 'Зарегистрировать оплату поставщику', perm: 'payments.create', icon: 'payments' },
   { href: '/contracts/new', label: 'Договор', hint: 'Новый договор с поставщиком', perm: 'contracts.manage', icon: 'contracts' },
   { href: '/calendar', label: 'План платежа', hint: 'Запланировать оплату на неделю', perm: 'plans.manage', icon: 'calendar' },
@@ -115,7 +116,7 @@ export default function AppLayout({ children }: { children: ReactNode }) {
   const hiddenNav = new Set(me.hiddenNav ?? []);
   const NAV = ALL_NAV.filter((n) => !hiddenNav.has(n.href));
   const link = (n: NavEntry) => (
-    <Link key={n.href} href={n.href} title={n.label} className="nav-link" aria-current={path.startsWith(n.href) ? 'page' : undefined}>
+    <Link key={n.href} href={n.href} title={n.label} className={n.href === '/upload' ? 'nav-link nav-cta' : 'nav-link'} aria-current={path.startsWith(n.href) ? 'page' : undefined}>
       <Icon name={n.icon} /><span className="nl-label">{n.label}</span>{n.href === '/sheet-changes' && sheet.unseen > 0 && <span className="badge b-warn ml-auto" style={{ padding: '0 8px' }} aria-label={`новых изменений: ${sheet.unseen}`}>{sheet.unseen}</span>}{n.href === '/data-quality' && !!dq?.blocked && <span className="badge b-err ml-auto" style={{ padding: '0 8px' }} aria-label={`не загружено строк: ${dq.blocked}`}>{dq.blocked}</span>}
     </Link>
   );
@@ -141,6 +142,8 @@ export default function AppLayout({ children }: { children: ReactNode }) {
     );
   });
   const navLinks = renderNav(false);
+  // «Загрузить договор» — главная кнопка: в шапке (компьютер) и в верхней панели (телефон), если раздел доступен
+  const canUpload = can('payments.create') && NAV.some((n) => n.href === '/upload');
   const account = (
     <>
       <div className="flex items-center gap-2.5 px-1">
@@ -160,6 +163,7 @@ export default function AppLayout({ children }: { children: ReactNode }) {
       <header className="md:hidden sticky top-0 z-30 flex items-center justify-between gap-2 px-3 py-2 border-b safe-top" style={{ borderColor: 'var(--border)', background: 'var(--panel)' }}>
         <Brand />
         <div className="flex gap-1.5">
+        {canUpload && <Link href="/upload" className="btn btn-primary" style={{ padding: '7px 10px' }} aria-label="Загрузить договор" title="Загрузить договор"><Icon name="upload" size={20} /></Link>}
         <button className="btn" style={{ padding: '7px 10px' }} onClick={() => openSearch()} aria-label="Поиск"><Icon name="search" size={20} /></button>
         <button ref={openRef} className="btn" style={{ padding: '7px 10px' }} onClick={() => setOpen(true)} aria-label="Открыть меню" aria-expanded={open} aria-controls="mobile-menu"><Icon name="menu" size={20} /></button>
         </div>
@@ -214,6 +218,7 @@ export default function AppLayout({ children }: { children: ReactNode }) {
             <span className="flex-1 text-left truncate topbar-ph">Поиск: договор, контрагент, ИНН, товар, служебная записка, платёж…</span>
             <kbd className="text-xs">Ctrl K</kbd>
           </button>
+          {canUpload && <Link href="/upload" className="btn btn-primary topbar-cta" aria-current={path.startsWith('/upload') ? 'page' : undefined}><Icon name="upload" size={18} />Загрузить договор</Link>}
         </div>
         <main ref={mainRef} className="flex-1 p-4 md:p-8 md:pt-5 min-w-0 max-w-[1600px] max-md:pb-28">{children}</main>
       </div>

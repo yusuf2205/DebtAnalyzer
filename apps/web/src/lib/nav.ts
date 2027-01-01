@@ -9,11 +9,12 @@ export type NavEntry = { href: string; label: string; perm: Permission; icon: Ic
 /** Пункты меню. Видимость: право perm у пользователя И пункт не скрыт для его роли («Роли и права» → «Меню»). */
 export const NAV: NavEntry[] = [
   { href: '/dashboard', label: 'Dashboard', perm: 'dashboard.view', icon: 'dashboard', group: 'Главное' },
+  // Самая частая операция — сразу под Dashboard и выделена цветом (см. .nav-cta); ещё — кнопка в шапке и первая в «+» на телефоне
+  { href: '/upload', label: 'Загрузить договор', perm: 'payments.create', icon: 'upload', group: 'Главное' },
   { href: '/suppliers', label: 'Контрагенты', perm: 'suppliers.view', icon: 'suppliers', group: 'Учёт' },
   { href: '/contracts', label: 'Договоры', perm: 'contracts.view', icon: 'contracts', group: 'Учёт' },
   { href: '/projects', label: 'Проекты и заказы', perm: 'contracts.view', icon: 'folder', group: 'Учёт' },
   { href: '/prices', label: 'История цен', perm: 'contracts.view', icon: 'reports', group: 'Учёт' },
-  { href: '/upload', label: 'Загрузить договор', perm: 'payments.create', icon: 'import', group: 'Учёт' },
   { href: '/payments', label: 'Платежи', perm: 'payments.view', icon: 'payments', group: 'Учёт' },
   { href: '/payment-requests', label: 'Заявки на оплату', perm: 'payments.view', icon: 'request', group: 'Оплата' },
   { href: '/memos', label: 'Служебные записки', perm: 'payments.view', icon: 'memo', group: 'Оплата' },
