@@ -1,13 +1,20 @@
-// Служебный скрипт приложения: запасная страница «нет связи», push-уведомления и «Поделиться» (Android).
-// Данные, API и страницы НЕ кэшируются: финансовые цифры всегда берутся с сервера (старая копия опаснее, чем «нет связи»).
-// Новая версия скрипта включается сама (skipWaiting + clients.claim) — обновление в фоне, без действий пользователя.
+// Служебный скрипт приложения: просмотр без интернета, push-уведомления и «Поделиться» (Android).
+// Без интернета: страницы и данные, открытые раньше на этом устройстве, показываются из сохранённой копии (с пометкой —
+// сайт показывает плашку «нет интернета, данные от …»). При связи всё всегда берётся с сервера (сначала сеть, копия — запасная).
+// При выходе сохранённое удаляется. Новая версия скрипта включается сама (skipWaiting + clients.claim).
 const CACHE = 'pf-offline-v2';
 const SHARE = 'pf-share';   // файлы из «Поделиться» ждут здесь, пока страница «Загрузить договор» их не заберёт
+const DATA = 'pf-data';     // ответы API (JSON) для просмотра без интернета
+const PAGES = 'pf-pages';   // страницы сайта
+const STATIC = 'pf-static'; // файлы сборки (не меняются: в имени — отпечаток содержимого)
+const KEEP = [CACHE, SHARE, DATA, PAGES, STATIC];
 const OFFLINE = '/offline.html';
+// Не сохраняются: поток событий, устройства и уведомления, вход, файлы (большие и не нужны для просмотра)
+const NO_SAVE = /^\/api\/(sheet-sync\/stream|devices|push|auth\/(login|logout|tour|change-password)|health)|\/(download|file|pdf|export|xlsx)(\/|$|\?)|\.(pdf|xlsx|docx)$/i;
 
 self.addEventListener('install', (e) => { e.waitUntil(caches.open(CACHE).then((c) => c.add(OFFLINE)).then(() => self.skipWaiting())); });
 self.addEventListener('activate', (e) => {
-  e.waitUntil(caches.keys().then((ks) => Promise.all(ks.filter((k) => k !== CACHE && k !== SHARE).map((k) => caches.delete(k)))).then(() => self.clients.claim()));
+  e.waitUntil(caches.keys().then((ks) => Promise.all(ks.filter((k) => !KEEP.includes(k)).map((k) => caches.delete(k)))).then(() => self.clients.claim()));
 });
 
 // «Поделиться» → Procurement Finance: файлы (PDF, Word, фото) сохраняются и открывается «Загрузить договор»
@@ -27,10 +34,61 @@ async function receiveShare(request) {
   }
 }
 
+async function trim(name, max) {
+  const c = await caches.open(name);
+  const keys = await c.keys();
+  for (const k of keys.slice(0, Math.max(0, keys.length - max))) await c.delete(k);
+}
+
+/** Сначала сеть; нет связи — сохранённая копия с пометкой x-pf-offline (и временем сохранения). */
+async function networkFirst(request, name, max, fallback) {
+  try {
+    const res = await fetch(request);
+    const type = res.headers.get('content-type') || '';
+    if (res.ok && res.status === 200 && (name !== DATA || type.includes('json'))) {
+      const body = await res.clone().blob();
+      const h = new Headers(res.headers); h.set('x-pf-saved-at', new Date().toISOString());
+      caches.open(name).then((c) => c.put(request, new Response(body, { status: 200, headers: h }))).then(() => trim(name, max)).catch(() => {});
+    }
+    return res;
+  } catch (err) {
+    const hit = await caches.match(request, { cacheName: name });
+    if (hit) {
+      const h = new Headers(hit.headers); h.set('x-pf-offline', '1');
+      return new Response(await hit.blob(), { status: 200, headers: h });
+    }
+    if (fallback) { const f = await caches.match(fallback); if (f) return f; }
+    throw err;
+  }
+}
+
 self.addEventListener('fetch', (e) => {
-  const url = new URL(e.request.url);
-  if (e.request.method === 'POST' && url.origin === self.location.origin && url.pathname === '/share-target') { e.respondWith(receiveShare(e.request)); return; }
-  if (e.request.mode === 'navigate') e.respondWith(fetch(e.request).catch(() => caches.match(OFFLINE)));
+  const req = e.request;
+  const url = new URL(req.url);
+  if (url.origin !== self.location.origin) return;
+  if (req.method === 'POST' && url.pathname === '/share-target') { e.respondWith(receiveShare(req)); return; }
+  if (req.method !== 'GET' || req.headers.get('authorization')) return;   // мини-приложение Telegram — без сохранения
+  if (url.pathname.startsWith('/api/')) {
+    if (NO_SAVE.test(url.pathname) || req.headers.get('accept') === 'text/event-stream') return;
+    e.respondWith(networkFirst(req, DATA, 400));
+    return;
+  }
+  if (url.pathname.startsWith('/_next/static/')) {
+    e.respondWith(caches.open(STATIC).then(async (c) => {
+      const hit = await c.match(req);
+      if (hit) return hit;
+      const res = await fetch(req);
+      if (res.ok) c.put(req, res.clone()).then(() => trim(STATIC, 600)).catch(() => {});
+      return res;
+    }));
+    return;
+  }
+  if (req.mode === 'navigate') e.respondWith(networkFirst(req, PAGES, 80, OFFLINE));
+});
+
+// Выход с сайта — сохранённые данные удаляются (страница сама чистит хранилище; это — на случай старой вкладки)
+self.addEventListener('message', (e) => {
+  if (e.data && e.data.type === 'pf-logout') e.waitUntil(Promise.all([caches.delete(DATA), caches.delete(PAGES)]));
 });
 
 // Push: служебная записка на согласование, оплата, напоминание — приходит, даже когда сайт закрыт

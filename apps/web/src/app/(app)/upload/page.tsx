@@ -3,9 +3,10 @@ import { MoneyInput } from '@/lib/money-input';
 import Link from 'next/link';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { confirmDialog } from '@/lib/dialogs';
-import { api, money } from '@/lib/api';
+import { api, csrfToken, money } from '@/lib/api';
 import { useSession } from '@/lib/session';
-import { CURRENCIES } from '@/lib/ui';
+import { CURRENCIES, Modal } from '@/lib/ui';
+import { isMobileUa, QrCode } from '@/lib/devices';
 
 /**
  * «Загрузить договор» — то же, что отправить файл боту в Telegram, но на сайте: файл читается (номер, дата, поставщик, ИНН,
@@ -62,6 +63,11 @@ export default function UploadPage() {
     } catch (e) { patch(key, { state: 'error', error: (e as Error).message }); }
   };
   const addFiles = async (files: FileList | File[]) => { for (const f of Array.from(files)) await readOne(f); };   // по очереди — как в боте
+
+  // Телефон как сканер: на компьютере — QR-код и уведомление на телефон; снимки с телефона сразу читаются здесь
+  const [phone, setPhone] = useState(false);
+  const [mobile, setMobile] = useState(true);
+  useEffect(() => { setMobile(isMobileUa()); }, []);
 
   // «Поделиться» → Procurement Finance (Android): файлы ждут в хранилище служебного скрипта — забираем и читаем сразу
   const [shareNote, setShareNote] = useState('');
@@ -130,6 +136,8 @@ export default function UploadPage() {
         <div className="muted text-sm">PDF, Word (.docx) или фото (JPG, PNG), до 20 МБ. Можно несколько сразу.</div>
       </div>
 
+      {!mobile && <div className="flex gap-2 flex-wrap items-center"><button type="button" className="btn" onClick={() => setPhone(true)}>📱 Сфотографировать телефоном</button><span className="muted text-sm">Снимок с телефона сразу появится здесь</span></div>}
+      {phone && <ScanFromPhone onFiles={(fs) => addFiles(fs)} onClose={() => setPhone(false)} />}
       {shareNote && <p className="panel p-3 text-sm" role="status">📲 {shareNote}</p>}
       {items.map((it) => <UploadCard key={it.key} it={it} canCreate={canCreate} onChange={(f) => patch(it.key, { f })} onSave={(b) => save(it, b)} onRemove={() => setItems((xs) => xs.filter((x) => x.key !== it.key))} />)}
     </div>
@@ -259,4 +267,48 @@ function AmendmentCard({ it, head, onSave, canChange }: { it: Item; head: ReactN
 
 function L({ label, wide, children }: { label: string; wide?: boolean; children: ReactNode }) {
   return <label className={`block space-y-0.5 ${wide ? 'sm:col-span-2' : ''}`}><span className="muted text-xs">{label}</span>{children}</label>;
+}
+
+/**
+ * «Сфотографировать телефоном»: QR-код для телефона (и уведомление на телефоны, где включены уведомления).
+ * Компьютер проверяет каждые 2 секунды — пришедший снимок забирается (на сервере не остаётся) и сразу читается.
+ */
+function ScanFromPhone({ onFiles, onClose }: { onFiles: (f: File[]) => void; onClose: () => void }) {
+  const [s, setS] = useState<{ id: string; secret: string; path: string; sent: number } | null>(null);
+  const [error, setError] = useState('');
+  const [got, setGot] = useState(0);
+  const [expired, setExpired] = useState(false);
+  const onFilesRef = useRef(onFiles); onFilesRef.current = onFiles;
+  useEffect(() => { api<{ id: string; secret: string; path: string; sent: number }>('POST', '/devices/scan').then(setS).catch((e) => setError((e as Error).message)); }, []);
+  useEffect(() => {
+    if (!s) return;
+    let busy = false;
+    const t = setInterval(async () => {
+      if (busy) return; busy = true;
+      try {
+        const r = await api<{ expired: boolean; files: { id: string; name: string; mime: string }[] }>('GET', `/devices/scan/${s.id}`);
+        const files: File[] = [];
+        for (const f of r.files) {
+          const res = await fetch(`/api/devices/scan/${s.id}/files/${f.id}/take`, { method: 'POST', credentials: 'same-origin', headers: { 'x-csrf-token': csrfToken() } });
+          if (res.ok) files.push(new File([await res.blob()], f.name, { type: f.mime }));
+        }
+        if (files.length) { setGot((n) => n + files.length); onFilesRef.current(files); }
+        if (r.expired) { setExpired(true); clearInterval(t); }
+      } catch { /* нет связи — следующая попытка */ } finally { busy = false; }
+    }, 2000);
+    return () => clearInterval(t);
+  }, [s]);
+  return (
+    <Modal title="Сфотографировать телефоном" onClose={onClose}>
+      <div className="scan-phone">
+        {error ? <p className="b-err" role="alert">{error}</p> : !s ? <p className="muted">Готовлю QR-код…</p> : (<>
+          <p className="text-sm">Наведите камеру телефона на QR-код (или в приложении: меню профиля → «Сканировать QR-код») и сфотографируйте документ.</p>
+          <QrCode value={`${location.origin}${s.path}`} label="QR-код для телефона" />
+          {s.sent > 0 && <p className="b-ok text-sm">🔔 Уведомление отправлено на телефон — можно просто нажать на него.</p>}
+          <p role="status" className={got ? 'b-ok font-semibold' : 'muted text-sm'}>{expired ? 'Время вышло — откройте заново.' : got ? `Получено с телефона: ${got}. Можно снимать ещё.` : 'Жду снимок с телефона…'}</p>
+        </>)}
+        <button type="button" className="btn" onClick={onClose}>Готово</button>
+      </div>
+    </Modal>
+  );
 }

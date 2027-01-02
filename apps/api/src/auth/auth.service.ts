@@ -94,6 +94,11 @@ export class AuthService implements OnApplicationBootstrap {
     return this.startSession(userId, ip, userAgent, { via: 'password+code' });
   }
 
+  /** Вход на компьютере по QR-коду: вход разрешил этот сотрудник на своём устройстве, где он уже вошёл. */
+  loginByDevice(userId: string, ip: string | null, userAgent: string | null, linkId: string) {
+    return this.startSession(userId, ip, userAgent, { via: 'qr', linkId });
+  }
+
   resendCode(challengeId: string, ip: string | null) {
     if (!this.second) throw new UnauthorizedException('Вход с кодом недоступен');
     return this.second.resend(challengeId, ip);
@@ -201,11 +206,16 @@ export class AuthService implements OnApplicationBootstrap {
   async validate(token: string): Promise<AuthUser | null> {
     const s = await this.prisma.session.findUnique({ where: { tokenHash: sha256(token) }, include: { user: { include: { customRole: true } } } });
     if (!s || s.revokedAt || s.expiresAt < new Date() || !s.user.isActive) return null;
+    // «Мои устройства»: когда устройство было в сети (не чаще раза в 5 минут — без лишней записи на каждый запрос)
+    if (!s.lastSeenAt || Date.now() - s.lastSeenAt.getTime() > 5 * 60_000) {
+      await this.prisma.session.updateMany({ where: { id: s.id }, data: { lastSeenAt: new Date() } }).catch(() => undefined);
+    }
     return await this.toAuthUser(s.user, s.id, s.csrfToken);
   }
 
   async logout(user: AuthUser, ip: string | null) {
     await this.prisma.session.update({ where: { id: user.sessionId }, data: { revokedAt: new Date() } });
+    await this.prisma.pushSubscription.deleteMany({ where: { sessionId: user.sessionId } });   // вышли — уведомления сюда больше не идут
     await this.audit.log({ userId: user.id, userEmail: user.email, action: 'auth.logout', entity: 'Session', entityId: user.sessionId, ip });
   }
 
@@ -217,6 +227,7 @@ export class AuthService implements OnApplicationBootstrap {
     await this.prisma.$transaction([
       this.prisma.user.update({ where: { id: u.id }, data: { passwordHash: await this.hashPassword(next), mustChangePassword: false } }),
       this.prisma.session.updateMany({ where: { userId: u.id, id: { not: user.sessionId }, revokedAt: null }, data: { revokedAt: new Date() } }),
+      this.prisma.pushSubscription.deleteMany({ where: { userId: u.id, OR: [{ sessionId: null }, { sessionId: { not: user.sessionId } }] } }),
     ]);
     await this.audit.log({ userId: u.id, userEmail: u.email, action: 'auth.password_changed', entity: 'User', entityId: u.id, ip });
   }

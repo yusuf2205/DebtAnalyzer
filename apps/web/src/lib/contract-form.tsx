@@ -5,6 +5,7 @@ import { api, money } from '@/lib/api';
 import { useSession } from '@/lib/session';
 import { CURRENCIES, Modal } from '@/lib/ui';
 import { confirmDialog } from '@/lib/dialogs';
+import { DraftOffer, useSharedDraft } from '@/lib/devices';
 
 const MONTHS = ['Январь', 'Февраль', 'Март', 'Апрель', 'Май', 'Июнь', 'Июль', 'Август', 'Сентябрь', 'Октябрь', 'Ноябрь', 'Декабрь'];
 const AMOUNT = /^\d+(\.\d{1,2})?$/;
@@ -70,6 +71,10 @@ export function ContractEditor({ id, preset, onClose, onSaved }: { id?: string |
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
 
+  // Новый договор вручную — общий черновик (начали на телефоне — закончили на компьютере)
+  const draft = useSharedDraft(editing ? null : 'contract-new', { f, supplier, supText },
+    (v) => { setF({ ...f, ...(v.f as typeof f) }); setSupplier((v.supplier as Supplier) ?? null); setSupText(String(v.supText ?? '')); },
+    (v) => { const x = v.f as typeof f; return !x.number.trim() && !x.amount.trim() && !x.goods.trim() && !x.project.trim() && !x.notes.trim(); });
   useEffect(() => { api('GET', '/contracts/facets').then((r) => setExecutors(r.executors)).catch(() => {}); }, []);
   useEffect(() => {
     if (!id) return;
@@ -120,6 +125,7 @@ export function ContractEditor({ id, preset, onClose, onSaved }: { id?: string |
         const body: any = { number: f.number.trim(), amount, currency: f.currency, openingPaid: paid, ...(supplier ? { supplierId: supplier.id } : { supplierName: supText.trim() }) };
         for (const k of ['project', 'goods', 'executor', 'notes'] as const) if (f[k].trim()) body[k] = f[k].trim();
         cid = (await api<{ id: string }>('POST', '/contracts', body)).id;
+        draft.clear();
       }
       onSaved(cid);
     } catch (e) { setError((e as Error).message); } finally { setBusy(false); }
@@ -135,6 +141,7 @@ export function ContractEditor({ id, preset, onClose, onSaved }: { id?: string |
   return (
     <Modal title={editing ? 'Редактирование договора' : 'Новый договор'} onClose={onClose} wide>
       <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); save(); }}>
+        <DraftOffer d={draft} />
         <label className="fl"><span>Проект</span><input className="input w-full" value={f.project} onChange={set('project')} /></label>
         <label className="fl"><span>Номер контракта</span><input className="input w-full" value={f.number} onChange={set('number')} placeholder="Договор №16 от 04.08.2026" autoFocus={!editing} /></label>
         <div className="fl"><span>Контрагент</span><SupplierField value={supplier} text={supText} onPick={setSupplier} onText={setSupText} allowNew={!editing} /></div>

@@ -1,6 +1,7 @@
 'use client';
 import Link from 'next/link';
 import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
+import { DraftOffer, useSharedDraft } from '@/lib/devices';
 import { api, money } from '@/lib/api';
 import { useLiveRefresh } from '@/lib/live';
 import { useSession } from '@/lib/session';
@@ -142,6 +143,10 @@ function NewMemo({ onDone, onClose, initial, appendTo }: { onDone: (m: Created) 
   const [documentId, setDocumentId] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const [profile, setProfile] = useState<Profile | null>(null);
+  // Общий черновик записки: выбранный договор, № заказа, своя сумма — продолжить на другом устройстве
+  const draft = useSharedDraft(appendTo || initial ? null : 'memo-new', { c, orderNo, custom },
+    (v) => { if (v.c) setC(v.c as PickedContract); setOrderNo(String(v.orderNo ?? '')); setCustom(String(v.custom ?? '')); },
+    (v) => !v.c && !String(v.orderNo ?? '').trim() && !String(v.custom ?? '').trim());
   useEffect(() => { api<Profile>('GET', '/memos/profile').then(setProfile).catch(() => undefined); }, []);
   const loadSuggest = useCallback((id: string) => api<Suggest>('GET', `/memos/suggest?contractId=${id}`).then((r) => { setS(r); setOrderNo((o) => o || r.contract.project || ''); }).catch((e) => setError(e.message)), []);
   useEffect(() => {
@@ -174,12 +179,13 @@ function NewMemo({ onDone, onClose, initial, appendTo }: { onDone: (m: Created) 
   };
   const create = async (body: { option: string } | { custom: string }) => {
     setBusy(true); setError('');
-    try { const m = await api<Created & { id: string }>('POST', '/memos', { contractId: c!.id, ...body, ...(orderNo.trim() ? { orderNo: orderNo.trim() } : {}), ...(documentId ? { documentId } : {}), ...(appendTo ? { appendTo: appendTo.id } : {}) }); onDone(m); onClose(); }
+    try { const m = await api<Created & { id: string }>('POST', '/memos', { contractId: c!.id, ...body, ...(orderNo.trim() ? { orderNo: orderNo.trim() } : {}), ...(documentId ? { documentId } : {}), ...(appendTo ? { appendTo: appendTo.id } : {}) }); draft.clear(); onDone(m); onClose(); }
     catch (e) { setError((e as Error).message); } finally { setBusy(false); }
   };
   const lines = file ? extractedLines(file.extracted) : [];
   return (
     <Modal title={appendTo ? `Ещё один договор в записку ${appendTo.number}` : 'Новая служебная записка'} onClose={onClose}>
+      <DraftOffer d={draft} />
       {appendTo && <p className="muted text-sm">Договор будет добавлен в записку {appendTo.number} отдельной строкой со своей заявкой на оплату; поставщик может быть другим. Записка перевыпустится — распечатайте её заново.</p>}
       <div className="panel p-3 space-y-2 text-sm" style={{ borderStyle: 'dashed' }}
         onDragOver={(e) => e.preventDefault()} onDrop={(e) => { e.preventDefault(); const f = e.dataTransfer.files?.[0]; if (f) readFile(f); }}>

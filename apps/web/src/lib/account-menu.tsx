@@ -2,6 +2,7 @@
 import Link from 'next/link';
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { Icon } from './icons';
+import { isMobileUa, SendToDevice } from './devices';
 import { InstallButton } from './install';
 import type { NavEntry } from './nav';
 
@@ -18,6 +19,9 @@ export function AccountMenu(p: {
   const btn = useRef<HTMLButtonElement>(null);
   const box = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState<CSSProperties>({});
+  const [sending, setSending] = useState(false);   // «Открыть на телефоне / на компьютере»
+  const [mobile, setMobile] = useState(false);
+  useEffect(() => { setMobile(isMobileUa()); }, []);
 
   useEffect(() => { setOpen(false); }, [p.path]);
   // Где меню: над кнопкой (широкая панель, телефон) или справа от неё (узкая панель с иконками на планшете)
@@ -44,6 +48,7 @@ export function AccountMenu(p: {
   }, [open]);
 
   const item = (icon: ReactNode, label: string) => <>{icon}<span className="flex-1 text-left">{label}</span></>;
+  const emoji = (e: string) => <span aria-hidden="true" style={{ width: 16, textAlign: 'center', fontSize: 14 }}>{e}</span>;
   return (
     <div className="relative">
       <button ref={btn} type="button" className="account-btn" onClick={() => setOpen((o) => !o)} aria-expanded={open} aria-haspopup="dialog" aria-label={`Меню профиля: ${p.name}`} title="Профиль и настройки" data-tour="account">
@@ -70,6 +75,13 @@ export function AccountMenu(p: {
               {p.admin.map((n) => <Link key={n.href} href={n.href} className="am-item" aria-current={p.path.startsWith(n.href) ? 'page' : undefined}>{item(<Icon name={n.icon} size={16} />, n.label)}</Link>)}
             </div>)}
 
+          <div className="am-group" role="group" aria-label="Устройства">
+            <div className="am-title">Устройства</div>
+            <button type="button" className="am-item" onClick={() => { setOpen(false); setSending(true); }}>{item(emoji(mobile ? '💻' : '📱'), mobile ? 'Открыть на компьютере' : 'Открыть на телефоне')}</button>
+            {mobile && <Link href="/link" className="am-item">{item(emoji('🔳'), 'Сканировать QR-код')}</Link>}
+            <Link href="/devices" className="am-item" aria-current={p.path.startsWith('/devices') ? 'page' : undefined}>{item(emoji('🖥'), 'Мои устройства')}</Link>
+          </div>
+
           <div className="am-group" role="group" aria-label="Вид">
             <div className="am-title">Вид</div>
             <button type="button" className="am-item" onClick={p.onTheme}>{item(<Icon name={p.dark ? 'sun' : 'moon'} size={16} />, p.dark ? 'Светлая тема' : 'Тёмная тема')}</button>
@@ -86,6 +98,7 @@ export function AccountMenu(p: {
             <button type="button" className="am-item am-danger" onClick={p.onLogout}>{item(<Icon name="logout" size={16} />, 'Выйти')}</button>
           </div>
         </div>)}
+      {sending && <SendToDevice onClose={() => setSending(false)} />}
     </div>
   );
 }

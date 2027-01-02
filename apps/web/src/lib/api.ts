@@ -2,6 +2,7 @@ export interface Me { id: string; email: string; name: string; role: 'SUPER_ADMI
 
 let csrf = '';
 export const setCsrf = (t: string) => { csrf = t; };
+export const csrfToken = () => csrf;
 /** Мини-приложение Telegram: сессия передаётся заголовком (во фрейме веб-версии Telegram cookie сайта не отправляются). */
 let bearer = '';
 export const setBearer = (t: string) => { bearer = t; };
@@ -17,6 +18,8 @@ export async function api<T = any>(method: string, url: string, body?: unknown):
     headers: { ...(bearer ? { authorization: `Bearer ${bearer}` } : {}), ...(method !== 'GET' && csrf ? { 'x-csrf-token': csrf } : {}), ...(body && !isForm ? { 'content-type': 'application/json' } : {}) },
     body: body ? (isForm ? (body as FormData) : JSON.stringify(body)) : undefined,
   });
+  // ответ из сохранённой копии (нет интернета) — сайт показывает плашку «данные от …»
+  if (res.headers.get('x-pf-offline') && typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('pf-offline-data', { detail: res.headers.get('x-pf-saved-at') }));
   if (res.status === 204) return undefined as T;
   const text = await res.text();
   let json: any; try { json = text ? JSON.parse(text) : undefined; } catch { json = undefined; }

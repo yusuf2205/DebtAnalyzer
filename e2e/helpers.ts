@@ -12,8 +12,11 @@ export const USERS = {
 export type Who = keyof typeof USERS;
 
 /** Вход через интерфейс в отдельном контексте браузера (у каждой роли — своя сессия). */
-export async function loginAs(browser: Browser, who: Who): Promise<{ ctx: BrowserContext; page: Page }> {
-  const ctx = await browser.newContext({ baseURL: 'http://localhost:3100', locale: 'ru-RU', acceptDownloads: true, reducedMotion: 'reduce' });
+/** Телефон Android (строка браузера и экран телефона) — для проверок связки телефона с компьютером. */
+export const PHONE = { userAgent: 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Mobile Safari/537.36', viewport: { width: 412, height: 860 }, isMobile: true, hasTouch: true };
+
+export async function loginAs(browser: Browser, who: Who, opts: { phone?: boolean } = {}): Promise<{ ctx: BrowserContext; page: Page }> {
+  const ctx = await browser.newContext({ baseURL: 'http://localhost:3100', locale: 'ru-RU', acceptDownloads: true, reducedMotion: 'reduce', ...(opts.phone ? PHONE : {}) });
   const page = await ctx.newPage();
   await page.goto('/login');
   await page.getByLabel('Email').fill(USERS[who].email);

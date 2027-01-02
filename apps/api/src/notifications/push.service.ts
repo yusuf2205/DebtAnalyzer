@@ -73,8 +73,13 @@ export class PushService {
     } catch (e) { this.log.warn(`уведомление → ${userId}: ${(e as Error).message}`); return 0; }
   }
 
-  private async push(userId: string, m: PushMessage): Promise<number> {
-    const subs = await this.prisma.pushSubscription.findMany({ where: { userId } });
+  /** Только push (без колокольчика) на устройства сотрудника, кроме этого входа (exceptSession). */
+  async pushOthers(userId: string, exceptSession: string, m: PushMessage): Promise<number> {
+    try { return await this.push(userId, m, exceptSession); } catch (e) { this.log.warn(`push → ${userId}: ${(e as Error).message}`); return 0; }
+  }
+
+  private async push(userId: string, m: PushMessage, exceptSession?: string): Promise<number> {
+    const subs = await this.prisma.pushSubscription.findMany({ where: { userId, ...(exceptSession ? { OR: [{ sessionId: null }, { sessionId: { not: exceptSession } }] } : {}) } });
     if (!subs.length) return 0;
     const k = await this.vapid();
     const subject = loadConfig().APP_BASE_URL ?? 'https://finance.toppro.uz';
@@ -113,7 +118,7 @@ export class PushController {
   @HttpCode(204)
   async subscribe(@CurrentUser() u: AuthUser, @Body() body: unknown) {
     const { subscription, userAgent } = parse(z.object({ subscription: subSchema, userAgent: z.string().max(300).optional() }), body);
-    const data = { userId: u.id, p256dh: subscription.keys.p256dh, auth: subscription.keys.auth, userAgent: userAgent ?? null, failures: 0 };
+    const data = { userId: u.id, sessionId: u.sessionId, p256dh: subscription.keys.p256dh, auth: subscription.keys.auth, userAgent: userAgent ?? null, failures: 0 };
     // то же устройство у другого сотрудника (вход под другим именем) — подписка переходит к вошедшему
     await this.prisma.pushSubscription.upsert({ where: { endpoint: subscription.endpoint }, create: { endpoint: subscription.endpoint, ...data }, update: data });
   }

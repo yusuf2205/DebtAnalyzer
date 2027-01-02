@@ -92,6 +92,9 @@ model User {
   tourSeenAt         DateTime?
   pushSubscriptions  PushSubscription[]
   notifications      UserNotification[]
+  deviceLinks        DeviceLink[]
+  recentPlaces       RecentPlace[]
+  drafts             Draft[]
   contractsCreated   Contract[]        @relation("ContractCreatedBy")
   contractComments   ContractComment[]
   loginChallenges    LoginChallenge[]
@@ -153,6 +156,10 @@ model Session {
   createdAt DateTime  @default(now())
   expiresAt DateTime
   revokedAt DateTime?
+  /// Когда устройство последний раз обращалось к сайту (для «Мои устройства»; обновляется не чаще раза в 5 минут)
+  lastSeenAt DateTime?
+  pushSubscriptions PushSubscription[]
+  recentPlaces      RecentPlace[]
 
   @@index([userId])
   @@index([expiresAt])
@@ -880,11 +887,15 @@ model PushSubscription {
   p256dh     String
   auth       String
   userAgent  String?
+  /// С какого входа (устройства) подписка — «Выйти на устройстве» убирает и его уведомления
+  sessionId  String?
+  session    Session?  @relation(fields: [sessionId], references: [id], onDelete: Cascade)
   failures   Int       @default(0)
   lastOkAt   DateTime?
   createdAt  DateTime  @default(now())
 
   @@index([userId])
+  @@index([sessionId])
 }
 
 /// Личные уведомления сотрудника (колокольчик на сайте; они же уходят push и в Telegram)
@@ -899,4 +910,64 @@ model UserNotification {
   readAt    DateTime?
 
   @@index([userId, createdAt])
+}
+
+/// Одноразовая ссылка между устройствами (QR-код): вход на компьютере с телефона (login) или «сфотографировать телефоном» (scan).
+/// Секрет известен только устройству, показавшему QR-код, и тому, кто его отсканировал; в базе — хеш.
+model DeviceLink {
+  id          String       @id @default(uuid())
+  kind        String // login | scan
+  secretHash  String
+  /// login — кто разрешил вход (после подтверждения); scan — кто начал
+  userId      String?
+  user        User?        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  status      String       @default("pending") // pending | approved | done | denied
+  requesterUa String?
+  requesterIp String?
+  expiresAt   DateTime
+  createdAt   DateTime     @default(now())
+  files       DeviceFile[]
+
+  @@index([expiresAt])
+}
+
+/// Файл, снятый телефоном для компьютера: хранится, пока компьютер его не заберёт (не дольше 30 минут).
+model DeviceFile {
+  id        String     @id @default(uuid())
+  linkId    String
+  link      DeviceLink @relation(fields: [linkId], references: [id], onDelete: Cascade)
+  name      String
+  mime      String
+  size      Int
+  data      Bytes
+  createdAt DateTime   @default(now())
+
+  @@index([linkId])
+}
+
+/// «Продолжить с того места»: последняя открытая карточка на каждом устройстве.
+model RecentPlace {
+  id        String   @id @default(uuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  sessionId String   @unique
+  session   Session  @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  path      String
+  title     String
+  at        DateTime @default(now())
+
+  @@index([userId, at])
+}
+
+/// Общий черновик формы (служебная записка, заявка, договор вручную): начали на телефоне — продолжили на компьютере.
+model Draft {
+  id        String   @id @default(uuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  key       String
+  data      Json
+  device    String?
+  updatedAt DateTime @updatedAt
+
+  @@unique([userId, key])
 }

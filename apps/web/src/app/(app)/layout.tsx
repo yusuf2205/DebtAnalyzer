@@ -15,6 +15,7 @@ import { Tour } from '@/lib/tour';
 import { NotificationBell } from '@/lib/notifications';
 import { AppShellUpdate } from '@/lib/app-update';
 import { AccountMenu } from '@/lib/account-menu';
+import { ContinueBar, OfflineBar } from '@/lib/devices';
 import { api } from '@/lib/api';
 
 const TAB_LEFT = ['/dashboard', '/contracts'], TAB_RIGHT = ['/payments'];
@@ -230,6 +231,8 @@ export default function AppLayout({ children }: { children: ReactNode }) {
           {canUpload && <Link data-tour="upload" href="/upload" className="btn btn-primary topbar-cta" aria-current={path.startsWith('/upload') ? 'page' : undefined}><Icon name="upload" size={18} />Загрузить договор</Link>}
         </div>
         <AppShellUpdate />
+        <OfflineBar />
+        <ContinueBar path={path} />
         <main ref={mainRef} className="flex-1 p-4 md:p-8 md:pt-5 min-w-0 max-w-[1600px] max-md:pb-28">{children}</main>
       </div>
     </div>

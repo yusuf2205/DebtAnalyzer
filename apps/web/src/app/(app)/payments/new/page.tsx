@@ -6,6 +6,7 @@ import { Suspense, useEffect, useRef, useState, type FormEvent } from 'react';
 import { api, ApiError, money } from '@/lib/api';
 import { confirmDialog } from '@/lib/dialogs';
 import { SearchField } from '@/lib/ui';
+import { DraftOffer, useSharedDraft } from '@/lib/devices';
 
 export default function Page() { return <Suspense fallback={<p className="muted">Загрузка…</p>}><NewPayment /></Suspense>; }
 
@@ -21,6 +22,10 @@ function NewPayment() {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
 
+  // Общий черновик: начали на телефоне — продолжили на компьютере (и наоборот)
+  const draft = useSharedDraft('payment-new', { contractId: contract?.id ?? null, ...f },
+    (v) => { const { contractId, ...rest } = v; setF({ ...f, ...rest }); if (contractId) api('GET', `/contracts/${contractId}`).then(setContract).catch(() => {}); },
+    (v) => !v.amount && !v.bankDocument && !v.transactionNo && !v.comment);
   useEffect(() => { const id = sp.get('contractId'); if (id) api('GET', `/contracts/${id}`).then(setContract).catch(() => {}); }, [sp]);
   useEffect(() => {
     if (search.trim().length < 2) { setFound([]); return; }
@@ -33,7 +38,7 @@ function NewPayment() {
     setBusy(true); setError('');
     const body: any = { contractId: contract.id, ...f, idempotencyKey: key.current, submit, confirmDuplicate };
     for (const k of ['bankDocument', 'transactionNo', 'comment']) if (!body[k]) delete body[k];
-    try { const r = await api<{ id: string }>('POST', '/payments', body); router.push(`/payments/${r.id}`); }
+    try { const r = await api<{ id: string }>('POST', '/payments', body); draft.clear(); router.push(`/payments/${r.id}`); }
     catch (e) {
       if (e instanceof ApiError && e.code === 'DUPLICATE_SUSPECT' && await confirmDialog(`${e.message}\n\nСоздать ещё один платёж?`)) return send(submit, true);
       setError((e as Error).message);
@@ -43,6 +48,7 @@ function NewPayment() {
   return (
     <form onSubmit={(e: FormEvent) => { e.preventDefault(); send(true); }} className="space-y-4 max-w-3xl">
       <div><Link href="/payments" className="muted text-sm">← Платежи</Link><h1 className="text-xl font-semibold">Новый платёж</h1></div>
+      <DraftOffer d={draft} />
       {error && <p role="alert" className="b-err">{error}</p>}
       <section className="panel p-4 space-y-2">
         <span className="muted text-xs">Договор</span>
