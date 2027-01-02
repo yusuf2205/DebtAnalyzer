@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from './api';
 import { Icon } from './icons';
 import { onLiveVersion } from './live';
+import { useSession } from './session';
 
 /**
  * Колокольчик: личные уведомления сотрудника (записка на согласование, оплата, напоминание) и включение push на этом устройстве.
@@ -45,6 +46,7 @@ async function subscribe(): Promise<'on' | 'local'> {
 }
 
 export function NotificationBell({ compact = false }: { compact?: boolean }) {
+  const { me } = useSession();
   const router = useRouter();
   const [items, setItems] = useState<Note[]>([]);
   const [unread, setUnread] = useState(0);
@@ -148,6 +150,14 @@ export function NotificationBell({ compact = false }: { compact?: boolean }) {
                 <span className="block text-xs muted mt-0.5">{ago(n.createdAt)}</span>
               </button>))}
           </div>
+          {me?.role === 'SUPER_ADMIN' && (
+            <div className="px-3 py-2 border-t text-xs muted" style={{ borderColor: 'var(--border)' }}>
+              Каждое утро в 8:00 — сводка (по будням) и напоминания о сроке оплаты за 3 дня и в день оплаты.{' '}
+              <button type="button" className="underline" disabled={busy} onClick={async () => {
+                setBusy(true); setMsg('');
+                try { await api('POST', '/push/morning'); setMsg('Сводка отправлена — она уже в списке.'); load(); } catch (e) { setMsg((e as Error).message); } finally { setBusy(false); }
+              }}>☀️ Прислать сейчас</button>
+            </div>)}
         </div>)}
     </div>
   );

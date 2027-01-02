@@ -313,6 +313,23 @@ export class MemosController {
     await this.memos.remove(id, u.id, u.email, ip);
   }
 
+  /** Проверка записки по QR-коду с бумажного бланка (страница /m/<код>): подлинность и статус. */
+  @Get('verify/:code')
+  @RequirePermission('payments.view')
+  async verify(@CurrentUser() u: AuthUser, @Param('code') code: string) {
+    if (!/^[^/]{1,120}\.[A-Za-z0-9_-]{4,20}$/.test(code)) return { found: false };
+    const waiting = (await this.approval.waitingFor(u.id)).map((w) => w.memoId);
+    return this.memos.verify(code, seesAllContracts(u) ? {} : { OR: [{ contract: scoped(u) }, { id: { in: waiting } }] });
+  }
+
+  /** Путь проверки (тот же, что в QR-коде на бланке). */
+  @Get(':id/check')
+  @RequirePermission('payments.view')
+  async check(@CurrentUser() u: AuthUser, @Param('id', ParseUUIDPipe) id: string) {
+    if (!(await this.prisma.paymentMemo.count({ where: { id, contract: scoped(u) } }))) throw new NotFoundException('Записка не найдена');
+    return { path: await this.memos.checkPath(id) };
+  }
+
   @Get(':id/pdf')
   @RequirePermission('payments.view')
   async pdf(@Param('id', ParseUUIDPipe) id: string, @Res({ passthrough: true }) res: Response, @CurrentUser() u: AuthUser) {

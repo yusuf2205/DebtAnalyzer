@@ -18,6 +18,9 @@ import { PeriodService } from '../period/period.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { MemoNotifyService } from '../memos/memo-notify.service';
 import { fuzzyContractIds } from '../common/fuzzy-search';
+import { AuthService } from '../auth/auth.service';
+import { PushService } from '../notifications/push.service';
+import { fmtAmount, shownContractNo } from '../memos/memo-format';
 
 const money2 = z.string().regex(/^\d{1,20}(\.\d{1,2})?$/, 'Сумма: число не более чем с 2 знаками после запятой').refine((s) => Number(s) > 0, 'Сумма должна быть больше нуля');
 const dateStr = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine((s) => !Number.isNaN(Date.parse(s)), 'Некорректная дата');
@@ -46,7 +49,29 @@ export const signedFor = (kind: 'PAYMENT' | 'REFUND', amount: Prisma.Decimal | s
 
 @Controller('payments')
 export class PaymentsController {
-  constructor(private prisma: PrismaService, private audit: AuditService, private period: PeriodService, private memoNotify: MemoNotifyService) {}
+  constructor(private prisma: PrismaService, private audit: AuditService, private period: PeriodService, private memoNotify: MemoNotifyService, private pushes: PushService, private auth: AuthService) {}
+
+  /**
+   * Платёж передан на подтверждение → уведомление тем, кто может подтверждать (кроме автора): в колокольчик и push,
+   * в push — кнопка «✅ Подтвердить» прямо в уведомлении. В фоне: ошибки не мешают сохранению платежа.
+   */
+  private async notifyApprovers(paymentId: string, author: { id: string; name: string }) {
+    try {
+      const p = await this.prisma.payment.findUnique({ where: { id: paymentId }, select: { id: true, amount: true, currency: true, kind: true, status: true, contract: { select: { number: true, supplier: { select: { name: true } } } } } });
+      if (!p || p.status !== 'PENDING') return;
+      const users = await this.prisma.user.findMany({ where: { isActive: true, deletedAt: null, id: { not: author.id } }, select: { id: true } });
+      const kind = p.kind === 'REFUND' ? 'Возврат' : 'Платёж';
+      for (const x of users) {
+        const a = await this.auth.userWithPermissions(x.id);
+        if (!a?.permissions.includes('payments.approve')) continue;
+        await this.pushes.notify(x.id, {
+          title: `💳 ${kind} на подтверждение`,
+          body: `${p.contract.supplier.name} · №${shownContractNo(p.contract.number) || '—'} — ${fmtAmount(p.amount.toString())} ${p.currency}\nСоздал(а): ${author.name}`,
+          url: `/payments/${p.id}`, act: { kind: 'payment', id: p.id, rejectUrl: `/payments/${p.id}` },
+        });
+      }
+    } catch { /* уведомление не должно ломать платёж */ }
+  }
 
   // ---- представление ----
   private async enrich(items: PaymentFull[]) {
@@ -189,6 +214,7 @@ export class PaymentsController {
       throw e;
     }
     await this.audit.log({ userId: u.id, userEmail: u.email, action: 'payment.create', entity: 'Payment', entityId: created.id, after: created, ip });
+    if (created.status === 'PENDING') void this.notifyApprovers(created.id, u);
     return (await this.enrich([await this.one(created.id, u)]))[0];
   }
 
@@ -230,6 +256,7 @@ export class PaymentsController {
     await this.period.assertOpen([p.paymentDate]);
     await this.transition(id, ['DRAFT'], { status: 'PENDING', submittedAt: new Date() });
     await this.audit.log({ userId: u.id, userEmail: u.email, action: 'payment.submit', entity: 'Payment', entityId: id, before: { status: p.status }, after: { status: 'PENDING' }, ip });
+    void this.notifyApprovers(id, u);
     return (await this.enrich([await this.one(id, u)]))[0];
   }
 

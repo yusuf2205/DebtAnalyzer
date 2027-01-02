@@ -95,6 +95,7 @@ model User {
   deviceLinks        DeviceLink[]
   recentPlaces       RecentPlace[]
   drafts             Draft[]
+  passkeys           Passkey[]
   contractsCreated   Contract[]        @relation("ContractCreatedBy")
   contractComments   ContractComment[]
   loginChallenges    LoginChallenge[]
@@ -970,4 +971,35 @@ model Draft {
   updatedAt DateTime @updatedAt
 
   @@unique([userId, key])
+}
+
+/// Ключ входа по отпечатку, Face ID или Windows Hello (WebAuthn, passkey): закрытый ключ не покидает устройство,
+/// на сервере — только открытый. Вход по нему заменяет и пароль, и код подтверждения.
+model Passkey {
+  id           String    @id @default(uuid())
+  userId       String
+  user         User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  credentialId String    @unique
+  publicKey    Bytes
+  counter      BigInt    @default(0)
+  transports   String[]
+  /// «Android · Chrome», «iPhone · Safari» — где создан ключ
+  name         String
+  createdAt    DateTime  @default(now())
+  lastUsedAt   DateTime?
+
+  @@index([userId])
+}
+
+/// Одноразовый вызов WebAuthn (регистрация ключа или вход), живёт 5 минут.
+model WebauthnChallenge {
+  id        String   @id @default(uuid())
+  /// register | login
+  kind      String
+  userId    String?
+  challenge String
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+
+  @@index([expiresAt])
 }

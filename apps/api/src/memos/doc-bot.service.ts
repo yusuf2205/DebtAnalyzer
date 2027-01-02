@@ -175,7 +175,10 @@ export class DocBotService {
    */
   async notifyUser(userId: string, text: string, buttons?: Button[][]): Promise<number> {
     // ещё и push на телефон/компьютер и колокольчик на сайте — даже если Telegram не подключён
-    await this.pushes.notify(userId, { ...fromText(text), url: urlFromButtons(buttons) });
+    // кнопка «✅ Согласовать» записки → та же кнопка прямо в push-уведомлении
+    const apv = (buttons ?? []).flat().map((b) => ('callback_data' in b ? String(b.callback_data) : '')).find((d) => d.startsWith('apv:'));
+    const url = urlFromButtons(buttons);
+    await this.pushes.notify(userId, { ...fromText(text), url: apv ? `/memos?approve=${apv.slice(4)}` : url, ...(apv ? { act: { kind: 'memo' as const, id: apv.slice(4), rejectUrl: `/memos?reject=${apv.slice(4)}` } } : {}) });
     if (!this.configured()) return 0;
     const links = await this.prisma.telegramLink.findMany({ where: { userId }, select: { chatId: true } });
     let sent = 0;

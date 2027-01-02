@@ -8,6 +8,7 @@ import { useLiveRefresh } from '@/lib/live';
 import { useSession } from '@/lib/session';
 import { PAY_KIND, PayBadge } from '@/lib/ui';
 import { confirmDialog, promptDialog } from '@/lib/dialogs';
+import { ToPhone } from '@/lib/devices';
 
 export default function PaymentPage() {
   const { id } = useParams<{ id: string }>();
@@ -111,6 +112,7 @@ export default function PaymentPage() {
         <p className="muted text-xs">Платёжное поручение или банковская выписка: подтверждение опирается на файл. PDF, PNG, JPG, DOCX, XLSX до 20 МБ.{p.status === 'APPROVED' && ' Документы подтверждённого платежа удалить нельзя.'}</p>
         <ul className="text-sm space-y-1">{p.documents.map((d: any) => (
           <li key={d.id} className="flex gap-2 items-center flex-wrap"><a className="underline" href={`/api/payments/${id}/documents/${d.id}`} download>{d.filename}</a>
+            <ToPhone href={`/api/payments/${id}/documents/${d.id}`} name={d.filename} />
             <span className="muted text-xs">{(d.size / 1024).toFixed(0)} КБ · {new Date(d.createdAt).toLocaleDateString('ru-RU')} · sha256 {d.sha256.slice(0, 8)}…</span>
             {p.status !== 'APPROVED' && (can('payments.create') || can('payments.approve')) && <button className="btn" onClick={async () => await confirmDialog('Удалить документ? Запись останется в журнале.') && act(() => api('DELETE', `/payments/${id}/documents/${d.id}`))}>Удалить</button>}</li>))}
           {!p.documents.length && <li className="muted">Документов нет.</li>}</ul>

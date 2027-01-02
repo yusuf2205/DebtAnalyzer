@@ -4,6 +4,7 @@ import { useParams } from 'next/navigation';
 import { useEffect, useState } from 'react';
 import { api } from '@/lib/api';
 import { qs } from '@/lib/ui';
+import { ToPhone } from '@/lib/devices';
 
 function fmt(v: any, type: string): string {
   if (v === null || v === undefined || v === '') return '';
@@ -43,7 +44,7 @@ export default function SupplierStatementPage() {
           <select className="input" aria-label="Договоры" value={f.status} onChange={(e) => setF({ ...f, status: e.target.value })}><option value="ACTIVE">Активные договоры</option><option value="ARCHIVED">Архивные</option><option value="ALL">Все</option></select>
           <label className="flex items-center gap-1 muted text-xs" title="Курсы валют берутся на эту дату">на дату<input className="input" type="date" value={f.asOf} onChange={(e) => setF({ ...f, asOf: e.target.value })} /></label>
         </div>
-        {r && <div className="flex gap-2"><a className="btn btn-primary" href={href('xlsx')} download>Скачать Excel</a><a className="btn" href={href('pdf')} download>Скачать PDF</a></div>}
+        {r && <div className="flex gap-2"><a className="btn btn-primary" href={href('xlsx')} download>Скачать Excel</a><a className="btn" href={href('pdf')} download>Скачать PDF</a><ToPhone href={href('pdf')} name="Акт сверки.pdf" className="btn" label="📲 PDF на телефон" /></div>}
       </div>
       {!r && !error && <p className="muted">{loading ? 'Формируем акт…' : ''}</p>}
       {r && (<>

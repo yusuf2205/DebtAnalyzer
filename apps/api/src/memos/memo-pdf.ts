@@ -1,4 +1,5 @@
 import PDFDocument from 'pdfkit';
+import QRCode from 'qrcode';
 import type { MemoTemplate } from './memo-format';
 
 const FONT = (f: string) => require.resolve(`dejavu-fonts-ttf/ttf/${f}`);
@@ -25,6 +26,19 @@ export interface MemoPrint {
   cancelled?: boolean;
   /** Электронное согласование: по должности — «согласовано 31.12.2026 14:05» (печатается на линии подписи) */
   approvals?: { title: string; text: string; rejected?: boolean }[];
+  /** Ссылка проверки для QR-кода на бланке: навести камеру телефона — записка на сайте, статус и подлинность */
+  qr?: string | null;
+}
+
+const QR_SIZE = 44;   // pt ≈ 15 мм — уверенно читается камерой телефона с бумаги
+
+/** QR-код векторными квадратами (резкий при любой печати). */
+function drawQr(doc: PDFKit.PDFDocument, text: string, x: number, y: number, size: number) {
+  const q = QRCode.create(text, { errorCorrectionLevel: 'M' });
+  const n = q.modules.size, m = size / n;
+  doc.save().fillColor('#000');
+  for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) if (q.modules.get(r, c)) doc.rect(x + c * m, y + r * m, m + 0.02, m + 0.02);
+  doc.fill().restore();
 }
 
 const COLS = [
@@ -126,11 +140,22 @@ function layout(doc: PDFKit.PDFDocument, m: MemoPrint, t: MemoTemplate) {
     const copy = (top: number, draw: boolean) => {
       let y = top;
       if (draw) doc.font('I').fontSize(9).fillColor('#000').text(`${m.number}  ${m.date}`, X, y, { underline: true, lineBreak: false });
+      // QR-код проверки — под номером и датой, слева (место между номером и адресатом свободно)
+      let qy = y;
+      if (m.qr) {
+        const top = y + 13;
+        if (draw) {
+          drawQr(doc, m.qr, X, top, QR_SIZE);
+          doc.font('R').fontSize(6).fillColor('#555').text('Проверить записку:\nнаведите камеру\nтелефона на QR-код', X + QR_SIZE + 5, top + 8, { width: 80, lineGap: 0.5 });
+          doc.fillColor('#000');
+        }
+        qy = top + QR_SIZE;
+      }
       doc.font('B').fontSize(9);
       const ax = X + CW * 0.55, aw = CW * 0.45;
       let ay = y;
       for (const line of t.addressee) { const h = doc.heightOfString(line, { width: aw, align: 'right' }); if (draw) doc.text(line, ax, ay, { width: aw, align: 'right' }); ay += h; }
-      y = Math.max(ay, y + 12) + 6;
+      y = Math.max(ay, y + 12, qy) + 6;
       doc.font('B').fontSize(11);
       if (draw) doc.text('СЛУЖЕБНАЯ ЗАПИСКА', X, y, { width: CW, align: 'center' });
       y += doc.heightOfString('СЛУЖЕБНАЯ ЗАПИСКА', { width: CW }) + 4;

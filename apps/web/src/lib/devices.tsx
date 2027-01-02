@@ -81,6 +81,8 @@ export function SendToDevice({ onClose }: { onClose: () => void }) {
   const mobile = isMobileUa();
   const [url] = useState(() => location.href);
   const [msg, setMsg] = useState('');
+  const pick = useRef<HTMLInputElement>(null);
+  const [sentFile, setSentFile] = useState<Sent | null>(null);
   const [busy, setBusy] = useState(false);
   const send = async () => {
     setBusy(true); setMsg('');
@@ -97,7 +99,76 @@ export function SendToDevice({ onClose }: { onClose: () => void }) {
       {!mobile && <div className="grid place-items-center py-1"><QrCode value={url} label="QR-код этой страницы" /></div>}
       <button type="button" className="btn btn-primary w-full" disabled={busy} onClick={send}>📲 {busy ? 'Отправляю…' : mobile ? 'Отправить на компьютер' : 'Отправить уведомлением на телефон'}</button>
       {msg && <p className="text-sm" role="status">{msg}</p>}
+      {!mobile && <>
+        <input ref={pick} type="file" hidden aria-label="Файл для телефона" onChange={async (e) => {
+          const f = e.target.files?.[0]; e.target.value = '';
+          if (!f) return;
+          setBusy(true); setMsg('');
+          try { setSentFile(await sendFileToDevice(f, f.name)); } catch (er) { setMsg((er as Error).message); } finally { setBusy(false); }
+        }} />
+        <button type="button" className="btn w-full" disabled={busy} onClick={() => pick.current?.click()}>📎 Отправить файл с компьютера на телефон</button>
+      </>}
+      {sentFile && <SentFile r={sentFile} onClose={() => setSentFile(null)} />}
     </Modal>
+  );
+}
+
+/** Имя файла из ответа сервера (Content-Disposition: filename*=UTF-8''…). */
+function fileNameOf(res: Response, fallback: string) {
+  const cd = res.headers.get('content-disposition') ?? '';
+  const star = /filename\*=UTF-8''([^;]+)/i.exec(cd)?.[1];
+  if (star) { try { return decodeURIComponent(star); } catch { /* как есть */ } }
+  return /filename="?([^";]+)"?/i.exec(cd)?.[1] ?? fallback;
+}
+
+type Sent = { sent: number; path: string; name: string };
+
+/** Отправить файл на свои другие устройства (push со ссылкой; на телефоне — «Открыть» или «Переслать»). */
+export async function sendFileToDevice(file: Blob, name: string): Promise<Sent> {
+  const fd = new FormData(); fd.append('name', name); fd.append('file', file, name);
+  return api<Sent>('POST', '/devices/send-file', fd);
+}
+
+/** Результат отправки: уведомление ушло или нет + QR-код ссылки (телефон может просто навести камеру). */
+function SentFile({ r, onClose }: { r: Sent; onClose: () => void }) {
+  return (
+    <Modal title="Файл на телефон" onClose={onClose}>
+      <p className="text-sm">📄 <b>{r.name}</b></p>
+      <p className="text-sm" role="status">{r.sent
+        ? `✅ Отправлено на ${r.sent === 1 ? 'телефон' : `устройства (${r.sent})`} — нажмите на уведомление, чтобы открыть или переслать файл.`
+        : 'На телефоне не включены уведомления (колокольчик на телефоне → «Включить уведомления»). Пока можно навести камеру телефона на QR-код:'}</p>
+      <div className="grid place-items-center py-1"><QrCode value={`${location.origin}${r.path}`} label="QR-код файла" /></div>
+      <p className="muted text-xs">Ссылка действует сутки и открывается только под вашим именем.</p>
+    </Modal>
+  );
+}
+
+/**
+ * Кнопка «📲 На телефон» у документа (акт сверки, записка, договор): файл скачивается здесь же и уходит на телефон.
+ * Только на компьютере — на телефоне файл и так под рукой.
+ */
+export function ToPhone({ href, name, label = '📲 На телефон', className = 'btn btn-sm' }: { href: string; name: string; label?: string; className?: string }) {
+  const [show, setShow] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [r, setR] = useState<Sent | null>(null);
+  const [error, setError] = useState('');
+  useEffect(() => { setShow(!isMobileUa()); }, []);
+  if (!show) return null;
+  const go = async () => {
+    setBusy(true); setError('');
+    try {
+      const res = await fetch(href, { credentials: 'same-origin' });
+      if (!res.ok) throw new Error(`Не удалось получить файл (${res.status})`);
+      const blob = await res.blob();
+      setR(await sendFileToDevice(blob, fileNameOf(res, name)));
+    } catch (e) { setError((e as Error).message); } finally { setBusy(false); }
+  };
+  return (
+    <>
+      <button type="button" className={className} disabled={busy} onClick={go} title="Отправить файл на свой телефон" aria-label={`На телефон: ${name}`}>{busy ? 'Отправляю…' : label}</button>
+      {error && <span className="b-err text-xs" role="alert">{error}</span>}
+      {r && <SentFile r={r} onClose={() => setR(null)} />}
+    </>
   );
 }
 

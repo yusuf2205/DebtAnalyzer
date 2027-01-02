@@ -1,7 +1,8 @@
 import {
-  BadRequestException, Body, Controller, Delete, ForbiddenException, Get, GoneException, HttpCode, NotFoundException, Param, ParseUUIDPipe, Post, Put, Req, Res, StreamableFile, UploadedFile, UseInterceptors,
+  BadRequestException, Body, Controller, Delete, ForbiddenException, Get, GoneException, HttpCode, NotFoundException, Param, ParseUUIDPipe, Post, Put, Req, Res, StreamableFile, UploadedFile, UploadedFiles, UseInterceptors,
 } from '@nestjs/common';
-import { FileInterceptor } from '@nestjs/platform-express';
+import { FileInterceptor, FilesInterceptor } from '@nestjs/platform-express';
+import { imagesToPdf } from './scan-pdf';
 import { Throttle } from '@nestjs/throttler';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import type { Request, Response } from 'express';
@@ -19,6 +20,9 @@ const LOGIN_TTL = 3 * 60_000;          // QR-код для входа дейст
 const SCAN_TTL = 30 * 60_000;          // «Сфотографировать телефоном» — 30 минут
 const MAX_SCAN_FILES = 10;
 const MAX_FILE = 20 * 1024 * 1024;
+const MAX_PAGES = 30;
+const SEND_TTL = 24 * 3600_000;
+const SAFE_MIME = /^(application\/(pdf|zip|msword|vnd\.(openxmlformats-officedocument\.[a-z.]+|ms-excel|oasis\.opendocument\.[a-z]+))|image\/(jpeg|png|webp|gif|heic|heif)|text\/(plain|csv))$/;
 const DRAFT_MAX = 64 * 1024;           // черновик формы — не больше 64 КБ
 const PLACE_FRESH = 12 * 3600_000;     // «продолжить» — карточки за последние 12 часов
 
@@ -132,8 +136,9 @@ export class DevicesController {
   @HttpCode(200)
   async linkInfo(@CurrentUser() u: AuthUser, @Body() body: unknown) {
     const l = await this.link(body);
-    if (l.kind === 'scan' && l.userId !== u.id) throw new ForbiddenException('Этот QR-код открыт другим сотрудником — войдите на телефоне под своим именем');
-    return { kind: l.kind, status: l.status, device: deviceName(l.requesterUa), ip: l.requesterIp, createdAt: l.createdAt, expiresAt: l.expiresAt, files: l.kind === 'scan' ? await this.prisma.deviceFile.count({ where: { linkId: l.id } }) : 0 };
+    if ((l.kind === 'scan' || l.kind === 'send') && l.userId !== u.id) throw new ForbiddenException('Этот QR-код открыт другим сотрудником — войдите на телефоне под своим именем');
+    const file = l.kind === 'send' ? await this.prisma.deviceFile.findFirst({ where: { linkId: l.id }, select: { name: true, size: true, mime: true } }) : null;
+    return { kind: l.kind, status: l.status, device: deviceName(l.requesterUa), ip: l.requesterIp, createdAt: l.createdAt, expiresAt: l.expiresAt, files: l.kind === 'scan' ? await this.prisma.deviceFile.count({ where: { linkId: l.id } }) : 0, file };
   }
 
   @Post('links/approve')
@@ -163,6 +168,44 @@ export class DevicesController {
     return l;
   }
 
+  // ───── Файл с компьютера на телефон ─────
+  /**
+   * Компьютер: отправить файл (акт сверки, записка, договор) на свой телефон — push со ссылкой и QR-код; на телефоне
+   * файл открывается или пересылается («Поделиться» — Telegram, WhatsApp, почта). Ссылка живёт сутки.
+   */
+  @Post('send-file')
+  @UseInterceptors(FileInterceptor('file', { limits: { fileSize: MAX_FILE, files: 1 } }))
+  async sendFile(@CurrentUser() u: AuthUser, @UploadedFile() file: Express.Multer.File | undefined, @Body() body: unknown, @Req() req: Request, @ClientIp() ip: string | null) {
+    await this.sweep();
+    if (!file?.buffer?.length) throw new BadRequestException('Файл не получен');
+    const raw = (body as { name?: unknown }).name;
+    const name = ((typeof raw === 'string' && raw.trim()) || Buffer.from(file.originalname, 'latin1').toString('utf8')).replace(/[\\/\0]/g, '_').trim().slice(0, 200) || 'Файл';
+    const secret = randomBytes(24).toString('base64url');
+    const l = await this.prisma.deviceLink.create({
+      data: { kind: 'send', secretHash: sha(secret), userId: u.id, requesterUa: req.headers['user-agent']?.slice(0, 300) ?? null, requesterIp: ip, expiresAt: new Date(Date.now() + SEND_TTL) },
+    });
+    // HTML, SVG и прочее «исполняемое» браузером отдаём как простой файл — открыть его как страницу сайта нельзя
+    const mime = SAFE_MIME.test(file.mimetype ?? '') ? file.mimetype : 'application/octet-stream';
+    await this.prisma.deviceFile.create({ data: { linkId: l.id, name, mime, size: file.size, data: new Uint8Array(file.buffer) } });
+    const path = `/link#${l.id}.${secret}`;
+    const from = mobile(l.requesterUa) ? 'с телефона' : 'с компьютера';
+    const sent = await this.push.pushOthers(u.id, u.sessionId, { title: `📲 Файл ${from}: ${name}`.slice(0, 120), body: 'Нажмите, чтобы открыть или переслать (Telegram, WhatsApp, почта).', url: path });
+    await this.audit.log({ userId: u.id, userEmail: u.email, action: 'device.send_file', entity: 'DeviceLink', entityId: l.id, after: { name, size: file.size }, ip });
+    return { id: l.id, secret, path, sent, name, expiresAt: l.expiresAt };
+  }
+
+  /** Телефон: скачать присланный файл (ссылка действует сутки, файл можно открыть несколько раз). */
+  @Post('send-file/get')
+  @HttpCode(200)
+  async sendFileGet(@CurrentUser() u: AuthUser, @Body() body: unknown, @Res({ passthrough: true }) res: Response) {
+    const l = await this.link(body);
+    if (l.kind !== 'send' || l.userId !== u.id) throw new ForbiddenException('Этот файл отправлен другим сотрудником — войдите под своим именем');
+    const f = await this.prisma.deviceFile.findFirst({ where: { linkId: l.id } });
+    if (!f) throw new NotFoundException('Файл не найден');
+    res.set({ 'content-type': f.mime, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'content-disposition': `attachment; filename*=UTF-8''${encodeURIComponent(f.name)}`, 'x-name': encodeURIComponent(f.name) });
+    return new StreamableFile(Buffer.from(f.data));
+  }
+
   // ───── Телефон как сканер для компьютера ─────
   /** Компьютер: «Сфотографировать телефоном» — QR-код и уведомление на телефоны сотрудника. */
   @Post('scan')
@@ -189,6 +232,25 @@ export class DevicesController {
     const name = Buffer.from(file.originalname, 'latin1').toString('utf8').replace(/[\\/\0]/g, '_').slice(0, 200) || 'Снимок.jpg';
     const f = await this.prisma.deviceFile.create({ data: { linkId: l.id, name, mime: file.mimetype, size: file.size, data: new Uint8Array(file.buffer) }, select: { id: true } });
     return { id: f.id };
+  }
+
+  /** Телефон: несколько снятых страниц → один PDF на компьютер (страницы по порядку). */
+  @Post('scan/pdf')
+  @UseInterceptors(FilesInterceptor('pages', MAX_PAGES, { limits: { fileSize: MAX_FILE } }))
+  async scanPdf(@CurrentUser() u: AuthUser, @UploadedFiles() files: Express.Multer.File[] | undefined, @Body() body: unknown) {
+    const l = await this.link(body);
+    if (l.kind !== 'scan' || l.userId !== u.id) throw new ForbiddenException('Этот QR-код открыт другим сотрудником — войдите на телефоне под своим именем');
+    if (!files?.length) throw new BadRequestException('Страницы не получены');
+    if (files.some((f) => !/^image\/(jpeg|png)$/.test(f.mimetype))) throw new BadRequestException('Страницы — только снимки JPEG или PNG');
+    if ((await this.prisma.deviceFile.count({ where: { linkId: l.id } })) >= MAX_SCAN_FILES) throw new BadRequestException(`Не больше ${MAX_SCAN_FILES} файлов за раз`);
+    const raw = (body as { name?: unknown }).name;
+    const base = (typeof raw === 'string' ? raw : '').replace(/[\\/\0]/g, '_').replace(/\.pdf$/i, '').trim().slice(0, 150) || `Скан ${new Date().toISOString().slice(0, 10)}`;
+    const name = `${base}.pdf`;
+    let pdf: Buffer;
+    try { pdf = await imagesToPdf(files.map((f) => f.buffer), base); } catch { throw new BadRequestException('Не удалось собрать PDF из снимков — сфотографируйте ещё раз'); }
+    if (pdf.length > MAX_FILE * 3) throw new BadRequestException('Слишком большой PDF — снимите меньше страниц за раз');
+    const f = await this.prisma.deviceFile.create({ data: { linkId: l.id, name, mime: 'application/pdf', size: pdf.length, data: new Uint8Array(pdf) }, select: { id: true } });
+    return { id: f.id, name, pages: files.length };
   }
 
   /** Компьютер ждёт файлы (только свой сеанс «сфотографировать»). */

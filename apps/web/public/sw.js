@@ -95,22 +95,43 @@ self.addEventListener('message', (e) => {
 self.addEventListener('push', (e) => {
   let d = {};
   try { d = e.data ? e.data.json() : {}; } catch { d = { title: 'Procurement Finance', body: e.data ? e.data.text() : '' }; }
+  // Записка на согласование / платёж на подтверждение — кнопки прямо в уведомлении (Android, Windows; iPhone кнопок не показывает)
+  const act = d.act && d.act.token ? d.act : null;
   e.waitUntil(self.registration.showNotification(d.title || 'Procurement Finance', {
-    body: d.body || '', tag: d.tag, data: { url: d.url || '/dashboard' }, lang: 'ru',
+    body: d.body || '', tag: d.tag, data: { url: d.url || '/dashboard', act }, lang: 'ru',
     icon: '/icons/icon-192.png', badge: '/icons/badge-96.png', renotify: !!d.tag,
+    ...(act ? { actions: [{ action: 'approve', title: act.approve || '✅ Согласовать' }, { action: 'reject', title: '✖ Отклонить…' }] } : {}),
   }));
 });
+
+async function openPage(url) {
+  const target = new URL(url || '/dashboard', self.location.origin).href;
+  const wins = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+  const own = wins.find((w) => new URL(w.url).origin === self.location.origin);
+  if (own) { await own.focus(); if ('navigate' in own) return own.navigate(target).catch(() => self.clients.openWindow(target)); return; }
+  return self.clients.openWindow(target);
+}
+
+// «✅ Согласовать» / «✅ Подтвердить» — решение без открытия приложения; итог — новым уведомлением
+async function runAction(data) {
+  let r = { ok: false, title: 'Не выполнено', message: 'Нет связи с сервером — откройте приложение.' };
+  try {
+    const res = await fetch('/api/push/act', { method: 'POST', credentials: 'include', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token: data.act.token }) });
+    if (res.ok) r = await res.json();
+  } catch { /* нет сети */ }
+  await self.registration.showNotification(r.title || (r.ok ? '✅ Готово' : 'Не выполнено'), {
+    body: r.message || '', tag: `pf-act-${Date.now()}`, lang: 'ru', icon: '/icons/icon-192.png', badge: '/icons/badge-96.png',
+    data: { url: data.url || '/dashboard' },
+  });
+}
 
 // Нажатие на уведомление — открыть нужную страницу (в уже открытом окне, если оно есть)
 self.addEventListener('notificationclick', (e) => {
   e.notification.close();
-  const target = new URL((e.notification.data && e.notification.data.url) || '/dashboard', self.location.origin).href;
-  e.waitUntil((async () => {
-    const wins = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
-    const own = wins.find((w) => new URL(w.url).origin === self.location.origin);
-    if (own) { await own.focus(); if ('navigate' in own) return own.navigate(target).catch(() => self.clients.openWindow(target)); return; }
-    return self.clients.openWindow(target);
-  })());
+  const data = e.notification.data || {};
+  if (e.action === 'approve' && data.act) { e.waitUntil(runAction(data)); return; }
+  if (e.action === 'reject' && data.act) { e.waitUntil(openPage(data.act.rejectUrl || data.url)); return; }
+  e.waitUntil(openPage(data.url));
 });
 
 // Браузер сменил ключи подписки — подписаться заново (страница при следующем открытии сообщит серверу)

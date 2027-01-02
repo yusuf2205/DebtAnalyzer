@@ -13,6 +13,7 @@ import { DriveDocsService } from './system/drive-docs.service';
 import { OpsService } from './system/ops.service';
 import { SystemController } from './system/system.controller';
 import { DocBotService } from './memos/doc-bot.service';
+import { MorningService } from './notifications/morning.service';
 
 /**
  * Worker: фоновые задачи на PostgreSQL (pg-boss) — без Redis.
@@ -106,6 +107,15 @@ async function main() {
   await boss.work('bot-reminders', async () => {
     try { const r = await docBot.sendReminders(); console.log(`[worker] bot-reminders: отправлено ${r.sent}, нечего напомнить ${r.skipped}`); }
     catch (e) { console.error('[worker] bot-reminders', (e as Error).message); }
+  });
+
+  // Суперадминистраторам на телефон и компьютер: утренняя сводка (по будням) и напоминания о сроке оплаты (за 3 дня и в день оплаты).
+  const morning = ctx.get(MorningService);
+  await boss.createQueue('superadmin-morning');
+  await boss.schedule('superadmin-morning', '0 8 * * *', undefined, { tz: process.env.APP_TIMEZONE || 'Asia/Tashkent' });
+  await boss.work('superadmin-morning', async () => {
+    try { const r = await morning.run(); console.log(`[worker] superadmin-morning: ${r.skipped ? 'уже отправлено сегодня' : `уведомлений ${r.sent}`}`); }
+    catch (e) { console.error('[worker] superadmin-morning', (e as Error).message); }
   });
 
   console.log('[worker] запущен');

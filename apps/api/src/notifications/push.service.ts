@@ -1,4 +1,5 @@
 import { Body, Controller, Delete, Get, HttpCode, Injectable, Logger, Post, Query } from '@nestjs/common';
+import { createHmac, timingSafeEqual } from 'node:crypto';
 import webpush from 'web-push';
 import { z } from 'zod';
 import type { AuthUser } from '../common/types';
@@ -11,7 +12,10 @@ const VAPID_KEY = 'vapid';
 const KEEP = 100;             // сколько последних уведомлений хранить на сотрудника
 const MAX_FAILURES = 5;       // подписка, на которую 5 раз подряд не удалось отправить, удаляется
 
-export interface PushMessage { title: string; body: string; url?: string | null }
+/** Действие прямо из уведомления: «Согласовать» записку / «Подтвердить» платёж; «Отклонить…» открывает страницу (нужна причина). */
+export interface PushAct { kind: 'memo' | 'payment'; id: string; rejectUrl?: string }
+export interface PushMessage { title: string; body: string; url?: string | null; act?: PushAct }
+const ACT_TTL_MS = 7 * 86400_000;
 
 /** Текст сообщения бота → заголовок (первая строка) и текст (остальное, коротко). */
 export function fromText(text: string): { title: string; body: string } {
@@ -78,12 +82,35 @@ export class PushService {
     try { return await this.push(userId, m, exceptSession); } catch (e) { this.log.warn(`push → ${userId}: ${(e as Error).message}`); return 0; }
   }
 
+  /** Ключ подписи действий из уведомлений (производный от закрытого ключа VAPID — отдельно хранить не нужно). */
+  private async actKey() { return createHmac('sha256', 'pf-push-act').update((await this.vapid()).privateKey).digest(); }
+
+  /** Подписанный токен действия для одного сотрудника: кто, что, над чем и до какого времени. */
+  async actToken(userId: string, act: PushAct): Promise<string> {
+    const body = Buffer.from(JSON.stringify({ u: userId, k: act.kind, i: act.id, e: Date.now() + ACT_TTL_MS })).toString('base64url');
+    return `${body}.${createHmac('sha256', await this.actKey()).update(body).digest('base64url')}`;
+  }
+
+  /** Проверка токена действия: подпись и срок. null — подделан или устарел. */
+  async verifyAct(token: string): Promise<{ u: string; k: 'memo' | 'payment'; i: string } | null> {
+    const [body, sig] = token.split('.');
+    if (!body || !sig) return null;
+    const want = Buffer.from(createHmac('sha256', await this.actKey()).update(body).digest('base64url')), got = Buffer.from(sig);
+    if (want.length !== got.length || !timingSafeEqual(want, got)) return null;
+    try {
+      const v = JSON.parse(Buffer.from(body, 'base64url').toString('utf8')) as { u?: unknown; k?: unknown; i?: unknown; e?: unknown };
+      if (typeof v.u !== 'string' || (v.k !== 'memo' && v.k !== 'payment') || typeof v.i !== 'string' || typeof v.e !== 'number' || v.e < Date.now()) return null;
+      return { u: v.u, k: v.k, i: v.i };
+    } catch { return null; }
+  }
+
   private async push(userId: string, m: PushMessage, exceptSession?: string): Promise<number> {
     const subs = await this.prisma.pushSubscription.findMany({ where: { userId, ...(exceptSession ? { OR: [{ sessionId: null }, { sessionId: { not: exceptSession } }] } : {}) } });
     if (!subs.length) return 0;
     const k = await this.vapid();
     const subject = loadConfig().APP_BASE_URL ?? 'https://finance.toppro.uz';
-    const payload = JSON.stringify({ title: m.title, body: m.body, url: m.url ?? '/dashboard', tag: `pf-${Date.now()}` });
+    const act = m.act ? { token: await this.actToken(userId, m.act), approve: m.act.kind === 'memo' ? '✅ Согласовать' : '✅ Подтвердить', rejectUrl: m.act.rejectUrl ?? m.url ?? '/dashboard' } : undefined;
+    const payload = JSON.stringify({ title: m.title, body: m.body, url: m.url ?? '/dashboard', tag: `pf-${Date.now()}`, ...(act ? { act } : {}) });
     let sent = 0;
     for (const s of subs) {
       try {

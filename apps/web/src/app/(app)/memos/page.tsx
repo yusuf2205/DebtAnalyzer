@@ -8,6 +8,7 @@ import { useSession } from '@/lib/session';
 import { ContractPicker, Modal, type PickedContract } from '@/lib/ui';
 import { confirmDialog, promptDialog } from '@/lib/dialogs';
 import { ProfileForm, type Profile } from '@/lib/memo-profile';
+import { ToPhone } from '@/lib/devices';
 
 type Memo = {
   id: string; number: string; memoDate: string; contract: { id: string; number: string | null }; supplier: { id: string; name: string };
@@ -385,6 +386,21 @@ export default function MemosPage() {
     if (!id || !/^[0-9a-f-]{36}$/i.test(id)) return;
     api('GET', `/contracts/${id}`).then((c) => { setInitial({ id: c.id, number: c.number, supplier: c.supplier.name, currency: c.currency }); setAdding(true); }).catch(() => undefined);
   }, []);
+  // /memos?approve=<id> | ?reject=<id> — из push-уведомления: сразу окно решения по этой записке (один раз)
+  const fromPush = useRef(false);
+  useEffect(() => {
+    if (!items || fromPush.current || !can('payments.view')) return;
+    const sp = new URLSearchParams(window.location.search);
+    const id = sp.get('reject') ?? sp.get('approve');
+    if (!id) return;
+    fromPush.current = true;
+    history.replaceState(null, '', '/memos');
+    const m = items.find((x) => x.id === id);
+    if (!m) return;
+    if (!m.myTurn) { setError(`По записке ${m.number} решение уже принято или сейчас не ваш шаг.`); return; }
+    void (sp.get('reject') ? reject(m) : approve(m));
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [items]);
   if (!can('payments.view')) return <p role="alert" className="b-err">Недостаточно прав.</p>;
   const cancel = async (m: Memo) => {
     if (!await confirmDialog(`Отменить записку ${m.number}? Заявка на оплату по ней тоже будет отменена.`)) return;
@@ -458,6 +474,7 @@ export default function MemosPage() {
                       {m.myTurn && <button className="btn btn-primary" onClick={() => approve(m)}>✅ Согласовать</button>}
                       {m.myTurn && <button className="btn" onClick={() => reject(m)}>✖ Отклонить</button>}
                       <a className="btn" href={`/api/memos/${m.id}/pdf`} target="_blank" rel="noreferrer">Печать</a>
+                      <ToPhone href={`/api/memos/${m.id}/pdf`} name={`Служебная записка ${m.number}.pdf`} className="btn" label="📲" />
                       {m.status === 'ACTIVE' && m.mine && can('payments.create') && <button className="btn" title="Добавить в эту записку ещё один договор" onClick={() => { setAppendTo({ id: m.id, number: m.number }); setAdding(true); }}>+ Договор</button>}
                       {m.status === 'ACTIVE' && can('payments.create') && <button className="btn" onClick={() => cancel(m)}>Отменить</button>}
                       {m.status === 'CANCELLED' && can('memos.delete') && <button className="btn" style={{ color: 'var(--debt)' }} title="Удалить отменённую записку безвозвратно" onClick={() => remove(m)}>Удалить</button>}

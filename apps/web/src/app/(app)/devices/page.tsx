@@ -3,6 +3,7 @@ import Link from 'next/link';
 import { useCallback, useEffect, useState } from 'react';
 import { api } from '@/lib/api';
 import { confirmDialog } from '@/lib/dialogs';
+import { addPasskey, passkeysSupported } from '@/lib/passkeys';
 
 type Device = { id: string; name: string; mobile: boolean; ip: string | null; createdAt: string; lastSeenAt: string; current: boolean; push: boolean };
 const when = (iso: string) => {
@@ -57,7 +58,51 @@ export default function DevicesPage() {
             </li>))}
         </ul>)}
       {others > 0 && <button type="button" className="btn" onClick={outAll}>Выйти на всех других устройствах ({others})</button>}
+      <Passkeys />
       <p className="muted text-sm">Войти на компьютере без пароля: на странице входа — «Вход по QR-коду с телефона». Сменить пароль — <Link className="underline" href="/change-password">здесь</Link>.</p>
     </div>
+  );
+}
+
+type Key = { id: string; name: string; createdAt: string; lastUsedAt: string | null };
+
+/** Вход по отпечатку / Face ID / Windows Hello: ключи этого сотрудника и кнопка «включить на этом устройстве». */
+function Passkeys() {
+  const [keys, setKeys] = useState<Key[] | null>(null);
+  const [ok, setOk] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [msg, setMsg] = useState('');
+  const load = useCallback(() => api<{ items: Key[] }>('GET', '/passkeys').then((r) => setKeys(r.items)).catch((e) => setError((e as Error).message)), []);
+  useEffect(() => { setOk(passkeysSupported()); load(); }, [load]);
+  const add = async () => {
+    setBusy(true); setError(''); setMsg('');
+    try { const k = await addPasskey(); setMsg(`Готово: на устройстве «${k.name}» теперь можно входить по отпечатку, лицу или PIN-коду — кнопка «Вход по отпечатку или Face ID» на странице входа.`); load(); }
+    catch (e) { setError((e as Error).message); } finally { setBusy(false); }
+  };
+  const del = async (k: Key) => {
+    if (!(await confirmDialog(`Удалить вход по отпечатку «${k.name}»? На том устройстве придётся входить по паролю.`, { okLabel: 'Удалить', tone: 'danger' }))) return;
+    setError(''); setMsg('');
+    try { await api('DELETE', `/passkeys/${k.id}`); setMsg(`Вход по отпечатку «${k.name}» удалён.`); load(); } catch (e) { setError((e as Error).message); }
+  };
+  return (
+    <section className="panel p-4 space-y-3" aria-label="Вход по отпечатку">
+      <div>
+        <h2 className="font-semibold">👆 Вход по отпечатку или Face ID</h2>
+        <p className="muted text-sm">Без пароля и кода: телефон или компьютер спросит отпечаток, лицо или PIN-код (Windows Hello). Отпечаток не покидает устройство — на сервер передаётся только подпись.</p>
+      </div>
+      {error && <p className="b-err text-sm" role="alert">{error}</p>}
+      {msg && <p className="b-ok text-sm" role="status">{msg}</p>}
+      {keys && keys.length > 0 && (
+        <ul className="space-y-1.5" aria-label="Ключи входа">
+          {keys.map((k) => (
+            <li key={k.id} className="flex items-center gap-3 flex-wrap text-sm">
+              <span className="flex-1 min-w-0"><b>{k.name}</b> <span className="muted text-xs">· добавлен {new Date(k.createdAt).toLocaleDateString('ru-RU')}{k.lastUsedAt ? ` · последний вход ${when(k.lastUsedAt)}` : ''}</span></span>
+              <button type="button" className="btn btn-sm" onClick={() => del(k)} aria-label={`Удалить вход по отпечатку ${k.name}`}>Удалить</button>
+            </li>))}
+        </ul>)}
+      {ok ? <button type="button" className="btn btn-primary" disabled={busy} onClick={add}>{busy ? 'Ждём подтверждения…' : '➕ Включить на этом устройстве'}</button>
+        : <p className="muted text-sm">На этом устройстве или в этом браузере вход по отпечатку недоступен.</p>}
+    </section>
   );
 }

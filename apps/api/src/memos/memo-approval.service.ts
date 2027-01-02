@@ -16,7 +16,7 @@ export const ApprovalSettingsSchema = z.object({
 export type ApprovalSettings = z.infer<typeof ApprovalSettingsSchema>;
 
 type Actor = { id: string; email: string; name: string; role: string; permissions: readonly string[] };
-type Via = 'web' | 'bot';
+type Via = 'web' | 'bot' | 'push';
 export const STEP_LABEL: Record<string, string> = { WAITING: 'в очереди', PENDING: 'ждёт решения', APPROVED: 'согласовано', REJECTED: 'отклонено' };
 
 /**

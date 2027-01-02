@@ -1,7 +1,7 @@
 import { BadRequestException, ForbiddenException, Injectable, NotFoundException, ConflictException } from '@nestjs/common';
 import { contractScope, seesAllContracts, type ScopeUser } from '../common/contract-scope';
 import { Prisma } from '@prisma/client';
-import { randomBytes } from 'node:crypto';
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { unlink } from 'node:fs/promises';
 import { z } from 'zod';
 import { dec, fuzzyFilter, money, supplierExactKey, supplierMatchKey } from '@pf/shared';
@@ -605,6 +605,56 @@ export class MemosService {
     return renderMemosArchivePdf(prints, await this.template(), title);
   }
 
+  private qrKeyP: Promise<Buffer> | null = null;
+  /** Ключ подписи QR-кодов на бланках (создаётся один раз, хранится в базе). */
+  private qrKey() {
+    this.qrKeyP ??= (async () => {
+      const row = await this.prisma.appSetting.findUnique({ where: { key: 'memoQrKey' } });
+      if (typeof row?.value === 'string') return Buffer.from(row.value, 'base64url');
+      await this.prisma.appSetting.upsert({ where: { key: 'memoQrKey' }, create: { key: 'memoQrKey', value: randomBytes(32).toString('base64url') }, update: {} });
+      return Buffer.from((await this.prisma.appSetting.findUniqueOrThrow({ where: { key: 'memoQrKey' } })).value as string, 'base64url');
+    })().catch((e) => { this.qrKeyP = null; throw e; });
+    return this.qrKeyP;
+  }
+
+  /** Подпись напечатанного: номер, суммы по валютам и число строк — если записку потом изменили, подпись не сойдётся. */
+  private async qrSig(memo: { id: string; number: string }, rows: { amount: Prisma.Decimal; currency: string }[]) {
+    const t = this.totals(rows).map(([c, v]) => `${c}:${v.toFixed(2)}`).sort().join(',');
+    return createHmac('sha256', await this.qrKey()).update(`${memo.id}|${memo.number}|${t}|${rows.length}`).digest('base64url').slice(0, 10);
+  }
+
+  /** Путь страницы проверки для QR-кода: /m/<номер>.<подпись>. */
+  async checkPath(memoId: string) {
+    const { memo, rows } = await this.memoRows(memoId);
+    return `/m/${encodeURIComponent(memo.number)}.${await this.qrSig(memo, rows)}`;
+  }
+
+  /**
+   * Проверка записки по QR-коду с бумаги: найдена ли, совпадает ли напечатанное с тем, что в системе сейчас
+   * (authentic=false — подпись не сошлась: бланк подделан или записку изменили после печати), и её статус.
+   */
+  async verify(code: string, scope: Prisma.PaymentMemoWhereInput) {
+    const i = code.lastIndexOf('.');
+    const number = i > 0 ? decodeURIComponent(code.slice(0, i)) : '', sig = i > 0 ? code.slice(i + 1) : '';
+    const memo = number ? await this.prisma.paymentMemo.findFirst({ where: { AND: [{ number }, scope] }, select: { id: true } }) : null;
+    if (!memo) return { found: false as const };
+    const { memo: m, rows } = await this.memoRows(memo.id);
+    const want = await this.qrSig(m, rows);
+    const a = Buffer.from(want), b = Buffer.from(sig);
+    const authentic = a.length === b.length && timingSafeEqual(a, b);
+    const reqIds = rows.map((r) => r.requestId).filter(Boolean) as string[];
+    const reqs = await this.prisma.paymentRequest.findMany({ where: { id: { in: reqIds } }, select: { status: true, paidAt: true } });
+    const approvals = await this.prisma.memoApproval.findMany({ where: { memoId: m.id }, orderBy: { step: 'asc' }, select: { step: true, title: true, status: true, decidedAt: true, reason: true } });
+    const author = await this.prisma.user.findUnique({ where: { id: m.createdById }, select: { name: true } });
+    return {
+      found: true as const, authentic, id: m.id, number: m.number, date: m.memoDate.toISOString().slice(0, 10), status: m.status, author: author?.name ?? null,
+      rows: rows.map((r) => ({ contractId: r.contract.id, contract: shownContractNo(r.contract.number) || '—', supplier: r.contract.supplier.name, amount: r.amount.toString(), currency: r.currency, note: r.note })),
+      totals: this.totals(rows).map(([currency, sum]) => ({ currency, amount: sum.toString() })),
+      requests: { total: reqs.length, approved: reqs.filter((x) => x.status === 'APPROVED' || x.status === 'PAID').length, paid: reqs.filter((x) => x.status === 'PAID').length, rejected: reqs.filter((x) => x.status === 'REJECTED').length },
+      approvals,
+    };
+  }
+
   private async printData(memoId: string): Promise<{ print: MemoPrint; number: string }> {
     const { memo: m, rows } = await this.memoRows(memoId);
     const currencies = new Set(rows.map((r) => r.currency));
@@ -623,6 +673,7 @@ export class MemosService {
       number: m.number, date: fmtDateRu(m.memoDate.toISOString().slice(0, 10)), rows: printRows,
       amountTitle: mixed ? 'Сумма оплаты' : AMOUNT_TITLE[m.currency] ?? `Сумма оплаты (${m.currency})`,
       responsible: m.responsible, cancelled: m.status === 'CANCELLED',
+      qr: this.appUrl(`/m/${encodeURIComponent(m.number)}.${await this.qrSig(m, rows)}`),
       totals: rows.length > 1 ? totals.map(([cur, sum]) => `Итого${mixed ? ` в ${CUR_SHORT[cur] ?? cur}` : ''}: ${fmtAmount(sum.toString())} ${CUR_SHORT[cur] ?? cur}`) : [],
       words: totals.map(([cur, sum]) => amountInWords(sum.toString(), cur)),
       approvals: (await this.prisma.memoApproval.findMany({ where: { memoId, status: { in: ['APPROVED', 'REJECTED'] } } })).map((a) => ({

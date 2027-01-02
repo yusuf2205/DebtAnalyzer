@@ -6,6 +6,7 @@ import { QrCode } from '@/lib/devices';
 import { Logo } from '@/lib/logo';
 import { clearOfflineData } from '@/lib/offline';
 import { afterLogin } from '@/lib/session';
+import { loginWithPasskey, passkeysSupported } from '@/lib/passkeys';
 
 type TwoFactor = { id: string; channel: 'telegram' | 'email'; hint: string };
 
@@ -23,6 +24,13 @@ export default function LoginPage() {
 
   const enter = (u: Me) => { setCsrf(u.csrfToken); router.replace(u.mustChangePassword ? '/change-password' : afterLogin()); };
   const [qr, setQr] = useState(false);
+  // вход по отпечатку / Face ID / Windows Hello — если устройство умеет (проверяем после загрузки, не на сервере)
+  const [pk, setPk] = useState(false);
+  useEffect(() => { setPk(passkeysSupported()); }, []);
+  async function passkey() {
+    setBusy(true); setError(''); setInfo('');
+    try { enter(await loginWithPasskey<Me>()); } catch (e) { setError((e as Error).message); } finally { setBusy(false); }
+  }
   // на странице входа сохранённых для просмотра без интернета данных прошлого сотрудника не остаётся
   useEffect(() => { clearOfflineData(); }, []);
 
@@ -77,6 +85,7 @@ export default function LoginPage() {
           <button type="button" className="underline muted" disabled={busy} onClick={resend}>Отправить код ещё раз</button>
           <button type="button" className="underline muted" onClick={() => { setTf(null); setCode(''); setError(''); setInfo(''); }}>← Другой пользователь</button>
         </div>}
+        {!tf && pk && <button type="button" className="btn w-full" disabled={busy} onClick={passkey}>👆 Вход по отпечатку или Face ID</button>}
         {!tf && <button type="button" className="btn w-full" onClick={() => setQr(true)}>📱 Вход по QR-коду с телефона</button>}
       </form>)}
       <a className="text-sm muted underline mt-4" href="/install">Установить приложение: Android, iPhone, Windows, Linux</a>

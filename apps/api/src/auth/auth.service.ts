@@ -99,6 +99,11 @@ export class AuthService implements OnApplicationBootstrap {
     return this.startSession(userId, ip, userAgent, { via: 'qr', linkId });
   }
 
+  /** Вход по отпечатку / Face ID / Windows Hello: ключ устройства проверен (он заменяет и пароль, и код подтверждения). */
+  loginByPasskey(userId: string, ip: string | null, userAgent: string | null, passkeyId: string) {
+    return this.startSession(userId, ip, userAgent, { via: 'passkey', passkeyId });
+  }
+
   resendCode(challengeId: string, ip: string | null) {
     if (!this.second) throw new UnauthorizedException('Вход с кодом недоступен');
     return this.second.resend(challengeId, ip);

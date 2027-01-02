@@ -16,6 +16,7 @@ import { OwnerSelect, useOwners } from '@/lib/owner-select';
 import { AmendmentsBlock } from '@/lib/amendments';
 import { DeliveryBlock } from '@/lib/delivery';
 import { ItemsBlock } from '@/lib/contract-items';
+import { ToPhone } from '@/lib/devices';
 
 const MONTHS = ['янв', 'фев', 'мар', 'апр', 'май', 'июн', 'июл', 'авг', 'сен', 'окт', 'ноя', 'дек'];
 
@@ -124,6 +125,7 @@ export default function ContractPage() {
             <button className="btn" onClick={() => fileRef.current?.click()}>Прикрепить файл</button></>}</div>
         <ul className="text-sm space-y-1">{c.documents.map((d: any) => (
           <li key={d.id} className="flex gap-2 items-center flex-wrap"><DocLink href={`/api/contracts/${id}/documents/${d.id}`} doc={d} /><span className="muted text-xs">{(d.size / 1024).toFixed(0)} КБ · {new Date(d.createdAt).toLocaleDateString('ru-RU')}</span>
+            <ToPhone href={`/api/contracts/${id}/documents/${d.id}`} name={d.filename ?? 'Договор'} />
             {d.driveUrl ? <a className="underline text-xs" href={d.driveUrl} target="_blank" rel="noreferrer">Google Drive ↗</a> : c.driveConnected && <span className="muted text-xs">отправляется в Google Drive…</span>}
             {manage && <button className="btn" onClick={async () => await confirmDialog('Удалить документ из договора? Запись сохранится в журнале.') && act(() => api('DELETE', `/contracts/${id}/documents/${d.id}`))}>Удалить</button>}</li>))}
           {!c.documents.length && <li className="muted">Документов нет. Допустимо: PDF, PNG, JPG, DOCX, XLSX до 20 МБ. Договор, загруженный в служебную записку или в Telegram-бот, прикрепляется сюда сам.</li>}</ul>
